@@ -21,6 +21,14 @@ def main() -> None:
     parser.add_argument("--evidence", type=Path, required=True)
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
+
+    def save_evidence(name: str, data: bytes) -> None:
+        # The application sets a private umask. These synthetic fixtures must
+        # remain readable by the host's CI artifact uploader after Docker exits.
+        path = args.evidence / name
+        path.write_bytes(data)
+        path.chmod(0o644)
+
     sys.path.insert(0, str(args.app_root.resolve()))
     with tempfile.TemporaryDirectory(prefix="nas-ai-preview-runtime-") as directory:
         root = Path(directory)
@@ -125,7 +133,7 @@ def main() -> None:
                 version = ready(link)
                 response = client.get(version["media_url"])
                 assert response.status_code == 200
-                (args.evidence / (name + ".pdf")).write_bytes(response.content)
+                save_evidence(name + ".pdf", response.content)
                 pdf = PdfReader(io.BytesIO(response.content))
                 assert len(pdf.pages) == pages
                 text = "\n".join(page.extract_text() for page in pdf.pages)
@@ -145,7 +153,7 @@ def main() -> None:
                     marked_pdf = PdfReader(io.BytesIO(marked))
                     assert len(marked_pdf.pages) == 2 and marked != response.content
                     assert all(len(page.images) >= 1 for page in marked_pdf.pages)
-                    (args.evidence / "watermarked.pdf").write_bytes(marked)
+                    save_evidence("watermarked.pdf", marked)
                     request("PUT", f"/api/shares/{protected['id']}/enabled?enabled=false")
                     assert client.get(watermarked["media_url"]).status_code == 403
                     checks.append({"watermark_pages": 2, "revoked_media_status": 403})
@@ -171,7 +179,7 @@ def main() -> None:
                     assert archive.read(prefix + "page-tools.js")
                 checks.append({"extension_package": browser, "version": manifest["version"]})
         result = {"ok": True, "checks": checks, "scope": "synthetic isolated runtime; no production or browser acceptance"}
-        (args.evidence / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+        save_evidence("result.json", (json.dumps(result, indent=2) + "\n").encode())
         print(json.dumps(result), flush=True)
 
 
