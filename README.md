@@ -2,6 +2,8 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
+v1.8.1 更新默认 CPU 模型服务，处理部分 AMX 处理器的启动崩溃，见 [修复说明](docs/RELEASE-NOTES-v1.8.1.md)。
+
 v1.8.0 增加项目素材批量管理、审阅交付、自动视频与 Office 预览、浏览器采集及可选云缓存。详见 [版本说明与验收边界](docs/RELEASE-NOTES-v1.8.0.md)。
 
 v1.6.5 增加可选素材优先检索，照片、视频、音频有有效素材候选时无需先等旧文本模型；无候选或不可用时保留原文本回退。原有完整融合检索仍可用。v1.6.4 新增可按媒体库授权、到期和撤销的应用只读密钥，适用于 Jarvis 等服务端调用。此前 v1.6.3 将待处理、停止重试和部分覆盖分开显示，支持管理员单个素材重试，并按实际解码长度记录音轨时间。收尾验收与功能边界见 [验收记录](docs/ACCEPTANCE-v1.6.5.md)。
@@ -19,7 +21,7 @@ NAS / Linux 主机**。建议至少 8 GB 内存；12–16 GB 的使用体验更�
 ARM64 使用 CPU 方案；32 位 ARM 不支持。具体 ARM NAS 的驱动、内存和性能仍需按设备验证。默认只适合可信局域网，
 公网访问需要额外配置 HTTPS 反向代理或 VPN。
 
-CPU 兼容性提示：本轮独立检查发现 Ollama 在一个 AMX 环境中启动模型崩溃，AMX 路径尚未验收通过。普通 AVX2／AVX512、ARM64 CPU 与现有 Intel NAS 的结果见 [v1.8.0 验证记录](docs/ACCEPTANCE-v1.8.0.md)。
+CPU 兼容性：v1.8.1 已在三台同型号 Xeon 运行器完成 AMX 旧版失败／新版成功的同机对照，并通过原生 amd64 与 ARM64 检查。适用范围和现有 NAS 升级结果见 [v1.8.1 验证记录](docs/ACCEPTANCE-v1.8.1.md)。
 
 ## 普通用户安装
 
@@ -32,7 +34,7 @@ CPU 兼容性提示：本轮独立检查发现 Ollama 在一个 AMX 环境中启
 下载正式版安装入口并运行一次（不要在正在使用的安装目录执行新安装）：
 
 ```bash
-curl -fL https://raw.githubusercontent.com/hongjiahao371-pixel/nas-ai-space/v1.8.0/install.sh -o install-ai-space.sh
+curl -fL https://raw.githubusercontent.com/hongjiahao371-pixel/nas-ai-space/v1.8.1/install.sh -o install-ai-space.sh
 bash install-ai-space.sh
 ```
 
@@ -48,7 +50,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.8.0
+VERSION=v1.8.1
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```

@@ -6,7 +6,7 @@ services:
       context: .
       args:
         HTTPS_PROXY: ${NAS_AI_DOWNLOAD_PROXY:-}
-    image: ${NAS_AI_APP_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.8.0}
+    image: ${NAS_AI_APP_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.8.1}
     restart: unless-stopped
     ports:
       - "${NAS_AI_PORT:-8766}:8000"
@@ -100,7 +100,7 @@ services:
       - no-new-privileges:true
 
   ollama:
-    image: ollama/ollama:0.30.8
+    image: ollama/ollama:0.32.3
     restart: unless-stopped
     environment:
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
@@ -118,7 +118,7 @@ services:
       - no-new-privileges:true
 
   model-init:
-    image: ollama/ollama:0.30.8
+    image: ollama/ollama:0.32.3
     restart: "no"
     environment:
       OLLAMA_HOST: http://ollama:11434

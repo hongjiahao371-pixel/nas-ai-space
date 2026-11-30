@@ -10,14 +10,72 @@ import importlib.util
 import json
 import math
 import platform
+import re
 import signal
+import subprocess
 import time
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('native_runtime', Path(__file__).with_name('test-container-runtime.py'))
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
+
+
+def configured_image():
+    """Exercise the image new installations actually use, not a second pin."""
+    source = (Path(__file__).resolve().parents[1] / 'docker-compose.yml').read_text()
+    images = re.findall(r'^    image: (ollama/ollama:[^\s]+)$', source, re.M)
+    if len(images) != 2 or len(set(images)) != 1:
+        raise ValueError('Ollama server and model initialization must use the same pinned image')
+    return images[0]
+
+
+def cpu_details(source):
+    names, features = set(), set()
+    for line in source.splitlines():
+        key, separator, value = line.partition(':')
+        if separator and key.strip() in ('model name', 'Hardware'):
+            names.add(value.strip())
+        if separator and key.strip() in ('flags', 'Features'):
+            features.update(value.split())
+    return {'models': sorted(names), 'features': sorted(features),
+            'amx_capable': {'amx_tile', 'amx_int8'} <= features}
+
+
+def backend_details(log, require_amx=False):
+    # A CPU flag or a library filename alone does not prove tensors used AMX.
+    buffers = [{'backend': name, 'mib': float(size)} for name, size in re.findall(
+        r'load_tensors:\s+(\S+) model buffer size\s*=\s*([0-9.]+) MiB', log)]
+    used_amx = any(row['backend'] == 'AMX' and row['mib'] > 0 for row in buffers)
+    if not buffers:
+        raise ValueError('Missing actual model buffer backend evidence')
+    if require_amx and not used_amx:
+        raise ValueError('AMX acceptance requires actual AMX model buffers, not CPU flags or fallback')
+    all_buffers = [{'backend': name, 'mib': float(size)} for name, size in re.findall(
+        r'\b(\S+) (?:model|KV|compute|output|RS) buffer size\s*=\s*([0-9.]+) MiB', log)]
+    return {'buffers': buffers, 'all_buffers': all_buffers, 'amx_used': used_amx,
+            'system_info': [line for line in log.splitlines() if 'system_info:' in line]}
+
+
+def require_cpu_residency(loaded, model, backend):
+    matches = [m for m in loaded if m.get('name') == model or m.get('model') == model]
+    if len(matches) != 1:
+        raise ValueError('Expected exactly one loaded instance of the selected model')
+    buffers = backend['all_buffers']
+    if not buffers or any(row['backend'] not in ('CPU', 'BLAS', 'AMX') and
+                          not row['backend'].startswith('CPU_') for row in buffers):
+        raise ValueError('Model uses a GPU or unknown memory backend')
+    vram = matches[0].get('size_vram')
+    # Ollama 0.32.3 isGPUBuffer treats AMX as GPU memory. Accept that accounting
+    # only when the actual CPU backend logs explain the entire reported amount.
+    amx = [row for row in buffers if row['backend'] == 'AMX']
+    amx_bytes = sum(row['mib'] * 1024**2 for row in amx)
+    if type(vram) is not int or vram < 0 or (vram and (
+            not amx or abs(vram - amx_bytes) > len(amx) * 16384)):
+        raise ValueError('Reported GPU memory is not explained by actual AMX CPU buffers')
+    return {k: matches[0].get(k) for k in ('name', 'size', 'size_vram')}
 
 
 class OllamaAcceptance(runtime.Acceptance):
@@ -29,7 +87,12 @@ class OllamaAcceptance(runtime.Acceptance):
         image = self.image_info(self.args.image)
         self.arch = runtime.require_native(platform.system(), platform.machine(), daemon, [image])
         self.record('native_platform', {'host': platform.machine(), 'architecture': self.arch,
-                                      'image': {k: image[k] for k in ('Id', 'Os', 'Architecture')}})
+                                      'image_ref': self.args.image,
+                                      'image': {k: image[k] for k in ('Id', 'Os', 'Architecture', 'RepoDigests')}})
+        cpu = cpu_details(Path('/proc/cpuinfo').read_text())
+        self.record('host_cpu', cpu)
+        if self.args.require_amx and not cpu['amx_capable']:
+            raise ValueError('This host does not expose AMX tile and integer instructions')
         self.docker('network', 'create', self.network)
         self.network_created = True
         volume = self.prefix + '-ollama'
@@ -40,6 +103,7 @@ class OllamaAcceptance(runtime.Acceptance):
                    '--mount', f'type=volume,src={volume},dst=/root/.ollama'])
         url = self.port('ollama', 11434)
         self.wait('Ollama server', lambda: self.request(url, '/api/tags'), 90)
+        self.record('ollama_version', self.request(url, '/api/version'))
         machine = self.docker('exec', self.containers['ollama'], 'uname', '-m')
         if runtime.architecture(machine) != self.arch:
             raise ValueError('Ollama container architecture does not match native runner')
@@ -50,6 +114,7 @@ class OllamaAcceptance(runtime.Acceptance):
                 raise ValueError('Default model pull failed: ' + str(result))
         models = self.request(url, '/api/tags')['models']
         self.record('downloaded_models', [{k: m.get(k) for k in ('name', 'digest', 'size')} for m in models])
+        since = datetime.now(timezone.utc).isoformat()
         started = time.monotonic()
         embedded = self.request(url, '/api/embed', method='POST', payload={
             'model': 'qwen3-embedding:0.6b', 'input': ['synthetic red square on a white background'],
@@ -60,7 +125,8 @@ class OllamaAcceptance(runtime.Acceptance):
         if sum(v*v for v in vectors[0]) <= 1e-9:
             raise ValueError('Default Qwen embedding returned a zero vector')
         self.record('qwen_embedding', {'dimensions': 1024, 'elapsed_seconds': round(time.monotonic()-started, 3)})
-        self.check_cpu(url, 'qwen3-embedding:0.6b')
+        self.check_cpu(url, 'qwen3-embedding:0.6b', self.check_backend('embedding', since))
+        since = datetime.now(timezone.utc).isoformat()
         started = time.monotonic()
         generated = self.request(url, '/api/generate', method='POST', payload={
             'model': 'qwen3-vl:2b-instruct-q4_K_M', 'prompt': 'Describe this image briefly.',
@@ -70,21 +136,32 @@ class OllamaAcceptance(runtime.Acceptance):
             raise ValueError('Default Qwen vision generation did not produce a completed response')
         self.record('qwen_vision', {'done': True, 'eval_count': generated['eval_count'],
                                    'response': generated['response'], 'elapsed_seconds': round(time.monotonic()-started, 3)})
-        self.check_cpu(url, 'qwen3-vl:2b-instruct-q4_K_M')
+        self.check_cpu(url, 'qwen3-vl:2b-instruct-q4_K_M', self.check_backend('vision', since))
         self.running()
         self.report['status'] = 'passed'
 
-    def check_cpu(self, url, model):
+    def check_cpu(self, url, model, backend):
         loaded = self.request(url, '/api/ps')['models']
-        matches = [m for m in loaded if m.get('name') == model or m.get('model') == model]
-        if len(matches) != 1 or matches[0].get('size_vram') != 0:
-            raise ValueError('Expected the selected model to be loaded entirely on CPU')
-        self.record('cpu_' + model.split(':')[0], {k: matches[0].get(k) for k in ('name', 'size', 'size_vram')})
+        self.report['checks']['loaded_' + model.split(':')[0]] = loaded
+        self.save()
+        self.record('cpu_' + model.split(':')[0], require_cpu_residency(loaded, model, backend))
+
+    def check_backend(self, stage, since):
+        result = subprocess.run(['docker', 'logs', '--timestamps', '--since', since,
+                                 self.containers['ollama']], capture_output=True, text=True,
+                                timeout=30, check=True)
+        log = result.stdout + result.stderr
+        (self.evidence / (stage + '-backend.log')).write_text(log)
+        backend = backend_details(log, self.args.require_amx)
+        self.record(stage + '_backend', backend)
+        return backend
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--image', default='ollama/ollama:0.30.8')
+    parser.add_argument('--image', default=configured_image())
+    parser.add_argument('--require-amx', action='store_true',
+                        help='Require AMX-capable hardware and actual AMX buffers in both models')
     parser.add_argument('--evidence', default='ollama-runtime-evidence')
     args = parser.parse_args()
     acceptance = OllamaAcceptance(args)
