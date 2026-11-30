@@ -45,4 +45,12 @@ python scripts/test-seek-alignment.py --evidence /tmp/nas-ai-v1100-acceptance
 
 浏览器脚本需要 Playwright／Chromium，证据目录必须为空。它包含并发预览回归及原有 34 项检查；CAD 和 Resolve 的单独实测范围如上，不能把此脚本当成覆盖所有 CAD 或桌面软件。
 
-最终 NAS 应用源码提交为 `cbc4acbdf9895e13af89840c5237657f300fbe58`，专用镜像摘要为 `sha256:946aaf70d1a91230e2b2993397f9bee4290ccca98ec07d6c961c0a867ff9215b`，前端缓存 71。后续提交仅补充验收文档。公开双架构镜像另由发行流水线原生构建与测试，不宣称与 NAS 专用镜像是同一摘要。公开发行结果完成后补记。
+最终 NAS 应用源码提交为 `cbc4acbdf9895e13af89840c5237657f300fbe58`，专用镜像摘要为 `sha256:946aaf70d1a91230e2b2993397f9bee4290ccca98ec07d6c961c0a867ff9215b`，前端缓存 71。后续提交仅补充验收文档。公开双架构镜像另由发行流水线原生构建与测试，不宣称与 NAS 专用镜像是同一摘要。主分支与 v1.10.0 发行流程均已通过，公开发布复核如下。
+
+## 公开发布复核
+
+- [v1.10.0 正式版本](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/tag/v1.10.0)非草稿／非预发布，可匿名下载源码与校验文件。
+- 标签源码提交 `ca470aafcd99d8a1f5a605a3f404afbfd969ae15`；归档 247 个文件与标签逐一相符，SHA-256 一致。
+- Linux amd64／arm64 应用和媒体镜像均公开。分别完成 377 项测试、实际 Office／视频预览、CPU 模型索引搜索与默认 Qwen 推理。发布配置摘要与实际测试镜像一致；匿名读取镜像索引、配置及全部层的访问检查通过。未将镜像重复安装到所有用户设备型号。
+- `1.10.0` 索引：`sha256:2dcc01d9fe31b8d26378d185b38ad0b851afad2452bf8ac7fade21fa8d1eb348`。
+- `1.10.0-media` 索引：`sha256:d38074dc7c6a57916d02a1d1dc0f3eebfa1e207df8c64e4ec4bed2f30f88a2a7`。
