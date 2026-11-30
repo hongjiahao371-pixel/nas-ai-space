@@ -435,7 +435,7 @@ class ThreeMFLoader extends Loader {
 					const attrib = portNodes[ i ].attributes[ j ];
 					if ( attrib.specified ) {
 
-		 				args[ attrib.name ] = attrib.value;
+						args[ attrib.name ] = attrib.value;
 
 					}
 
