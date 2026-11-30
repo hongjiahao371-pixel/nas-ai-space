@@ -1,0 +1,96 @@
+name: Ollama AMX comparison
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'docker-compose.yml'
+      - 'compose.amd.yml'
+      - 'scripts/test-ollama-runtime.py'
+      - '.github/workflows/ollama-amx.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    # Hosted runners have varying CPUs. Non-AMX hosts are explicitly uncovered;
+    # the final gate requires a real old/new comparison on at least one AMX host.
+    name: AMX host probe ${{ matrix.probe }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Identify AMX hardware
+        id: cpu
+        run: |
+          mkdir -p amx-evidence
+          python3 - <<'PY'
+          import importlib.util, json, os
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location('acceptance', 'scripts/test-ollama-runtime.py')
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          cpu = module.cpu_details(Path('/proc/cpuinfo').read_text())
+          Path('amx-evidence/host.json').write_text(json.dumps(cpu, indent=2))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('amx=' + str(cpu['amx_capable']).lower() + '\n')
+          print(json.dumps(cpu))
+          PY
+      - name: Preserve old runtime reproduction
+        if: steps.cpu.outputs.amx == 'true'
+        id: baseline
+        continue-on-error: true
+        run: python3 scripts/test-ollama-runtime.py --image ollama/ollama:0.30.8 --require-amx --evidence amx-evidence/baseline
+      - name: Test configured runtime on the same AMX host
+        if: steps.cpu.outputs.amx == 'true'
+        run: python3 scripts/test-ollama-runtime.py --require-amx --evidence amx-evidence/candidate
+      - name: Preserve both results including failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: amx-comparison-${{ matrix.probe }}
+          path: amx-evidence/
+          if-no-files-found: error
+
+  evidence-gate:
+    name: Require actual AMX regression evidence
+    needs: compare
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: amx-comparison-*
+          path: amx-results
+      - name: Check same-host old failure and both fixed models
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          tested = []
+          for folder in sorted(Path('amx-results').glob('amx-comparison-*')):
+              host = json.loads((folder / 'host.json').read_text())
+              if not host['amx_capable']:
+                  print(folder.name + ': no AMX coverage (not a compatibility pass)')
+                  continue
+              old = json.loads((folder / 'baseline/runtime.json').read_text())
+              new = json.loads((folder / 'candidate/runtime.json').read_text())
+              assert old['status'] == 'failed', 'Old failure was not reproduced on this AMX host'
+              log = (folder / 'baseline/ollama.log').read_text()
+              assert 'signal: segmentation fault' in log and 'AMX model buffer size' in log, 'Wrong baseline failure'
+              assert new['status'] == 'passed', 'Candidate failed'
+              a, b = old['checks'], new['checks']
+              assert a['host_cpu'] == b['host_cpu'] == host, 'Different hardware'
+              models = lambda rows: sorted((row['name'], row['digest']) for row in rows)
+              assert models(a['downloaded_models']) == models(b['downloaded_models']), 'Different model weights'
+              assert b['embedding_backend']['amx_used'] and b['vision_backend']['amx_used'], 'Fallback is not AMX acceptance'
+              tested.append({'host': host['models'], 'image': b['native_platform']['image'],
+                             'version': b['ollama_version'], 'models': b['downloaded_models']})
+          assert tested, 'No actual AMX host tested; AMX compatibility remains unverified'
+          print(json.dumps({'amx_comparisons_passed': len(tested), 'evidence': tested}, indent=2))
+          PY

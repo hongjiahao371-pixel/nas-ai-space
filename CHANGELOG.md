@@ -3,6 +3,12 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.8.1] - 2026-11-30
+
+- 默认 Ollama 及 AMD ROCm 镜像从 0.30.8 更新至包含上游 AMX 构建修复的 0.32.3，模型名称与权重保持。
+- 原生运行检查直接读取安装配置，记录 CPU、镜像摘要、服务版本和两种模型实际使用的后端。
+- 增加同一 AMX 主机上的旧版失败与新版推理对照检查；非 AMX 主机、空缓冲区和普通 CPU 回退不计为 AMX 验收。
+
 ## [1.8.0] - 2026-11-30
 
 - 升级 pypdf 至 6.21.4，修复已披露的 PDF 解析与对象复制漏洞；专用镜像也从同一锁定版本安装。
