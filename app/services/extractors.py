@@ -33,6 +33,9 @@ PSD_EXTENSIONS = {".psd", ".psb"}
 VECTOR_DESIGN_EXTENSIONS = {".ai", ".eps"} | SVG_EXTENSIONS
 DESIGN_EXTENSIONS = PSD_EXTENSIONS | VECTOR_DESIGN_EXTENSIONS
 FONT_EXTENSIONS = {".ttf", ".otf", ".ttc"}
+BROWSER_IMAGE_PREVIEW_EXTENSIONS = DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS | FONT_EXTENSIONS | {
+    ".heic", ".heif", ".hif", ".tif", ".tiff", ".jp2", ".jpx", ".ico", ".icns",
+}
 
 
 logger = logging.getLogger(__name__)

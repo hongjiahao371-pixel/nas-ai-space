@@ -29,19 +29,31 @@ def needs_browser_proxy(source: Path) -> bool:
     return _incompatible_browser_video(str(source), info.st_size, info.st_mtime_ns)
 
 
+def needs_browser_audio_proxy(source: Path) -> bool:
+    # These containers/codecs play directly in the supported desktop browsers.
+    # FFmpeg handles the remaining audio formats through the existing AAC proxy.
+    if source.suffix.lower() not in {".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".flac", ".wav"}:
+        return True
+    info = source.stat()
+    return _incompatible_browser_video(str(source), info.st_size, info.st_mtime_ns, audio_only=True)
+
+
 @lru_cache(maxsize=256)
-def _incompatible_browser_video(path: str, size: int, mtime_ns: int) -> bool:
+def _incompatible_browser_video(path: str, size: int, mtime_ns: int, audio_only: bool = False) -> bool:
     try:
         result = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt",
              "-of", "json", path], capture_output=True, timeout=15, check=True,
         )
         streams = json.loads(result.stdout).get("streams", [])
+        audio_codecs = {"aac", "mp3", "opus", "vorbis"}
+        if audio_only:
+            audio_codecs.update({"flac", "pcm_s16le", "pcm_s24le"})
         return any(
             (stream.get("codec_type") == "video" and
              (stream.get("codec_name") not in {"h264", "vp8", "vp9"} or
               stream.get("pix_fmt") not in {"yuv420p", "yuvj420p"})) or
-            (stream.get("codec_type") == "audio" and stream.get("codec_name") not in {"aac", "mp3", "opus", "vorbis"})
+            (stream.get("codec_type") == "audio" and stream.get("codec_name") not in audio_codecs)
             for stream in streams
         )
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -272,10 +284,19 @@ def generate_proxy(
             except Exception:
                 filmstrip.unlink(missing_ok=True)
         else:
-            _run([
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(source), "-vn", "-c:a", "aac", "-b:a", "160k", str(proxy),
-            ])
+            # Some lossless formats report a channel count without a named
+            # layout, which AAC rejects. A stereo listening copy is portable;
+            # the original file and its channel layout remain untouched.
+            with tempfile.TemporaryDirectory(prefix=".proxy-", dir=target) as work:
+                staged = Path(work) / proxy.name
+                _run([
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", str(source), "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "48000",
+                    "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(staged),
+                ])
+                if cancelled():
+                    raise InterruptedError
+                staged.replace(proxy)
         if cancelled():
             raise InterruptedError
         progress(0.88, "正在生成音频波形")

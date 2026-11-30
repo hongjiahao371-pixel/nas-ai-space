@@ -39,13 +39,13 @@ from app.security import hash_password, session_token, token_digest, verify_pass
 from app.services.document_preview import DOCUMENT_PREVIEW_EXTENSIONS, document_preview
 from app.services.document_preview import OFFICE_EXTENSIONS
 from app.services.office_preview import office_pdf_path
-from app.services.extractors import DESIGN_EXTENSIONS, create_thumbnail
+from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, create_thumbnail
 from app.services.hardware import detect_hardware, memory_runtime, runtime_metrics
 from app.services.ingest import project_inbox
 from app.services.local_ai import LocalAIClient
 from app.services.look_files import LUT_EXTENSIONS
 from app.services.productivity import ARTIFACT_TYPES, ProductivityService
-from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path, needs_browser_proxy
+from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path, needs_browser_proxy, needs_browser_audio_proxy
 from app.services.recycle import RecycleBin
 from app.services.review_interchange import export_review_markers
 from app.services.review_reports import REVIEW_COLUMNS, review_pdf, review_report_row, review_workbook
@@ -325,6 +325,17 @@ class ReviewSessionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class DrawingPoint(BaseModel):
+    x: float = Field(ge=0, le=1, allow_inf_nan=False)
+    y: float = Field(ge=0, le=1, allow_inf_nan=False)
+
+
+class DrawingStroke(BaseModel):
+    color: str = Field(default="#ffcc57", pattern=r"^#[0-9a-fA-F]{6}$")
+    space: Literal["media", "stage"] = "stage"
+    points: list[DrawingPoint] = Field(min_length=2, max_length=500)
+
+
 class ReviewCommentCreate(BaseModel):
     parent_id: Optional[int] = Field(default=None, gt=0)
     version_id: Optional[int] = None
@@ -335,7 +346,7 @@ class ReviewCommentCreate(BaseModel):
     time_end: Optional[float] = Field(default=None, ge=0)
     x: Optional[float] = Field(default=None, ge=0, le=1)
     y: Optional[float] = Field(default=None, ge=0, le=1)
-    drawing: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+    drawing: list[DrawingStroke] = Field(default_factory=list, max_length=200)
     visibility: str = Field(default="team", pattern=r"^(team|external)$")
 
 
@@ -414,6 +425,7 @@ class PublicReviewComment(BaseModel):
     time_end: Optional[float] = Field(default=None, ge=0)
     x: Optional[float] = Field(default=None, ge=0, le=1)
     y: Optional[float] = Field(default=None, ge=0, le=1)
+    drawing: list[DrawingStroke] = Field(default_factory=list, max_length=200)
 
 
 class KnowledgeSpaceCreate(BaseModel):
@@ -560,7 +572,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.8.1",
+    version="1.9.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -1086,10 +1098,11 @@ async def _prepare_asset_preview(version: dict, user_id: int | None) -> dict:
         if pdf.is_file():
             return {"office_pdf": str(pdf)}
         task_type = "office_preview"
-    elif version["kind"] == "video":
+    elif version["kind"] in {"video", "audio"}:
         if version.get("proxy_path") and Path(version["proxy_path"]).is_file():
             return {}
-        if not await asyncio.to_thread(needs_browser_proxy, source):
+        compatible = needs_browser_audio_proxy if version["kind"] == "audio" else needs_browser_proxy
+        if not await asyncio.to_thread(compatible, source):
             return {}
         task_type = "generate_proxy"
     else:
@@ -1136,7 +1149,7 @@ def _public_asset_payload(
     share_token = str(share.get("token") or "")
     for version in versions:
         file = state.database.get_file(version["file_id"]) if version.get("file_id") else None
-        image_preview = file and Path(file["path"]).suffix.lower() in (DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS)
+        image_preview = file and Path(file["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS
         media_path = ""
         download_path = ""
         media_type = "video/mp4" if version["kind"] == "video" else (
@@ -3027,7 +3040,7 @@ async def asset_version_ticket(
                 return {"url": _workspace_ticket(str(pdf), "application/pdf", Path(file["name"]).stem + ".pdf"),
                         "variant": "office", "expires_in": 3600}
         selected = "proxy" if paths["proxy"] and Path(paths["proxy"]).is_file() else "original"
-        if selected == "original" and file and Path(file["path"]).suffix.lower() in (DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS):
+        if selected == "original" and file and Path(file["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS:
             try:
                 path = _cached_thumbnail(file, 1600, kind="image")
             except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError) as exc:
@@ -3077,7 +3090,7 @@ def create_review_comment(
             payload.time_end,
             payload.x,
             payload.y,
-            payload.drawing,
+            [stroke.model_dump() for stroke in payload.drawing],
             payload.visibility,
             int(principal["user_id"]) if principal.get("user_id") is not None else None,
             review_session_id=payload.review_session_id,
@@ -3808,12 +3821,12 @@ def public_share_comment(
             payload.asset_id,
             version_id,
             payload.body,
-            "range" if payload.time_end is not None else "point" if payload.time_start is not None or payload.x is not None else "text",
+            "drawing" if payload.drawing else "range" if payload.time_end is not None else "point" if payload.time_start is not None or payload.x is not None else "text",
             payload.time_start,
             payload.time_end,
             payload.x,
             payload.y,
-            [],
+            [stroke.model_dump() for stroke in payload.drawing],
             "external",
             None,
             payload.guest_name,
@@ -4963,7 +4976,7 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
             state.media_tickets.pop(min(state.media_tickets, key=lambda key: state.media_tickets[key][1]), None)
         state.media_tickets[ticket] = (file_id, now + 3600)
     result: dict[str, Any] = {"url": f"/api/media/{ticket}", "expires_in": 3600}
-    if Path(row["path"]).suffix.lower() in (DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS):
+    if Path(row["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS:
         try:
             preview = _cached_thumbnail(row, 1600, kind="image")
             result["preview_url"] = _workspace_ticket(str(preview), "image/jpeg", Path(row["name"]).stem + ".jpg")

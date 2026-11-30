@@ -3,6 +3,15 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.9.0] - 2026-11-30
+
+- Add permission-preserving workspace links for folders, files, versions and comments.
+- Synchronize video comparisons and let reviewers select both versions.
+- Add customer brush comments and fix drawing coordinates and time visibility.
+- Extend local point-cloud/model previews; unify font and special-image previews.
+- Automatically prepare incompatible audio and normalize missing channel layouts for AAC previews.
+- Fix Firefox review viewport sizing. See the Seek alignment and acceptance records for limits.
+
 ## [1.8.1] - 2026-11-30
 
 - 默认 Ollama 及 AMD ROCm 镜像从 0.30.8 更新至包含上游 AMX 构建修复的 0.32.3，模型名称与权重保持。
