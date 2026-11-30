@@ -258,7 +258,8 @@ function closeModal(modal) {
     $('#filePreview').innerHTML = '';
   }
   if (modal.id === 'assetReviewModal') {
-    reviewMedia()?.pause();
+    assetReviewRequest += 1;
+    $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
     disposeReviewViewer();
     $('#reviewCanvas').innerHTML = '';
     $('#reviewFilmstrip').innerHTML = '';
@@ -405,12 +406,17 @@ const titles = {
 
 // Hash 路由：从 location.hash 解析视图名，非法时返回空串
 function viewFromHash() {
-  const view = location.hash.replace(/^#/, '');
+  const view = location.hash.replace(/^#/, '').split('?')[0];
   return titles[view] ? view : '';
 }
 
-function showView(view) {
+let restoringWorkspaceLink = false;
+let workspaceLinkSequence = 0;
+let assetReviewRequest = 0;
+
+function showView(view, options = {}) {
   if (!titles[view]) return;
+  if (!options.fromLink && restoringWorkspaceLink) { workspaceLinkSequence++; restoringWorkspaceLink = false; }
   if (state.publicMode) return;
   if (!state.authReady) {
     openModal($('#tokenModal'));
@@ -457,7 +463,7 @@ function showView(view) {
   if (view === 'users') loadUsers();
   if (view === 'operations') { loadOperations(); loadContainers(); loadCloudRetention(); }
   if (view === 'projects') loadProjects();
-  if (view === 'project' && state.currentProjectId) loadProjectWorkspace(state.currentProjectId);
+  const projectLoad = view === 'project' && state.currentProjectId ? loadProjectWorkspace(state.currentProjectId) : null;
   if (view === 'reviews') loadAllReviewTasks();
   if (view === 'deliveries') loadDeliveries();
   if (view === 'ask') { loadConversations(); refreshProductivitySelects(); }
@@ -465,15 +471,79 @@ function showView(view) {
   // 切换视图时若审阅弹窗仍开着，统一走 closeReview 停掉媒体
   if ($('#assetReviewModal').classList.contains('open')) closeReview();
   // 同步 hash；pushState 不触发 hashchange，避免与路由监听互相循环
-  if (location.hash !== `#${view}`) history.pushState(null, '', `#${view}`);
+  if (!restoringWorkspaceLink && location.hash !== `#${view}`) history.pushState(null, '', `#${view}`);
   window.scrollTo({ top: 0, behavior: 'smooth' });
+  return projectLoad;
 }
 
 // 浏览器前进 / 后退 / 直接修改 hash 时恢复对应视图（无 hash 回到默认总览）
 window.addEventListener('hashchange', () => {
   if (state.publicMode) return;
-  showView(viewFromHash() || 'home');
+  restoreWorkspaceLink();
 });
+
+async function restoreWorkspaceLink() {
+  if (state.publicMode || !state.authReady) return;
+  const sequence = ++workspaceLinkSequence;
+  const hash = location.hash;
+  restoringWorkspaceLink = true;
+  try {
+    const {parseWorkspaceLink} = await import('/assets/workspace-links.js?v=1');
+    const target = parseWorkspaceLink(hash);
+    if (sequence !== workspaceLinkSequence) return;
+    closeReview();
+    closeFileViewer();
+    if (target.project) {
+      await openProject(target.project, target.folder || null, true);
+      if (sequence !== workspaceLinkSequence) return;
+      if (!state.projectDetails || state.projectDetails.project.id !== target.project) return;
+      if (target.folder && !state.projectDetails.folders.some(item => item.id === target.folder)) {
+        throw new Error('这个文件夹已移除或你没有访问权限');
+      }
+      if (target.asset) await openAssetReview(target.asset, target.time ?? null, target);
+    } else {
+      await showView(titles[target.view] ? target.view : 'home', {fromLink:true});
+      if (target.file && sequence === workspaceLinkSequence) await openFileViewer(target.file, target.time ?? null);
+    }
+  } catch (error) { toast(error.message, true); }
+  finally { if (sequence === workspaceLinkSequence) restoringWorkspaceLink = false; }
+}
+
+async function copyWorkspaceLink(target) {
+  try {
+    const {makeWorkspaceLink} = await import('/assets/workspace-links.js?v=1');
+    const url = makeWorkspaceLink(location.href, target);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(url);
+    } catch {
+      const input = document.createElement('textarea');
+      input.value = url;
+      input.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.append(input); input.select();
+      const copied = document.execCommand('copy');
+      input.remove();
+      if (!copied) {
+        await openDialog({title:'复制团队链接', body:'只有已有访问权限的成员可以打开。', input:true, value:url, confirmText:'完成'});
+        return;
+      }
+    }
+    toast('团队链接已复制，仅有权限的成员可打开');
+  } catch (error) { toast(error.message, true); }
+}
+
+function focusReviewComment(comment) {
+  if (!comment) return;
+  $('#reviewCommentStatus').value = 'all';
+  $('[data-review-tab="comments"]').click();
+  renderReviewComments();
+  const article = $(`[data-review-comment="${comment.id}"]`);
+  article?.classList.add('linked-comment');
+  article?.scrollIntoView({block:'center'});
+  const layer = $('#reviewCanvas .comment-pin-layer');
+  if (layer) layer.highlightedComment = comment.id;
+  renderReviewPins();
+}
 
 function statsCard(label, value, note, iconName) {
   return `<article class="stat-card"><span class="stat-icon">${icon(iconName)}</span><div class="stat-copy"><small>${esc(label)}</small><strong>${esc(value)}</strong><span>${esc(note)}</span></div></article>`;
@@ -2421,7 +2491,7 @@ function fillFolderSelect(selector, folders, selected = '') {
   select.value = selected == null ? '' : String(selected);
 }
 
-async function openProject(projectId) {
+async function openProject(projectId, folderId = null, fromLink = false) {
   cancelProjectBox();
   state.currentProjectId = Number(projectId);
   state.currentProject = null;
@@ -2431,7 +2501,7 @@ async function openProject(projectId) {
   state.projectAssetPage = 0;
   state.projectAssetRequest++;
   state.projectAssetLoading = false;
-  state.projectFolderId = null;
+  state.projectFolderId = folderId;
   state.projectSmartFolderId = null;
   state.projectSelectedAssets = new Set();
   state.projectAssetFilters = new URLSearchParams();
@@ -2443,7 +2513,7 @@ async function openProject(projectId) {
   $('#projectAssets').replaceChildren();
   $('#assetBoardMeta').textContent = '';
   renderProjectAssetControls();
-  showView('project');
+  return showView('project', {fromLink});
 }
 
 async function loadProjectWorkspace(projectId, quiet = false) {
@@ -2979,7 +3049,7 @@ function finishProjectBox(event) {
 
 function renderProjectReviewTasks(items) {
   $('#projectReviewTasks').innerHTML = items.length
-    ? items.slice(0, 12).map(item => `<article class="review-task" data-review-asset="${item.asset_id}" data-review-time="${item.time_start ?? ''}"><b>${esc(item.asset_title)}</b><span>${esc(item.body)}</span><small>${item.time_start != null ? fmtDuration(item.time_start) : '整条素材'} · ${esc(item.author)}</small></article>`).join('')
+    ? items.slice(0, 12).map(item => `<article class="review-task" data-review-asset="${item.asset_id}" data-review-time="${item.time_start ?? ''}" data-review-comment-id="${item.id}" data-review-version="${item.version_id || ''}"><b>${esc(item.asset_title)}</b><span>${esc(item.body)}</span><small>${item.time_start != null ? fmtDuration(item.time_start) : '整条素材'} · ${esc(item.author)}</small></article>`).join('')
     : '<div class="empty-state compact"><b>没有待处理意见</b><p>当前项目审阅已清空。</p></div>';
 }
 
@@ -3010,7 +3080,7 @@ async function loadAllReviewTasks() {
     ].join('');
     $('#reviewCount').textContent = tasks.length;
     $('#reviewInbox').innerHTML = tasks.length
-      ? tasks.map(item => `<article class="review-inbox-row"><span>${icon('activity')}</span><div><b>${esc(item.asset_title)}</b><small>${esc(item.project.name)} · ${esc(item.author)} · ${esc(item.body)}</small></div><button class="secondary" data-review-asset="${item.asset_id}" data-review-time="${item.time_start ?? ''}">${item.time_start != null ? fmtDuration(item.time_start) : '打开审阅'}</button></article>`).join('')
+      ? tasks.map(item => `<article class="review-inbox-row"><span>${icon('activity')}</span><div><b>${esc(item.asset_title)}</b><small>${esc(item.project.name)} · ${esc(item.author)} · ${esc(item.body)}</small></div><button class="secondary" data-review-asset="${item.asset_id}" data-review-time="${item.time_start ?? ''}" data-review-comment-id="${item.id}" data-review-version="${item.version_id || ''}">${item.time_start != null ? fmtDuration(item.time_start) : '打开审阅'}</button></article>`).join('')
       : '<div class="empty-state"><b>审阅队列已经清空</b><p>新的项目意见会自动汇总到这里。</p></div>';
   } catch (error) { toast(error.message, true); }
 }
@@ -3072,7 +3142,7 @@ $('#shareCloudForm').addEventListener('submit', async event => {
 
 function reviewFrameRate() {
   const version = state.currentAsset?.versions?.find(item => Number(item.id) === Number(state.currentVersionId));
-  const value = Number(version?.frame_rate || 0);
+  const value = Number(reviewMedia()?.dataset.frameRate || version?.frame_rate || 0);
   return value > 0 && value <= 240 ? value : 25;
 }
 
@@ -3100,18 +3170,37 @@ function updateReviewTimecode() {
   $('#reviewTimecode').textContent = [hours, minutes, secs, frames].map(value => String(value).padStart(2, '0')).join(':');
 }
 
-function renderAnnotations() {
-  const layer = $('#annotationLayer');
+function renderDrawingLayer(stage, comments, drafts = []) {
+  const layer = $('#annotationLayer, [data-public-drawing]', stage);
+  if (!layer) return;
+  const frame = mediaFrame(stage);
+  const bounds = stage.getBoundingClientRect();
+  const time = frame?.media.tagName === 'VIDEO' ? frame.media.currentTime : null;
   const strokes = [
-    ...state.currentAsset.comments
-      .filter(item => item.version_id == null || Number(item.version_id) === Number(state.currentVersionId))
-      .flatMap(item => item.drawing || []),
-    ...state.annotationStrokes,
+    ...comments.filter(item => time == null || item.time_start == null ||
+      time >= item.time_start - .12 && time <= (item.time_end ?? item.time_start) + .20).flatMap(item => item.drawing || []),
+    ...drafts, ...(stage.activeStroke ? [stage.activeStroke] : []),
   ];
-  layer.innerHTML = strokes.map(stroke => {
-    const points = (stroke.points || []).map(point => `${Number(point.x) * 1000},${Number(point.y) * 1000}`).join(' ');
-    return points ? `<polyline points="${esc(points)}" fill="none" stroke="${esc(stroke.color || '#ffcc57')}" stroke-width="5" vector-effect="non-scaling-stroke"/>` : '';
+  const markup = strokes.map(stroke => {
+    if (stroke.space === 'media' && !frame) return '';
+    const points = (stroke.points || []).slice(0,500).filter(point => Number.isFinite(Number(point.x)) && Number.isFinite(Number(point.y))).map(point => {
+      let x = Math.max(0,Math.min(1,Number(point.x))), y = Math.max(0,Math.min(1,Number(point.y)));
+      if (stroke.space === 'media') {
+        x = (frame.left - bounds.left + x * frame.width) / bounds.width;
+        y = (frame.top - bounds.top + y * frame.height) / bounds.height;
+      }
+      return `${x * 1000},${y * 1000}`;
+    }).join(' ');
+    const color = /^#[a-f0-9]{6}$/i.test(stroke.color) ? stroke.color : '#ffcc57';
+    return points ? `<polyline points="${points}" fill="none" stroke="${color}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : '';
   }).join('');
+  if (layer.drawingMarkup !== markup) { layer.drawingMarkup = markup; layer.innerHTML = markup; }
+}
+
+function renderAnnotations() {
+  if (!state.currentAsset) return;
+  renderDrawingLayer($('#reviewCanvas'), state.currentAsset.comments.filter(item => item.version_id == null ||
+    Number(item.version_id) === Number(state.currentVersionId)), state.annotationStrokes);
 }
 
 function commentAttachmentHtml(file) {
@@ -3197,6 +3286,7 @@ function renderCommentPins(stage, items, draft = null) {
 function renderReviewPins() {
   if (!state.currentAsset) return;
   renderCommentPins($('#reviewCanvas'), commentThreads(state.currentAsset.comments, state.currentVersionId), state.reviewAnchor);
+  renderAnnotations();
 }
 
 function setReviewAnchorMode(active) {
@@ -3247,6 +3337,7 @@ function renderReviewComments() {
       <div class="review-comment-foot"><span>${item.visibility === 'external' ? '外部可见' : '团队内部'} · ${esc(fmtTime(item.created_at))}</span><span>
         ${!isReply && canComment ? `<button type="button" data-reply-review="${item.id}">回复</button>
           <button type="button" data-resolve-comment="${item.id}" data-resolved="${item.resolved ? '1' : '0'}">${item.resolved ? '重新打开' : '标记解决'}</button>` : ''}
+        <button type="button" data-copy-comment-link="${item.id}">复制链接</button>
         ${canDelete ? `<button type="button" data-delete-comment="${item.id}">删除</button>` : ''}
       </span></div>
       ${item.replies?.length ? `<div class="review-comment-replies">${item.replies.map(reply => itemMarkup(reply, true)).join('')}</div>` : ''}
@@ -3290,35 +3381,63 @@ function updateReviewActions(version) {
 
 async function toggleVersionCompare() {
   if (!state.currentAsset || !state.currentVersionId) return;
-  if (state.versionCompare) {
-    state.versionCompare = false;
-    return loadReviewVersion(state.currentVersionId);
-  }
+  if (state.versionCompare) return loadReviewVersion(state.currentVersionId);
   const current = state.currentAsset.versions.find(item => Number(item.id) === Number(state.currentVersionId));
-  const other = state.currentAsset.versions.find(item => Number(item.id) !== Number(state.currentVersionId));
-  if (!current || !other) return toast('至少需要两个版本才能对比', true);
+  const other = state.currentAsset.versions.find(item => item.id !== current?.id && item.kind === current.kind);
+  if (!current || !other || !['image', 'video'].includes(current.kind)) return toast('请选择两个图片版本或两个视频版本进行对比', true);
+  await renderVersionComparison(other.id, current.id);
+}
+
+let versionCompareRequest = 0;
+async function renderVersionComparison(leftId, rightId) {
+  if (leftId === rightId) return toast('请选择两个不同的版本', true);
+  const request = ++versionCompareRequest;
+  const asset = state.currentAsset;
+  const current = asset?.versions.find(item => item.id === rightId);
+  const other = asset?.versions.find(item => item.id === leftId);
+  if (!current || !other) return;
+  state.versionCompare = true;
+  disposeReviewViewer();
+  $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
+  $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在准备版本对比…</div>';
+  $('#reviewFilmstrip').innerHTML = '';
+  $('#compareVersions').textContent = '退出对比';
   try {
     const [left, right] = await Promise.all([
-      api(`/api/asset-versions/${other.id}/ticket?variant=best`, { method: 'POST' }),
-      api(`/api/asset-versions/${current.id}/ticket?variant=best`, { method: 'POST' }),
+      api(`/api/asset-versions/${other.id}/ticket?variant=best&auto_prepare=true`, {method:'POST'}),
+      api(`/api/asset-versions/${current.id}/ticket?variant=best&auto_prepare=true`, {method:'POST'}),
     ]);
-    state.versionCompare = true;
-    disposeReviewViewer();
-    const labels = `<div class="compare-label compare-left">V${other.version_number} · ${esc(other.label || other.file_name)}</div><div class="compare-label compare-right">V${current.version_number} · ${esc(current.label || current.file_name)}</div>`;
-    if (current.kind === 'image' && other.kind === 'image') {
-      $('#reviewCanvas').innerHTML = `<div class="version-compare overlay-compare"><img src="${esc(left.url)}" alt="旧版本"><div class="compare-overlay"><img src="${esc(right.url)}" alt="当前版本"></div>${labels}<input class="compare-slider" type="range" min="0" max="100" value="50" aria-label="版本对比范围"></div>`;
+    if (request !== versionCompareRequest || !state.versionCompare || state.currentAsset !== asset || !$('#assetReviewModal').classList.contains('open')) return;
+    const choices = selected => asset.versions.filter(item => item.kind === current.kind).map(item =>
+      `<option value="${item.id}" ${item.id === selected ? 'selected' : ''}>V${item.version_number} · ${esc(item.label || item.file_name)}</option>`).join('');
+    const pickers = `<div class="compare-pickers"><label>左侧版本<select data-compare-left>${choices(leftId)}</select></label><label>右侧版本<select data-compare-right>${choices(rightId)}</select></label></div>`;
+    if (left.preview_status || right.preview_status) {
+      $('#reviewCanvas').innerHTML = '<div class="empty-state"><b>版本预览尚未就绪</b><p>请退出对比，等待代理准备完成后重试。</p></div>';
+      return;
+    }
+    if (current.kind === 'image') {
+      $('#reviewCanvas').innerHTML = `${pickers}<div class="version-compare overlay-compare"><img src="${esc(left.url)}" alt="左侧版本"><div class="compare-overlay"><img src="${esc(right.url)}" alt="右侧版本"></div><input class="compare-slider" type="range" min="0" max="100" value="50" aria-label="版本对比范围"></div>`;
       $('.compare-slider').addEventListener('input', event => {
         $('.compare-overlay').style.clipPath = `inset(0 ${100 - Number(event.target.value)}% 0 0)`;
       });
-    } else if (current.kind === 'video' && other.kind === 'video') {
-      $('#reviewCanvas').innerHTML = `<div class="version-compare side-compare"><div><span>V${other.version_number}</span><video controls preload="metadata" src="${esc(left.url)}"></video></div><div><span>V${current.version_number}</span><video controls preload="metadata" src="${esc(right.url)}"></video></div></div>`;
     } else {
-      $('#reviewCanvas').innerHTML = `<div class="empty-state"><b>这两个版本无法画面对比</b><p>图片与视频需要选择相同媒体类型。</p></div>`;
+      $('#reviewCanvas').innerHTML = `${pickers}<div class="version-compare side-compare"><video controls preload="auto" data-frame-rate="${Number(other.frame_rate) || 25}" src="${esc(left.url)}"></video><video controls preload="auto" data-frame-rate="${Number(current.frame_rate) || 25}" src="${esc(right.url)}"></video></div><p class="compare-sync-status" role="status">正在载入两个版本…</p>`;
+      const {bindVideoComparison} = await import('/assets/video-compare.js?v=1');
+      if (request !== versionCompareRequest || !state.versionCompare || state.currentAsset !== asset) return;
+      const players = $$('#reviewCanvas video');
+      reviewViewerDispose = bindVideoComparison(players[0], players[1], $('.compare-sync-status'));
+      players.forEach(media => media.addEventListener('timeupdate', updateReviewTimecode));
     }
-    $('#reviewFilmstrip').innerHTML = '';
-    $('#compareVersions').textContent = '退出对比';
+    for (const select of $$('#reviewCanvas .compare-pickers select')) select.addEventListener('change', () => {
+      const l = Number($('[data-compare-left]').value), r = Number($('[data-compare-right]').value);
+      if (l === r) { select.value = select.hasAttribute('data-compare-left') ? leftId : rightId; return toast('请选择两个不同的版本', true); }
+      renderVersionComparison(l, r);
+    });
   } catch (error) {
+    if (request !== versionCompareRequest || state.currentAsset !== asset) return;
+    state.versionCompare = false;
     toast(error.message, true);
+    await loadReviewVersion(state.currentVersionId);
   }
 }
 
@@ -3328,6 +3447,8 @@ async function loadReviewVersion(versionId, seekTime = null) {
   state.currentVersionId = Number(version.id);
   $('#searchReviewFrame').hidden = version.kind !== 'video';
   state.versionCompare = false;
+  versionCompareRequest += 1;
+  $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
   updateReviewActions(version);
   if (!version.look_path) state.lookPreviewEnabled = false;
   state.annotationStrokes = [];
@@ -3353,17 +3474,17 @@ async function loadReviewVersion(versionId, seekTime = null) {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>预览生成失败</b><p>请到任务中心查看原因并重试。</p></div>');
     } else if (ticket.variant === 'office') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<iframe src="${esc(ticket.url)}" title="${esc(version.file_name)}"></iframe>`);
-    } else if (/\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx)$/i.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
-      const isGltf = /\.(glb|gltf|stl|3ds|3mf|fbx)$/i.test(version.file_name || '');
+    } else if (/\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz)$/i.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
+      const isGltf = /\.(ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz)$/i.test(version.file_name || '');
       const help = isGltf ? '拖动旋转 · 右键平移 · 滚轮缩放 · 本地 WebGL 渲染' : '拖动旋转 · 滚轮缩放 · 本地 WebGL 渲染';
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden>
         <button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button>
         <label><input type="checkbox" data-model-wire> 线框</label>
-        <label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label>
+        <label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label>
       </div>`);
       const modelCanvas = $('.model-review-canvas', $('#reviewCanvas'));
       const mountViewer = isGltf
-        ? (await import('/assets/gltf-viewer.js?v=4')).mountGltfViewer
+        ? (await import('/assets/gltf-viewer.js?v=5')).mountGltfViewer
         : (await import('/assets/model-viewer.js?v=3')).mountModelViewer;
       if (!modelCanvas.isConnected) return;
       const disposeViewer = await mountViewer(modelCanvas, ticket.url, version.file_name);
@@ -3404,7 +3525,9 @@ async function loadReviewVersion(versionId, seekTime = null) {
     if (media) {
       media.addEventListener('timeupdate', updateReviewTimecode);
       if (seekTime != null && Number.isFinite(Number(seekTime))) {
-        media.addEventListener('loadedmetadata', () => { media.currentTime = Number(seekTime); }, { once: true });
+        const seek = () => { media.currentTime = Math.max(0, Math.min(Number(seekTime), media.duration || Infinity)); };
+        if (media.readyState >= 1) seek();
+        else media.addEventListener('loadedmetadata', seek, { once: true });
       }
     }
     const artifacts = [];
@@ -3428,13 +3551,27 @@ async function loadReviewVersion(versionId, seekTime = null) {
   renderReviewComments();
 }
 
-async function openAssetReview(assetId, seekTime = null) {
+async function openAssetReview(assetId, seekTime = null, target = {}) {
+  const request = ++assetReviewRequest;
+  state.currentAsset = null;
+  disposeReviewViewer();
+  $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在读取素材…</div>';
+  $('#reviewComments').replaceChildren();
   openModal($('#assetReviewModal'));
   try {
     const asset = await api(`/api/assets/${assetId}`);
+    if (request !== assetReviewRequest || !$('#assetReviewModal').classList.contains('open')) return;
+    if (target.project && asset.project_id !== target.project) throw new Error('素材不属于链接指定的项目');
+    const linkedComment = target.comment ? asset.comments.find(item => item.id === target.comment) : null;
+    if (target.comment && !linkedComment) throw new Error('这条评论已移除或你没有访问权限');
+    const linkedAnchor = linkedComment?.parent_id ? asset.comments.find(item => item.id === linkedComment.parent_id) : linkedComment;
+    const requestedVersion = target.version || linkedComment?.version_id;
+    if (requestedVersion && !asset.versions.some(item => item.id === requestedVersion)) throw new Error('这个素材版本已移除或你没有访问权限');
+    if (linkedComment?.version_id && requestedVersion !== linkedComment.version_id) throw new Error('评论与素材版本不匹配');
     if (!state.projectDetails || Number(state.projectDetails.project.id) !== Number(asset.project_id)) {
       state.projectDetails = await api(`/api/projects/${asset.project_id}`);
     }
+    if (request !== assetReviewRequest || !$('#assetReviewModal').classList.contains('open')) return;
     state.currentAsset = asset;
     $('#reviewProjectName').textContent = asset.project_name;
     $('#reviewAssetTitle').textContent = asset.title;
@@ -3468,10 +3605,13 @@ async function openAssetReview(assetId, seekTime = null) {
     $('#clearDrawing').hidden = !canComment;
     state.drawingActive = false;
     $('#toggleDraw').classList.remove('active');
-    await loadReviewVersion(asset.cover_version_id || asset.versions[0]?.id, seekTime);
+    await loadReviewVersion(requestedVersion || asset.cover_version_id || asset.versions[0]?.id, linkedAnchor?.time_start ?? seekTime);
+    if (request !== assetReviewRequest || state.currentAsset?.id !== asset.id) return;
+    if (linkedComment) focusReviewComment(linkedComment);
     const qc = await api(`/api/assets/${asset.id}/qc`);
     $('#assetQc').innerHTML = qc.checks.map(item => `<div class="qc-check ${esc(item.level)}"><i></i><div><b>${esc(item.name)}</b><span>${esc(item.detail)}</span></div></div>`).join('');
   } catch (error) {
+    if (request !== assetReviewRequest) return;
     toast(error.message, true);
     closeModal($('#assetReviewModal'));
   }
@@ -3880,7 +4020,10 @@ function renderPublicPins(card) {
   if (!asset) return;
   const form = $('[data-public-comment-form]', card);
   const draft = form?.dataset.anchorX == null ? null : {x: Number(form.dataset.anchorX), y: Number(form.dataset.anchorY)};
-  renderCommentPins($('.public-asset-stage', card), commentThreads(asset.comments || [], state.publicVersionIds[asset.id]), draft);
+  const stage = $('.public-asset-stage', card);
+  const comments = (asset.comments || []).filter(item => item.version_id == null || item.version_id === state.publicVersionIds[asset.id]);
+  renderCommentPins(stage, commentThreads(asset.comments || [], state.publicVersionIds[asset.id]), draft);
+  renderDrawingLayer(stage, comments, stage.draftDrawing || []);
 }
 
 function resetPublicCommentContext(card) {
@@ -3889,7 +4032,11 @@ function resetPublicCommentContext(card) {
   delete form.dataset.replyTo;
   delete form.dataset.anchorX;
   delete form.dataset.anchorY;
-  $('.public-asset-stage', card).classList.remove('placing-pin');
+  const stage = $('.public-asset-stage', card);
+  stage.classList.remove('placing-pin');
+  stage.draftDrawing = []; stage.activeStroke = null;
+  $('[data-public-drawing]', stage)?.classList.remove('drawing');
+  $('[data-public-draw]', form)?.setAttribute('aria-pressed', 'false');
   $('[data-public-anchor]', form).setAttribute('aria-pressed', 'false');
   $('[data-public-cancel-context]', form).hidden = true;
   $('[data-public-comment-context]', form).textContent = '';
@@ -3897,7 +4044,7 @@ function resetPublicCommentContext(card) {
 }
 
 function publicStageContent(version, share) {
-  return `${publicStage(version)}${publicWatermark(share)}<div class="comment-pin-layer" hidden></div>`;
+  return `${publicStage(version)}<svg data-public-drawing viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>${publicWatermark(share)}<div class="comment-pin-layer" hidden></div>`;
 }
 
 function updatePublicVersion(card, asset, version, share) {
@@ -3950,7 +4097,7 @@ function renderPublicShare(data, append = false) {
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-anchor aria-pressed="false">标记画面位置</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="视频时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-anchor aria-pressed="false">标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false">画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="视频时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
     </article>`;
   }).join('');
   if (append) $('#publicAssets').insertAdjacentHTML('beforeend', markup);
@@ -4797,6 +4944,24 @@ document.addEventListener('dblclick', event => {
 });
 
 document.addEventListener('click', async event => {
+  if (event.target.closest('#copyProjectLocation') && state.currentProjectId) {
+    return copyWorkspaceLink({project:state.currentProjectId, folder:state.projectFolderId});
+  }
+  if (event.target.closest('#copyAssetLocation') && state.currentAsset) {
+    return copyWorkspaceLink({project:state.currentAsset.project_id, asset:state.currentAsset.id,
+      version:state.currentVersionId, time:reviewMedia() ? Number(reviewMedia().currentTime.toFixed(3)) : null});
+  }
+  if (event.target.closest('#copyFileLocation') && state.currentFile) {
+    const media = $('#filePreview video, #filePreview audio');
+    return copyWorkspaceLink({file:state.currentFile.id, time:media ? Number(media.currentTime.toFixed(3)) : null});
+  }
+  const copyComment = event.target.closest('[data-copy-comment-link]');
+  if (copyComment && state.currentAsset) {
+    const comment = state.currentAsset.comments.find(item => item.id === Number(copyComment.dataset.copyCommentLink));
+    const anchor = comment?.parent_id ? state.currentAsset.comments.find(item => item.id === comment.parent_id) : comment;
+    if (comment) return copyWorkspaceLink({project:state.currentAsset.project_id, asset:state.currentAsset.id,
+      version:comment.version_id || state.currentVersionId, comment:comment.id, time:anchor?.time_start});
+  }
   if (event.target.closest('#createProject')) return openModal($('#projectModal'));
   const project = event.target.closest('[data-project]');
   if (project) return openProject(project.dataset.project);
@@ -4911,7 +5076,8 @@ document.addEventListener('click', async event => {
     return renderProjectAssets();
   }
   const review = event.target.closest('[data-review-asset]');
-  if (review) return openAssetReview(review.dataset.reviewAsset, review.dataset.reviewTime === '' ? null : Number(review.dataset.reviewTime));
+  if (review) return openAssetReview(review.dataset.reviewAsset, review.dataset.reviewTime === '' ? null : Number(review.dataset.reviewTime),
+    {version:Number(review.dataset.reviewVersion) || null, comment:Number(review.dataset.reviewCommentId) || null});
   if (event.target.closest('#closeAssetReview')) return closeReview();
   if (event.target.closest('#compareVersions')) return toggleVersionCompare();
   if (event.target.closest('#openVersionModal')) {
@@ -5076,7 +5242,8 @@ document.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('#toggleDraw')) {
-    if (!$('#annotationLayer')) return;
+    if (!$('#annotationLayer') || !mediaFrame($('#reviewCanvas'))) return toast('此素材还没有可标记的画面', true);
+    reviewMedia()?.pause();
     setReviewAnchorMode(false);
     state.drawingActive = !state.drawingActive;
     $('#toggleDraw').setAttribute('aria-pressed', String(state.drawingActive));
@@ -5409,34 +5576,56 @@ document.addEventListener('click', async event => {
   }
 });
 
+function drawingContext(layer) {
+  const stage = layer.parentElement;
+  const internal = layer.id === 'annotationLayer';
+  return {stage, internal, drafts: internal ? state.annotationStrokes : (stage.draftDrawing ||= [])};
+}
+
+function refreshDrawingContext(layer) {
+  if (layer.id === 'annotationLayer') renderAnnotations();
+  else renderPublicPins(layer.closest('[data-public-asset]'));
+}
+
 document.addEventListener('pointerdown', event => {
-  if (event.target.id !== 'annotationLayer' || !state.drawingActive) return;
-  const rect = event.target.getBoundingClientRect();
-  state.activeStroke = {
-    color: '#ffcc57',
-    points: [{
-      x: (event.clientX - rect.left) / rect.width,
-      y: (event.clientY - rect.top) / rect.height,
-    }],
-  };
-  event.target.setPointerCapture(event.pointerId);
+  const layer = event.target.closest?.('#annotationLayer, [data-public-drawing]');
+  if (!layer?.classList.contains('drawing') || event.button !== 0) return;
+  const {stage, drafts} = drawingContext(layer);
+  const point = pointOnFrame(stage, event);
+  if (!point) return;
+  if (drafts.length >= 200) return toast('一次最多添加 200 笔，请先发布意见', true);
+  $('video', stage)?.pause();
+  stage.activeStroke = {color:'#ffcc57', space:'media', points:[point], pointerId:event.pointerId};
+  layer.setPointerCapture(event.pointerId);
+  event.preventDefault();
 });
 
 document.addEventListener('pointermove', event => {
-  if (!state.activeStroke || event.target.id !== 'annotationLayer') return;
-  const rect = event.target.getBoundingClientRect();
-  state.activeStroke.points.push({
-    x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
-    y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
-  });
-  renderAnnotations();
+  const layer = event.target.closest?.('#annotationLayer, [data-public-drawing]');
+  if (!layer) return;
+  const {stage} = drawingContext(layer);
+  const stroke = stage.activeStroke;
+  if (!stroke || stroke.pointerId !== event.pointerId || stroke.points.length >= 500) return;
+  const point = pointOnFrame(stage, event);
+  if (point) stroke.points.push(point);
+  refreshDrawingContext(layer);
 });
 
-document.addEventListener('pointerup', event => {
-  if (!state.activeStroke) return;
-  if (state.activeStroke.points.length > 1) state.annotationStrokes.push(state.activeStroke);
-  state.activeStroke = null;
-  renderAnnotations();
+for (const name of ['pointerup','pointercancel']) document.addEventListener(name, event => {
+  const layer = event.target.closest?.('#annotationLayer, [data-public-drawing]');
+  if (!layer) return;
+  const {stage, internal, drafts} = drawingContext(layer);
+  const stroke = stage.activeStroke;
+  if (!stroke || stroke.pointerId !== event.pointerId) return;
+  delete stroke.pointerId;
+  if (name === 'pointerup' && stroke.points.length > 1) drafts.push(stroke);
+  stage.activeStroke = null;
+  if (!internal) {
+    const form = $('[data-public-comment-form]', stage.closest('[data-public-asset]'));
+    const video = $('video', stage);
+    if (video) form.elements.time_start.value = video.currentTime.toFixed(3);
+  }
+  refreshDrawingContext(layer);
 });
 
 document.addEventListener('change', event => {
@@ -6281,6 +6470,18 @@ $('#publicAssets').addEventListener('click', event => {
     cancel.hidden = false;
     renderPublicPins(card);
     form.elements.body.focus();
+  } else if (event.target.closest('[data-public-draw]')) {
+    if (!mediaFrame(stage)) return toast('此素材还没有可标记的画面', true);
+    if (form.dataset.replyTo) resetPublicCommentContext(card);
+    stage.classList.remove('placing-pin');
+    $('[data-public-anchor]', form).setAttribute('aria-pressed','false');
+    const layer = $('[data-public-drawing]', stage);
+    const enabled = !layer.classList.contains('drawing');
+    layer.classList.toggle('drawing', enabled);
+    $('[data-public-draw]', form).setAttribute('aria-pressed', String(enabled));
+    $('video', stage)?.pause();
+    cancel.hidden = false;
+    context.textContent = enabled ? '在画面上拖动绘制，完成后发布意见' : '笔迹已保留，可继续填写意见';
   } else if (anchor) {
     const frame = mediaFrame(stage);
     if (!frame) return toast('此素材还没有可标记的画面', true);
@@ -6431,6 +6632,7 @@ document.addEventListener('submit', async event => {
         time_start: !values.time_start ? null : Number(values.time_start),
         x: form.dataset.anchorX == null ? null : Number(form.dataset.anchorX),
         y: form.dataset.anchorY == null ? null : Number(form.dataset.anchorY),
+        drawing: $('.public-asset-stage', form.closest('[data-public-asset]')).draftDrawing || [],
       }),
     });
     if (!response.ok) {
@@ -6635,7 +6837,7 @@ async function boot() {
     ]);
     // Hash 路由：刷新或收藏链接进入时恢复对应视图（默认仍是数据总览）
     const initialView = viewFromHash();
-    if (initialView) showView(initialView);
+    if (initialView) await restoreWorkspaceLink();
   } catch (error) {
     if (error.status === 401) return;
     $('.service-card').classList.remove('ok');

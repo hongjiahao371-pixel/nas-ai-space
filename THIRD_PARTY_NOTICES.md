@@ -49,3 +49,13 @@ The vendored Three.js r180 DRACOLoader (MIT) uses the Google Draco WASM decoder 
 ### SQLite 3.51.3
 
 应用镜像包含 SQLite 3.51.3（公有领域）。源码来自 [SQLite 官方固定版本](https://sqlite.org/2026/sqlite-amalgamation-3510300.zip)，构建脚本同时验证下载归档 SHA256 与官方公布的 sqlite3.c SHA3-256；校验失败即停止构建。该版本包含 [WAL-reset 修复](https://sqlite.org/releaselog/3_51_3.html)。构建工具不进入最终镜像。
+
+## Additional Three.js r180 readers
+
+PLYLoader, PCDLoader, XYZLoader, VTKLoader, AMFLoader, ColladaLoader,
+MTLLoader, TGALoader, USDLoader and the USD parsers are vendored from the
+[r180 source](https://github.com/mrdoob/three.js/tree/r180/examples/jsm/loaders)
+under the existing MIT notice. Imports are redirected to local modules. Local
+adaptations bound short VTK header reads, recognize VTP without an XML
+declaration, explicitly reject the upstream USDC stub and track embedded
+USDZ image URLs for disposal. No external decoder CDN is used.

@@ -2152,6 +2152,94 @@ class APITests(unittest.TestCase):
         # 匿名 owner 兜底只在 users 表为空时生效，每个用例结束后清掉测试账号避免相互影响
         state.database.execute("DELETE FROM users")
 
+    def test_customer_brush_coordinates_and_permission_boundaries(self) -> None:
+        folder = SCAN_ROOT / f"drawing-contract-{time.time_ns()}"
+        folder.mkdir()
+        Image.new("RGB", (32, 24), "blue").save(folder / "image.png")
+        library = state.database.create_library("画笔坐标", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        file = state.database.fetchone("SELECT * FROM files WHERE library_id=?", (library["id"],))
+        project = state.workspaces.create_project("画笔协作", "", "#7c8cff", None)
+        asset = state.workspaces.create_asset(project["id"], file, None, file["name"], None)
+        share, token = state.workspaces.create_share(project["id"], asset["id"], "客户", "", None, False, True, False, "", "", None)
+        stroke = {"space": "media", "color": "#ffcc57", "points": [{"x": .2, "y": .3}, {"x": .5, "y": .6}]}
+        payload = {"asset_id": asset["id"], "version_id": asset["cover_version_id"], "guest_name": "客户", "body": "画笔意见", "drawing": [stroke]}
+        route = f"/api/public/shares/{token}/comments"
+        result = self.client.post(route, json=payload)
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json()["drawing"], [stroke])
+        self.assertEqual(result.json()["comment_type"], "drawing")
+        self.assertEqual(result.json()["visibility"], "external")
+        for bad in [stroke | {"color": "url(https://example.test/paint)"}, stroke | {"points": [{"x": 2, "y": 0}, {"x": 0, "y": 0}]}, stroke | {"points": stroke["points"] * 251}]:
+            self.assertEqual(self.client.post(route, json=payload | {"drawing": [bad]}).status_code, 422)
+        self.client.put(f"/api/shares/{share['id']}/enabled?enabled=false")
+        self.assertEqual(self.client.post(route, json=payload).status_code, 404)
+        state.workspaces.delete_project(project["id"])
+
+    def test_font_and_tiff_previews_work_in_library_project_and_revocable_share(self) -> None:
+        from fontTools.fontBuilder import FontBuilder
+        from fontTools.pens.ttGlyphPen import TTGlyphPen
+        folder = SCAN_ROOT / f"preview-formats-{time.time_ns()}"
+        folder.mkdir()
+        builder = FontBuilder(1000, isTTF=True)
+        builder.setupGlyphOrder([".notdef", "A"])
+        builder.setupCharacterMap({65: "A"})
+        glyphs = {}
+        for name in [".notdef", "A"]:
+            pen = TTGlyphPen(None)
+            pen.moveTo((0, 0)); pen.lineTo((250, 700)); pen.lineTo((500, 0)); pen.closePath()
+            glyphs[name] = pen.glyph()
+        builder.setupGlyf(glyphs)
+        builder.setupHorizontalMetrics({name: (600, 0) for name in glyphs})
+        builder.setupHorizontalHeader(ascent=800, descent=-200)
+        builder.setupNameTable({"familyName": "QA", "styleName": "Regular", "fullName": "QA", "psName": "QA"})
+        builder.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)
+        builder.setupPost(); builder.save(folder / "font.ttf")
+        Image.new("RGB", (32, 24), "red").save(folder / "image.tif")
+        library = state.database.create_library("图片与字体入口", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        project = state.workspaces.create_project("格式预览", "", "#7c8cff", None)
+        for file in state.database.fetchall("SELECT * FROM files WHERE library_id=?", (library["id"],)):
+            asset = state.workspaces.create_asset(project["id"], file, None, file["name"], None)
+            library_ticket = self.client.post(f"/api/files/{file['id']}/ticket").json()
+            version_ticket = self.client.post(f"/api/asset-versions/{asset['cover_version_id']}/ticket").json()
+            self.assertEqual(version_ticket["variant"], "design")
+            for url in [library_ticket["preview_url"], version_ticket["url"]]:
+                response = self.client.get(url)
+                self.assertEqual(response.headers["content-type"], "image/jpeg")
+                self.assertGreater(Image.open(io.BytesIO(response.content)).width, 0)
+            share, token = state.workspaces.create_share(
+                project["id"], asset["id"], "预览", "", None, False, False, False, "", "", None,
+            )
+            public = self.client.post(f"/api/public/shares/{token}", json={}).json()
+            version = public["assets"][0]["versions"][0]
+            self.assertFalse(version.get("download_url"))
+            response = self.client.get(version["media_url"])
+            self.assertEqual(response.headers["content-type"], "image/jpeg")
+            self.client.put(f"/api/shares/{share['id']}/enabled?enabled=false")
+            self.assertEqual(self.client.get(version["media_url"]).status_code, 403)
+        state.workspaces.delete_project(project["id"])
+
+    def test_unsupported_audio_automatically_queues_one_shared_proxy(self) -> None:
+        folder = SCAN_ROOT / f"audio-preview-{time.time_ns()}"
+        folder.mkdir()
+        (folder / "sound.aiff").write_bytes(b"synthetic audio for queue test")
+        library = state.database.create_library("音频代理", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        file = state.database.fetchone("SELECT * FROM files WHERE library_id=?", (library["id"],))
+        self.assertEqual(file["kind"], "audio")
+        project = state.workspaces.create_project("音频入口", "", "#7c8cff", None)
+        asset = state.workspaces.create_asset(project["id"], file, None, file["name"], None)
+        _, token = state.workspaces.create_share(project["id"], asset["id"], "音频", "", None, False, False, False, "", "", None)
+        with patch.object(state.tasks, "_enqueue", new=AsyncMock()) as enqueue:
+            first = self.client.post(f"/api/asset-versions/{asset['cover_version_id']}/ticket?auto_prepare=true")
+            self.assertEqual(first.json()["preview_status"], "processing")
+            public = self.client.post(f"/api/public/shares/{token}", json={}).json()
+            self.assertEqual(public["assets"][0]["versions"][0]["preview_status"], "processing")
+            self.assertEqual(enqueue.await_count, 1)
+            state.database.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (enqueue.await_args.args[2],))
+        state.workspaces.delete_project(project["id"])
+
     def test_office_preview_is_shared_across_library_project_and_customer(self) -> None:
         folder = SCAN_ROOT / f"shared-office-{time.time_ns()}"
         folder.mkdir()

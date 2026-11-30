@@ -3,6 +3,7 @@ import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
+import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=1';
 import { bindPreviewControls } from './model-preview-controls.js?v=1';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
@@ -13,18 +14,23 @@ export async function mountGltfViewer(canvas, url, fileName) {
   if (Number(response.headers.get('content-length') || 0) > MAX_MODEL_BYTES) {
     throw new Error('浏览器预览暂时限制为 80 MB 以内的模型');
   }
-  const payload = /\.gltf$/i.test(fileName) ? await response.text() : await response.arrayBuffer();
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > MAX_MODEL_BYTES) throw new Error('浏览器预览暂时限制为 80 MB 以内的模型');
+  checkModelArchive(buffer);
+  const payload = /\.gltf$/i.test(fileName) ? new TextDecoder().decode(buffer) : buffer;
   const manager = new THREE.LoadingManager();
   const format = String(fileName).split('.').pop().toLowerCase();
   manager.setURLModifier(path => {
     if (/^(data:|blob:)/i.test(path)) return path;
-    if (format === 'fbx' || format === '3ds') {
+    if (['fbx', '3ds', 'dae', 'mtl'].includes(format)) {
       return 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
     }
     throw new Error('预览只读取模型内嵌的贴图和数据');
   });
-  let model;
-  if (format === 'stl') {
+  let model = await parseExtendedModel(buffer, format, manager);
+  if (model) {
+    // Format-specific loaders share the same controls, limits and disposal.
+  } else if (format === 'stl') {
     const { STLLoader } = await import('./vendor/three/STLLoader.js');
     const geometry = new STLLoader(manager).parse(payload);
     model = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({color: 0x8fa7c8, vertexColors: geometry.hasAttribute('color')}));
@@ -49,7 +55,10 @@ export async function mountGltfViewer(canvas, url, fileName) {
     } finally { draco.dispose(); }
   }
   if (!model) throw new Error('模型中没有可显示的场景');
+  validateModel(model);
 
+  const pointMaterials = new Set();
+  model.traverse(object => { if (object.isPoints) pointMaterials.add(object.material); });
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const scene = new THREE.Scene();
@@ -142,6 +151,17 @@ export async function mountGltfViewer(canvas, url, fileName) {
     if (!drag) { theta -= amount; draw(); }
   });
 
+  const pointControl = canvas.parentElement?.querySelector('[data-model-points]');
+  const pointChange = () => { pointMaterials.forEach(material => { material.size = Number(pointControl.value); material.sizeAttenuation = false; }); draw(); };
+  if (pointControl) {
+    pointControl.parentElement.hidden = !pointMaterials.size;
+    pointControl.addEventListener('input', pointChange);
+    if (pointMaterials.size && !materials.size) {
+      canvas.parentElement.querySelector('[data-model-wire]').parentElement.hidden = true;
+      canvas.parentElement.querySelector('[data-model-light]').parentElement.hidden = true;
+    }
+  }
+
   // 返回释放函数：关弹窗 / 切换版本前必须调用。
   // 浏览器 WebGL 上下文数量有限，detached canvas 不主动丢上下文会一直占着名额直至黑屏
   let disposed = false;
@@ -150,6 +170,17 @@ export async function mountGltfViewer(canvas, url, fileName) {
     disposed = true;
     disposeControls();
     observer.disconnect();
+    pointControl?.removeEventListener('input', pointChange);
+    const geometries = new Set(), allMaterials = new Set(), textures = new Set();
+    model.traverse(object => {
+      if (object.geometry) geometries.add(object.geometry);
+      for (const material of [object.material].flat()) if (material) {
+        allMaterials.add(material);
+        for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+      }
+    });
+    geometries.forEach(item => item.dispose()); textures.forEach(item => item.dispose()); allMaterials.forEach(item => item.dispose());
+    for (const url of model.userData.previewObjectURLs || []) URL.revokeObjectURL(url);
     environment.dispose();
     pmrem.dispose();
     renderer.dispose();
