@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import base64
+import binascii
+import io
+from urllib.parse import urlsplit
+
+import cv2
+from PIL import Image, ImageOps
+
+
+def _inline_png(data: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+
+def normalize_share_logo(encoded: str, *, poster: bool = False) -> str:
+    if not encoded:
+        return ""
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) > 512 * 1024:
+            raise ValueError
+        with Image.open(io.BytesIO(raw)) as source:
+            if source.format not in {"PNG", "JPEG", "WEBP"} or source.width * source.height > 4_000_000:
+                raise ValueError
+            logo = ImageOps.exif_transpose(source).convert("RGB" if poster else "RGBA")
+        logo.thumbnail((1440, 960) if poster else (384, 144), Image.Resampling.LANCZOS)
+        out = io.BytesIO()
+        if poster:
+            logo.save(out, format="JPEG", quality=86, optimize=True)
+            return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+        logo.save(out, format="PNG")
+        return _inline_png(out.getvalue())
+    except (binascii.Error, OSError, ValueError, Image.DecompressionBombError) as exc:
+        label = "登录海报" if poster else "品牌标识"
+        raise ValueError(f"{label}应为 512 KB 以内的 PNG、JPEG 或 WebP，且不超过 400 万像素") from exc
+
+
+def normalize_share_origin(value: str) -> str:
+    try:
+        origin = urlsplit(value)
+        if (
+            origin.scheme not in {"http", "https"}
+            or not origin.hostname
+            or origin.username is not None
+            or origin.path not in {"", "/"}
+            or origin.query
+            or origin.fragment
+            or any(char.isspace() or char == "\\" for char in value)
+        ):
+            raise ValueError
+        host = origin.hostname.encode("idna").decode("ascii")
+        if ":" in host:
+            host = f"[{host}]"
+        port = f":{origin.port}" if origin.port is not None else ""
+        return f"{origin.scheme}://{host}{port}"
+    except ValueError as exc:
+        raise ValueError("客户访问地址应为 HTTP 或 HTTPS 站点地址，可包含端口") from exc
+
+
+def share_qr_png(url: str) -> str:
+    matrix = cv2.QRCodeEncoder_create().encode(url)
+    quiet = cv2.copyMakeBorder(matrix, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+    image = cv2.resize(quiet, None, fx=6, fy=6, interpolation=cv2.INTER_NEAREST)
+    ok, png = cv2.imencode(".png", image)
+    if not ok:
+        raise RuntimeError("二维码生成失败")
+    return _inline_png(png.tobytes())

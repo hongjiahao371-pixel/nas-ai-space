@@ -369,6 +369,9 @@ class SearchService:
         media_first: bool = False,
     ) -> dict[str, Any]:
         started = time.monotonic()
+        if self.database.has_ai_exclusions():
+            policy = "f.id NOT IN (SELECT file_id FROM excluded_project_files)"
+            filter_sql = (f"({filter_sql[0]}) AND {policy}", filter_sql[1]) if filter_sql else (policy, [])
         timings: dict[str, float] = {}
         page_size = max(1, limit)
         offset = max(0, offset)
@@ -736,14 +739,17 @@ class SearchService:
         }
 
     def visual_results(self,hits,kind,limit,library_ids=None,exclude_id=None):
-        files=self._files_by_ids([int(h.get('payload',{}).get('file_id',0)) for h in hits],'*')
+        candidates = self.database.allowed_index_files([int(h.get('payload',{}).get('file_id',0)) for h in hits])
+        files=self._files_by_ids(candidates,'*')
         results=[];seen=set()
         enabled_libraries={row['id'] for row in self.database.fetchall('SELECT id FROM libraries WHERE enabled=1')}
         for hit in sorted(hits,key=lambda h:float(h['score']),reverse=True):
             payload=hit.get('payload') or {};file_id=int(payload.get('file_id') or 0);row=files.get(file_id)
             if not row or file_id==exclude_id or file_id in seen or row['library_id'] not in enabled_libraries:continue
             if library_ids is not None and row['library_id'] not in library_ids:continue
-            if kind and row['kind']!=kind:continue
+            if kind == 'visual':
+                if row['kind'] not in {'image', 'video'}:continue
+            elif kind and row['kind']!=kind:continue
             if row['mtime_ns']!=payload.get('mtime_ns') or row['size']!=payload.get('size'):continue
             seen.add(file_id)
             score=float(hit['score'])
@@ -761,17 +767,17 @@ class SearchService:
         limit: int = 20,
         library_ids: list[int] | None = None,
     ) -> dict[str, Any]:
-        vector = self.vectors.representative_vector(file_id)
+        vector = None if self.database.ai_excluded(file_id) else self.vectors.representative_vector(file_id)
         if not vector:
             return {"file_id": file_id, "semantic": False, "total": 0, "results": []}
         hits = self.vectors.search(vector, max(80, limit * 5), kind, library_ids)
         # 候选一次批量取回（SELECT * 保持原有完整字段），替代逐条 get_file 的 N+1
         prefetched = self._files_by_ids(
-            [
+            self.database.allowed_index_files([
                 candidate_id
                 for hit in hits
                 if (candidate_id := int((hit.get("payload") or {}).get("file_id") or 0)) and candidate_id != file_id
-            ],
+            ]),
             "*",
         )
         rows: list[tuple[dict[str, Any], float, dict[str, Any]]] = []

@@ -1,0 +1,7 @@
+services:
+  app:
+    environment:
+      NAS_AI_BRAW_DECODER: /opt/braw/braw-decode
+      LD_LIBRARY_PATH: /opt/braw/Libraries:/opt/braw
+    volumes:
+      - ${NAS_AI_BRAW_RUNTIME_DIR:?Choose the Blackmagic RAW runtime directory}:/opt/braw:ro

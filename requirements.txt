@@ -5,11 +5,14 @@ opencv-python-headless==4.10.0.84
 pillow==13.0.0
 rawpy==0.27.0
 pydantic==2.10.4
-pypdf>=6.21.2,<7
+pypdf>=6.21.4,<7
 psd-tools==1.17.4
+resvg-py==0.5.0
 fonttools==4.63.0
 uvicorn[standard]==0.34.0
 
 python-docx==1.2.0
 python-pptx==1.0.2
 reportlab==5.0.1
+XlsxWriter==3.2.9
+botocore==1.44.9

@@ -15,7 +15,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ghostscript ffmpeg poppler-utils libgl1 libglib2.0-0 pciutils intel-media-va-driver libmfx-gen1.2 \
+    && apt-get install -y --no-install-recommends ghostscript libreoffice-writer libreoffice-calc libreoffice-impress ffmpeg poppler-utils libgl1 libglib2.0-0 pciutils intel-media-va-driver libmfx-gen1.2 fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/nas-ai-space
@@ -25,6 +25,7 @@ RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" -r requirements.lo
 COPY scripts/pin-search-pages.py /usr/local/bin/nas-ai-pin-search-pages.py
 COPY scripts/pin-runtime-code.py /usr/local/bin/nas-ai-pin-runtime-code.py
 COPY app ./app
+COPY integrations/browser-clipper ./integrations/browser-clipper
 COPY models ./models
 
 ENTRYPOINT []

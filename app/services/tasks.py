@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from app.config import Settings
@@ -27,7 +28,9 @@ from app.services.organizer import analyze_duplicates, analyze_similar
 from app.services.proxy import generate_look_preview, generate_proxy
 from app.services.productivity import ProductivityService
 from app.services.scanner import scan_library
+from app.services.share_cloud_cache import ShareCloudCache
 from app.services.vectors import VectorStore
+from app.services.workspaces import WorkspaceService
 
 
 logger = logging.getLogger(__name__)
@@ -40,6 +43,8 @@ class TaskManager:
         self.ai = ai
         self.vectors = vectors
         self.productivity = ProductivityService(database, settings, ai)
+        self.share_cloud_cache = ShareCloudCache(database, settings)
+        self.workspaces = WorkspaceService(database)
         self.queue: asyncio.PriorityQueue[tuple[int, int]] = asyncio.PriorityQueue()
         self.light_queue: asyncio.PriorityQueue[tuple[int, int]] = asyncio.PriorityQueue()
         self.workers: list[asyncio.Task] = []
@@ -150,6 +155,17 @@ class TaskManager:
             )
         if task_type == "index_files":
             return task_type, tuple(sorted({int(value) for value in payload.get("file_ids", [])}))
+        if task_type == "share_watermark":
+            return task_type, payload.get("share_id"), payload.get("version_id"), payload.get("key")
+        if task_type == "office_preview":
+            identifier = ("file", payload["file_id"]) if payload.get("file_id") else ("version", payload.get("version_id"))
+            return task_type, identifier, payload.get("source_revision", "")
+        if task_type == "generate_proxy":
+            return task_type, payload.get("version_id")
+        if task_type == "share_cloud_cache":
+            return task_type, payload.get("share_id"), payload.get("revision", "")
+        if task_type == "project_nas_sync":
+            return task_type, payload.get("project_id")
         return (task_type,)
 
     async def submit_unique_file(
@@ -205,11 +221,20 @@ class TaskManager:
                     message = await self._scan_and_index(task_id, int(task["payload"]["library_id"]))
                 elif task["type"] == "scan_only":
                     message = await self._scan_only(task_id, int(task["payload"]["library_id"]))
+                elif task["type"] == "project_nas_sync":
+                    payload = task["payload"]
+                    binding = self.workspaces.nas_settings(int(payload["project_id"]))
+                    if binding["directory"] != payload["directory"] or binding["library_id"] != payload["library_id"]:
+                        raise ValueError("NAS 项目目录已重新关联，请刷新后重试")
+                    result = await self._scan(task_id, int(binding["library_id"]))
+                    imported = result.get("project_imports", {}).get(int(payload["project_id"]), 0)
+                    message = f"NAS 目录同步完成，新增 {imported:,} 个项目素材"
                 elif task["type"] == "reindex_all":
                     self.database.execute(
                         """UPDATE files SET status = 'pending', error = '', retry_count = 0,
                            last_attempt_at = NULL, next_retry_at = NULL, terminal_error = 0,
-                           last_error_fingerprint = ''"""
+                           last_error_fingerprint = '' WHERE status <> 'missing'
+                           AND id NOT IN (SELECT file_id FROM excluded_project_files)"""
                     )
                     message = await self._index_pending(
                         task_id,
@@ -281,6 +306,17 @@ class TaskManager:
                     result=await asyncio.to_thread(export_clip,self.database,self.settings,int(task['payload']['export_id']),
                                                   lambda:self.database.is_task_cancelled(task_id))
                     message=f"视频片段已导出 · {result['duration']:.2f}秒"
+                elif task["type"] == "office_preview":
+                    from app.services.office_preview import render_office_pdf
+                    version = self.workspaces.version(int(task["payload"]["version_id"])) if task["payload"].get("version_id") else None
+                    file = self.database.get_file(version["file_id"]) if version and version.get("file_id") else None
+                    if not file and task["payload"].get("file_id"):
+                        file = self.database.get_file(int(task["payload"]["file_id"]))
+                    if not file:
+                        raise ValueError("原文件已离线")
+                    await asyncio.to_thread(render_office_pdf, self.settings, Path(file["path"]),
+                                            lambda: self.database.is_task_cancelled(task_id))
+                    message = "Office 排版预览已生成"
                 elif task["type"] == "generate_proxy":
                     result = await asyncio.to_thread(
                         generate_proxy,
@@ -302,16 +338,41 @@ class TaskManager:
                         lambda: self.database.is_task_cancelled(task_id),
                     )
                     message = f"LUT 预览已生成：{result['look_name']}"
-                elif task["type"] == "collect_project_inbox":
+                elif task["type"] == "share_cloud_cache":
                     result = await asyncio.to_thread(
-                        collect_project_inbox,
-                        self.database,
-                        self.settings,
-                        int(task["payload"]["project_id"]),
-                        task["payload"].get("user_id"),
+                        self.share_cloud_cache.prepare, int(task["payload"]["share_id"]),
                         lambda value, text: self.database.update_task(task_id, value, text),
                         lambda: self.database.is_task_cancelled(task_id),
+                        str(task["payload"].get("revision") or ""),
                     )
+                    message = f"云缓存已准备 {result['ready']} 个视频"
+                    if result["missing"]:
+                        message += f"，{result['missing']} 个视频需要先生成代理"
+                elif task["type"] == "share_watermark":
+                    from app.services.share_watermarks import prepare_share_watermark
+
+                    payload = task["payload"]
+                    await asyncio.to_thread(
+                        prepare_share_watermark, self.database, self.settings,
+                        int(payload["share_id"]), int(payload["version_id"]), payload["key"],
+                    )
+                    message = "带水印的分享文件已准备"
+                elif task["type"] == "collect_project_inbox":
+                    payload = task["payload"]
+                    library = self.database.fetchone("SELECT id FROM libraries WHERE path = ?", (str(self.settings.upload_root),))
+                    lock = self.scan_locks.setdefault(int(library["id"]) if library else -1, asyncio.Lock())
+                    async with lock:
+                        result = await asyncio.to_thread(
+                            collect_project_inbox,
+                            self.database,
+                            self.settings,
+                            int(payload["project_id"]),
+                            payload.get("user_id"),
+                            lambda value, text: self.database.update_task(task_id, value, text),
+                            lambda: self.database.is_task_cancelled(task_id),
+                            eagle_upload=payload.get("eagle_upload"),
+                            folder_id=payload.get("folder_id"),
+                        )
                     index_message = await self._index_file_ids(
                         task_id,
                         result["pending_file_ids"],
@@ -447,8 +508,19 @@ class TaskManager:
                 progress,
                 lambda: self.database.is_task_cancelled(task_id),
             )
+            result["project_imports"] = {}
+            for binding in self.database.fetchall(
+                "SELECT project_id,library_id,directory FROM project_nas_settings WHERE library_id=? AND directory<>''",
+                (library_id,),
+            ):
+                if Path(binding["directory"]).is_dir():
+                    imported, _ = await asyncio.to_thread(
+                        self.workspaces.import_nas_files, binding["project_id"], binding,
+                        lambda: self.database.is_task_cancelled(task_id),
+                    )
+                    result["project_imports"][binding["project_id"]] = imported
             automation_run_ids = self.productivity.create_file_arrival_runs(
-                [int(value) for value in result.get("changed_file_ids", [])]
+                self.database.allowed_index_files([int(value) for value in result.get("changed_file_ids", [])])
             )
             for automation_run_id in automation_run_ids:
                 await self.submit(
@@ -482,6 +554,7 @@ class TaskManager:
         return await self._index_file_ids(task_id, file_ids, start_progress)
 
     async def _index_file_ids(self, task_id: int, file_ids: list[int], start_progress: float = 0.0) -> str:
+        file_ids = self.database.allowed_index_files(file_ids)
         total = len(file_ids)
         if not total:
             self.database.update_task(task_id, 1, "没有需要索引的文件")
@@ -529,11 +602,15 @@ class TaskManager:
             return False
 
         def index_one(file_id: int) -> tuple[int, str, str]:
+            if self.database.ai_excluded(file_id):
+                return file_id, "cancelled", "excluded"
             file = self.database.get_file(file_id)
             if not file:
                 return file_id, "error", "missing"
             try:
                 result, chunks = index_file(file, self.settings, self.ai)
+                if self.database.ai_excluded(file_id):
+                    return file_id, "cancelled", "excluded"
                 stages = result.get("stages") or {}
                 incomplete = any(
                     str((stages.get(name) or {}).get("status") or "") in {"error", "missing", "blocked"}
@@ -692,6 +769,7 @@ class TaskManager:
         return dict(self.scheduler_state)
 
     async def _upgrade_captions(self, task_id: int, file_ids: list[int]) -> str:
+        file_ids = self.database.allowed_index_files(file_ids)
         total = len(file_ids)
         if not total:
             self.database.update_task(task_id, 1, "没有需要升级的图片")
@@ -968,6 +1046,7 @@ class TaskManager:
                     if mm.get('terminal_errors'):
                         self.external_notifications.enqueue('mm:errors:'+str(mm['terminal_errors']),'index.failed','素材索引需要人工检查',f"{mm['terminal_errors']} 个素材已停止无效重试")
                 await asyncio.to_thread(self.external_notifications.flush)
+                await asyncio.to_thread(self.share_cloud_cache.purge)
                 self.maintenance_state["last_run_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
                 self.maintenance_state["last_error"] = ""
             except asyncio.CancelledError:

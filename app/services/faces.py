@@ -213,7 +213,8 @@ def analyze_people(
 ) -> dict[str, int]:
     files = database.fetchall(
         """SELECT f.* FROM files f LEFT JOIN face_scans fs ON fs.file_id = f.id
-           WHERE f.kind = 'image' AND (fs.file_id IS NULL OR fs.mtime_ns != f.mtime_ns OR fs.status = 'error')
+           WHERE f.kind = 'image' AND NOT EXISTS (SELECT 1 FROM excluded_project_files e WHERE e.file_id=f.id)
+             AND (fs.file_id IS NULL OR fs.mtime_ns != f.mtime_ns OR fs.status = 'error')
            ORDER BY f.id"""
     )
     total = len(files)

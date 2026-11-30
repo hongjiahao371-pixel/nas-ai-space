@@ -1,3 +1,5 @@
+import { bindPreviewControls } from './model-preview-controls.js?v=1';
+
 function parseObj(text) {
   const source = [];
   const triangles = [];
@@ -97,12 +99,13 @@ function program(gl) {
     attribute vec3 normal;
     uniform mat4 transform;
     uniform mat4 rotation;
+    uniform float ambient;
     varying vec3 lighting;
     void main() {
       vec3 n = normalize((rotation * vec4(normal, 0.0)).xyz);
       vec3 key = normalize(vec3(0.45, 0.8, 0.6));
       float diffuse = max(dot(n, key), 0.0);
-      lighting = vec3(0.23) + vec3(0.72, 0.76, 1.0) * diffuse;
+      lighting = vec3(0.23 * ambient) + vec3(0.72, 0.76, 1.0) * diffuse;
       gl_Position = transform * vec4(position, 1.0);
     }
   `));
@@ -173,24 +176,46 @@ export async function mountModelViewer(canvas, url, fileName) {
   if (!gl) throw new Error('当前浏览器不支持 WebGL');
   const pipeline = program(gl);
   const buffers = [];
-  const bind = (name, values) => {
+  function upload(values) {
     const buffer = gl.createBuffer();
     buffers.push(buffer);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
-    const location = gl.getAttribLocation(pipeline, name);
-    gl.enableVertexAttribArray(location);
-    gl.vertexAttribPointer(location, 3, gl.FLOAT, false, 0, 0);
-  };
+    return buffer;
+  }
+  const attributes = ['position', 'normal'].map(name => gl.getAttribLocation(pipeline, name));
+  function selectBuffers(mesh) {
+    [mesh.positions, mesh.normals].forEach((buffer, index) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.enableVertexAttribArray(attributes[index]);
+      gl.vertexAttribPointer(attributes[index], 3, gl.FLOAT, false, 0, 0);
+    });
+  }
+  function makeWire(values) {
+    const edges = new Float32Array(values.length * 2);
+    for (let index = 0; index < values.length; index += 9) {
+      let offset = index * 2;
+      for (const point of [0, 1, 1, 2, 2, 0]) {
+        const source = index + point * 3;
+        edges[offset++] = values[source];
+        edges[offset++] = values[source + 1];
+        edges[offset++] = values[source + 2];
+      }
+    }
+    return upload(edges);
+  }
   gl.useProgram(pipeline);
-  bind('position', geometry.positions);
-  bind('normal', geometry.normals);
+  const surface = {positions: upload(geometry.positions), normals: upload(geometry.normals),
+    count: geometry.positions.length / 3};
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.CULL_FACE);
   let angleX = -0.25;
   let angleY = 0.55;
   let distance = 4.5;
   let drag = null;
+  let ambient = 1;
+  let wire = false;
+  let wireMesh = null;
   const draw = () => {
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
@@ -209,7 +234,10 @@ export async function mountModelViewer(canvas, url, fileName) {
       false,
       multiply(projection(width / height, distance), modelRotation),
     );
-    gl.drawArrays(gl.TRIANGLES, 0, geometry.positions.length / 3);
+    gl.uniform1f(gl.getUniformLocation(pipeline, 'ambient'), ambient);
+    const mesh = wire ? wireMesh : surface;
+    selectBuffers(mesh);
+    gl.drawArrays(wire ? gl.LINES : gl.TRIANGLES, 0, mesh.count);
   };
   canvas.addEventListener('pointerdown', event => {
     drag = { x: event.clientX, y: event.clientY, angleX, angleY };
@@ -230,12 +258,24 @@ export async function mountModelViewer(canvas, url, fileName) {
   const observer = new ResizeObserver(draw);
   observer.observe(canvas);
   draw();
+  const disposeControls = bindPreviewControls(canvas, (enabled, intensity) => {
+    wire = enabled;
+    ambient = intensity;
+    if (wire && !wireMesh) {
+      wireMesh = {positions: makeWire(geometry.positions), normals: makeWire(geometry.normals),
+        count: geometry.positions.length / 3 * 2};
+    }
+    draw();
+  }, amount => {
+    if (!drag) { angleY += amount; draw(); }
+  });
 
   // 返回释放函数：原生 WebGL 没有 renderer，删 buffer/program 后借 WEBGL_lose_context 主动丢上下文
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
+    disposeControls();
     observer.disconnect();
     buffers.forEach(buffer => gl.deleteBuffer(buffer));
     gl.deleteProgram(pipeline);

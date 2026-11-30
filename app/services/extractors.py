@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import html
+import io
 import json
 import logging
 import math
@@ -14,19 +16,22 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
+from xml.etree import ElementTree
 
 import rawpy
+import resvg_py
 from PIL import ExifTags, Image, ImageDraw, ImageFont, ImageOps
 
 from app.config import Settings, settings
+from app.services.braw import braw_preview_frame
 from app.services.hardware import ffmpeg_input_args
 from app.services.local_ai import LocalAIClient
+from app.services.scanner import RAW_IMAGE_EXTENSIONS, SVG_EXTENSIONS, TEXT_DOCUMENT_EXTENSIONS
 
 
-TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".log", ".srt", ".vtt"}
-RAW_IMAGE_EXTENSIONS = {".raw", ".dng", ".cr2", ".cr3", ".nef", ".arw"}
 PSD_EXTENSIONS = {".psd", ".psb"}
-VECTOR_DESIGN_EXTENSIONS = {".ai", ".eps"}
+VECTOR_DESIGN_EXTENSIONS = {".ai", ".eps"} | SVG_EXTENSIONS
+DESIGN_EXTENSIONS = PSD_EXTENSIONS | VECTOR_DESIGN_EXTENSIONS
 FONT_EXTENSIONS = {".ttf", ".otf", ".ttc"}
 
 
@@ -147,9 +152,10 @@ def _render_pdf_page(path: Path, page_number: int, destination: Path) -> bool:
         capture_output=True,
         timeout=180,
     )
-    generated = prefix.with_suffix(".jpg")
+    generated = Path(f"{prefix}.jpg")
     if result.returncode == 0 and generated.exists():
-        generated.replace(destination)
+        if generated != destination:
+            generated.replace(destination)
         return True
     return False
 
@@ -231,6 +237,8 @@ def _probe_media(path: Path) -> dict[str, Any]:
         "captured_at": _normalize_datetime(tags.get("creation_time")),
         "metadata": {
             "video_codec": video.get("codec_name"),
+            "codec_tag": video.get("codec_tag_string"),
+            "video_profile": video.get("profile"),
             "frame_rate": round(frame_rate, 6) if frame_rate else None,
             "audio_codec": audio.get("codec_name"),
             "bit_rate": int(format_data.get("bit_rate", 0) or 0),
@@ -263,6 +271,10 @@ def _extract_video_frames(path: Path, directory: Path, duration: float, count: i
         if any(abs(timestamp - existing) < 0.001 for existing, _ in output):
             continue
         destination = directory / f"frame-{index}.jpg"
+        if path.suffix.lower() == ".braw":
+            braw_preview_frame(settings.braw_decoder, path, destination, 960, timestamp)
+            output.append((timestamp, destination))
+            continue
         base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
         command = base + ffmpeg_input_args() + [
             "-ss", f"{timestamp:.3f}", "-i", str(path), "-frames:v", "1",
@@ -402,6 +414,29 @@ def _render_eps_preview(path: Path, destination: Path, size: int) -> None:
         image.save(destination, "JPEG", quality=82, optimize=True)
 
 
+def _render_svg_preview(path: Path, destination: Path, size: int) -> None:
+    if path.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("SVG 超过 8 MB")
+    opener = gzip.open if path.suffix.lower() == ".svgz" else open
+    with opener(path, "rb") as source:
+        raw = source.read(8 * 1024 * 1024 + 1)
+    if len(raw) > 8 * 1024 * 1024:
+        raise ValueError("解压后的 SVG 超过 8 MB")
+    markup = raw.decode("utf-8-sig")
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)\b|@import\b", markup, flags=re.IGNORECASE):
+        raise ValueError("SVG 预览只读取文件内嵌内容")
+    root = ElementTree.fromstring(markup)
+    for node in root.iter():
+        for key, value in node.attrib.items():
+            if key.rsplit("}", 1)[-1] == "href" and not (
+                value.strip().startswith("#") or re.match(r"^data:image/(png|jpeg|webp|gif);base64,", value, re.I)
+            ):
+                raise ValueError("SVG 预览只读取文件内嵌内容")
+    rendered = resvg_py.svg_to_bytes(svg_string=markup, background="#ffffff", width=size, height=size)
+    with Image.open(io.BytesIO(rendered)) as image:
+        image.convert("RGB").save(destination, "JPEG", quality=88, optimize=True)
+
+
 def _convert_image(path: Path, destination: Path, size: int = 2048) -> str:
     extension = path.suffix.lower()
     if extension in PSD_EXTENSIONS:
@@ -415,6 +450,9 @@ def _convert_image(path: Path, destination: Path, size: int = 2048) -> str:
     if extension == ".eps":
         _render_eps_preview(path, destination, size)
         return "ghostscript"
+    if extension in SVG_EXTENSIONS:
+        _render_svg_preview(path, destination, size)
+        return "resvg"
     if extension in FONT_EXTENSIONS:
         _render_font_preview(path, destination, size)
         return "fonttools"
@@ -592,8 +630,9 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
     manual_caption = str(file.get("manual_caption") or "").strip()
     manual_transcript = str(file.get("manual_transcript") or "").strip()
 
-    if extension in TEXT_EXTENSIONS:
-        raw = path.read_bytes()[:settings.max_extract_bytes]
+    if extension in TEXT_DOCUMENT_EXTENSIONS:
+        with path.open("rb") as handle:
+            raw = handle.read(settings.max_extract_bytes)
         text = _decode_bytes(raw)
         result["text"] = _clean_markup(text) if extension in {".html", ".htm", ".xml"} else text
         structured_chunks = [{**chunk, "source_label": "全文"} for chunk in split_chunks(result["text"])]
@@ -803,6 +842,8 @@ def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> Non
                 image.save(temporary, "JPEG", quality=82, optimize=True)
         except (OSError, ValueError):
             _convert_image(path, temporary, size)
+    elif kind == "video" and path.suffix.lower() == ".braw":
+        braw_preview_frame(settings.braw_decoder, path, temporary, size)
     elif kind == "video" and shutil.which("ffmpeg"):
         base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
         command = base + ffmpeg_input_args() + ["-ss", "00:00:01", "-i", str(path), "-frames:v", "1", "-vf", f"scale='min({size},iw)':-2", "-q:v", "3", str(temporary)]

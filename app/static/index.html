@@ -7,16 +7,16 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=58">
+  <link rel="stylesheet" href="/assets/styles.css?v=68">
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
+        <img id="workspaceBrandLogo" class="site-brand-logo" alt="" hidden><span class="brand-mark" id="workspaceBrandMark" aria-hidden="true">
           <svg viewBox="0 0 32 32"><path d="M8 9.5 16 5l8 4.5v9L16 23l-8-4.5z"/><path d="m8 13.5 8 4.5 8-4.5M16 18v9"/></svg>
         </span>
-        <span class="brand-copy"><b>NAS AI Space</b><small>本地 AI 生产力平台</small></span>
+        <span class="brand-copy"><b id="workspaceBrandName">NAS AI Space</b><small>本地 AI 生产力平台</small></span>
       </div>
 
       <div class="workspace-pill"><span>私有空间</span><i>LOCAL</i></div>
@@ -311,25 +311,56 @@
           <div class="workspace-head">
             <button class="secondary compact" id="backToProjects">← 返回项目</button>
             <div><span class="eyebrow" id="projectEyebrow">项目工作区</span><h1 id="projectTitle">项目</h1><p id="projectDescription"></p></div>
-            <div class="workspace-actions"><button class="secondary" id="projectInboxButton">NAS 入库箱</button><button class="secondary" id="projectMembersButton">成员</button><button class="secondary" id="projectShareButton">分享交付</button><button class="primary" id="addProjectAsset">添加素材</button></div>
+            <div class="workspace-actions"><button class="secondary" id="projectInboxButton">NAS 入库箱</button><button class="secondary" id="projectCaptureButton" hidden>网页采集</button><button class="secondary" id="projectMembersButton">成员</button><button class="secondary" id="projectStatusesButton" hidden>状态设置</button><button class="secondary" id="projectNasButton" hidden>NAS 联动</button><button class="secondary" id="projectNasSync" hidden>同步目录</button><button class="secondary" id="projectShareButton">分享交付</button><button class="primary" id="addProjectAsset">添加素材</button></div>
           </div>
           <div class="workspace-toolbar">
-            <form id="projectAssetSearch"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input name="q" placeholder="搜索当前项目素材"><button>搜索</button></form>
-            <select id="projectStatusFilter"><option value="">全部状态</option></select>
-            <select id="projectSort"><option value="updated">最近更新</option><option value="name">名称</option></select>
-            <button class="secondary" id="exportReviewCsv">导出 CSV</button>
-            <button class="secondary" id="exportReviewXml">导出剪辑标记</button>
+            <form id="projectAssetSearch" novalidate><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input type="search" name="q" aria-label="项目素材关键词" placeholder="搜索当前项目素材"><button type="submit">搜索</button></form>
+            <select form="projectAssetSearch" name="status" id="projectStatusFilter" aria-label="素材状态"><option value="">全部状态</option></select>
+            <select form="projectAssetSearch" name="kind" id="projectKindFilter" aria-label="素材类型"><option value="">全部类型</option><option value="image">图片</option><option value="video">视频</option><option value="audio">音频</option><option value="document">文档</option><option value="archive">压缩包</option><option value="other">其他</option></select>
+            <select form="projectAssetSearch" name="sort" id="projectSort" aria-label="排序方式"><option value="updated">最近更新</option><option value="name">按名称</option></select>
+            <button type="button" class="secondary" id="toggleProjectAssetFilters" aria-expanded="false" aria-controls="projectAssetFilters">更多筛选</button>
+            <button class="secondary" id="exportReviewFormats">导出审阅</button>
+          </div>
+          <div class="project-asset-filters" id="projectAssetFilters" hidden>
+            <label>项目标签<input form="projectAssetSearch" name="tags" maxlength="500" placeholder="用逗号分隔，匹配全部"></label>
+            <label>最低评级<select form="projectAssetSearch" name="min_rating"><option value="">不限</option><option value="1">1 星及以上</option><option value="2">2 星及以上</option><option value="3">3 星及以上</option><option value="4">4 星及以上</option><option value="5">5 星</option></select></label>
+            <label>分辨率（短边）<select form="projectAssetSearch" name="min_short_edge"><option value="">不限</option><option value="720">≥ 720 px</option><option value="1080">≥ 1080 px</option><option value="2160">≥ 2160 px</option></select></label>
+            <label>最短时长（秒）<input form="projectAssetSearch" name="min_duration" type="number" min="0" max="864000" step="any" placeholder="不限"></label>
+            <label>最长时长（秒）<input form="projectAssetSearch" name="max_duration" type="number" min="0" max="864000" step="any" placeholder="不限"></label>
+            <div class="project-filter-actions"><button type="submit" form="projectAssetSearch" class="primary">应用筛选</button><button type="button" class="secondary" id="saveProjectSmartFolder" hidden>存为团队智能文件夹</button><button type="button" class="secondary" id="resetProjectAssetFilters">清除筛选</button></div>
           </div>
           <div class="workspace-layout">
             <aside class="folder-rail">
               <div class="rail-title"><span>项目文件夹</span><button id="createProjectFolder" aria-label="新建文件夹">＋</button></div>
               <button class="folder-item active" data-project-folder="">全部素材 <i id="allProjectAssetCount">0</i></button>
               <div id="projectFolderTree"></div>
+              <div class="rail-title"><span>团队智能文件夹</span></div>
+              <div id="projectSmartFolders"></div>
               <div class="workflow-summary" id="workflowSummary"></div>
             </aside>
             <section class="asset-board">
-              <div class="asset-board-head"><div><b id="assetBoardTitle">全部素材</b><span id="assetBoardMeta">0 个素材</span></div><div class="asset-view-switch"><button class="active" data-asset-layout="grid">网格</button><button data-asset-layout="list">列表</button></div></div>
+              <div class="asset-board-head">
+                <div><b id="assetBoardTitle">全部素材</b><span id="assetBoardMeta" aria-live="polite"></span></div>
+                <div class="asset-board-controls">
+                  <nav class="project-asset-pagination" aria-label="素材翻页" data-project-pagination hidden><button class="secondary" type="button" data-project-page="-1" aria-label="上一页">←</button><small data-project-page-label></small><button class="secondary" type="button" data-project-page="1" aria-label="下一页">→</button></nav>
+                  <div class="asset-view-switch"><button class="active" data-asset-layout="grid" aria-pressed="true">网格</button><button data-asset-layout="list" aria-pressed="false">列表</button></div>
+                </div>
+              </div>
+              <div class="project-selection" id="projectSelection" hidden>
+                <label class="project-select-page"><input type="checkbox" id="selectProjectPage"> 本页全选</label>
+                <span id="projectSelectionCount" aria-live="polite"></span>
+                <button type="button" class="secondary" id="clearProjectSelection" hidden>清空选择</button>
+                <button type="button" class="secondary" id="shareProjectSelection" hidden>分享所选</button>
+              </div>
+              <form class="project-batch-form" id="projectBatchForm" hidden>
+                <label>添加项目标签<input name="tags" maxlength="500" placeholder="多个标签用逗号分隔"></label>
+                <label>移除项目标签<input name="remove_tags" maxlength="500" placeholder="多个标签用逗号分隔"></label>
+                <label>更改状态<select name="status" id="projectBatchStatus"><option value="">保持原状态</option></select></label>
+                <label>移动到<select name="folder" id="projectBatchFolder"><option value="">保持原位置</option></select></label>
+                <button class="primary" type="submit">应用到所选素材</button>
+              </form>
               <div class="asset-grid" id="projectAssets"></div>
+              <nav class="project-asset-pagination project-asset-pagination-bottom" aria-label="素材页尾翻页" data-project-pagination hidden><button class="secondary" type="button" data-project-page="-1">上一页</button><small data-project-page-label></small><button class="secondary" type="button" data-project-page="1">下一页</button></nav>
             </section>
             <aside class="activity-rail">
               <div class="rail-title"><span>待处理审阅</span><button id="refreshReviewTasks" aria-label="刷新">↻</button></div>
@@ -577,8 +608,8 @@
         </section>
 
         <section class="view admin-only" id="view-operations">
-          <div class="section-heading"><div><span class="eyebrow">运行与恢复</span><h1>运维与备份</h1><p class="hint">备份应用元数据与两套索引；素材及生成文件请使用 NAS 备份</p></div><button class="primary" id="createBackup"><svg viewBox="0 0 24 24"><path d="M5 4h12l2 2v14H5zM8 4v6h8V4M8 16h8"/></svg>立即备份</button></div>
-          <div class="ops-grid" id="opsStatus"></div>
+          <div class="section-heading"><div><span class="eyebrow">运行与恢复</span><h1>运维与备份</h1><p class="hint">备份应用元数据与两套索引；素材及生成文件请使用 NAS 备份</p></div><div class="brand-settings-actions"><button class="secondary" id="openWorkspaceBranding">品牌与水印</button><button class="primary" id="createBackup"><svg viewBox="0 0 24 24"><path d="M5 4h12l2 2v14H5zM8 4v6h8V4M8 16h8"/></svg>立即备份</button></div></div>
+          <div class="ops-grid" id="opsStatus"></div><article class="panel"><div class="panel-head"><div><h2>视频云缓存</h2><p class="hint" id="cloudCacheSummary">读取对象存储设置…</p></div><form class="cloud-retention" id="cloudRetentionForm" hidden><label>闲置副本<select name="days"><option value="0">立即清理</option><option value="7">7 天后清理</option><option value="30">30 天后清理</option><option value="-1">保留</option></select></label><button class="secondary">保存</button></form></div></article>
           <article class="panel"><div class="panel-head"><div><span class="eyebrow">完整索引恢复</span><h2>恢复包</h2></div><span class="status-badge" id="externalNotifyStatus">通知渠道读取中</span></div><p class="hint">同时保存应用元数据、素材索引状态和两套向量。下载后可恢复到独立环境；原始素材、上传文件及模型请一并使用 NAS 备份。</p><div id="recoveryList"></div></article>
           <!-- 阶段八（容器资源）：ops 边车代理的容器状态 / 内存上限 / 重启管理 -->
           <article class="panel container-panel"><div class="panel-head"><div><span class="eyebrow">容器资源</span><h2>容器资源<span class="help-dot" title="通过隔离的 ops 边车读取容器状态；内存上限在线调整（docker update），无需重建容器">?</span></h2></div><span class="status-badge" id="containersBadge">加载中</span></div><div class="container-list" id="containerList"></div></article>
@@ -593,8 +624,10 @@
     </main>
   </div>
 
+  <div class="workspace-watermark" id="workspaceWatermark" aria-hidden="true" hidden></div>
+
   <div class="public-share-shell" id="publicShareShell" hidden>
-    <header class="public-share-head"><div><span id="publicBrand">NAS AI Space</span><small>安全素材审阅</small></div><span class="privacy-pill"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 2.8 8.2 7 10 4.2-1.8 7-5.5 7-10V6z"/></svg>由私有 NAS 提供</span></header>
+    <header class="public-share-head"><div class="public-brand"><img id="publicBrandLogo" alt="" hidden><div><span id="publicBrand">NAS AI Space</span><small>安全素材审阅</small></div></div><span class="privacy-pill"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 2.8 8.2 7 10 4.2-1.8 7-5.5 7-10V6z"/></svg>由私有 NAS 提供</span></header>
     <main class="public-share-main">
       <div class="public-share-intro"><span class="eyebrow">SHARED REVIEW</span><h1 id="publicShareTitle">素材审阅</h1><p id="publicShareDescription"></p></div>
       <form class="public-access-form" id="publicAccessForm" hidden><label>请输入访问码<input name="access_code" type="password" autocomplete="current-password" required></label><button class="primary">进入审阅</button></form>
@@ -604,20 +637,155 @@
   </div>
 
   <div class="modal" role="dialog" aria-modal="true" id="libraryModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">添加资料</span><h2>选择资料文件夹</h2><p>选择要搜索的文件夹。文件保持原位，首次扫描后会逐步准备AI检索。</p><div class="folder-picker"><div><button type="button" class="secondary" id="libraryFolderRoots">可用位置</button><button type="button" class="secondary" id="libraryFolderUp">上一级</button></div><p id="libraryFolderLocation">正在读取…</p><div id="libraryFolderList" class="folder-picker-list"></div><button type="button" class="secondary" id="libraryFolderMore" hidden>更多文件夹</button><button type="button" class="secondary" id="libraryFolderChoose">选择当前文件夹</button></div><form id="libraryForm"><label>显示名称<input name="name" required placeholder="例如：家庭相册"></label><label>所选文件夹<input id="librarySelectedFolder" readonly value="资料文件夹"></label><input name="path" type="hidden" value="/library"><button class="primary">添加并扫描</button></form><small>这里只显示安装时授权的目录。新增NAS位置请先通过安装配置挂载，再返回选择。</small></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="tokenModal"><div class="modal-card"><button class="modal-close" id="authCloseButton" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><span class="eyebrow" id="authEyebrow">安全登录</span><h2 id="authTitle">连接私有空间</h2><p id="authDescription">使用管理员创建的本地账号，或输入系统 API Token。</p><form id="bootstrapForm" hidden><label>管理员用户名<input name="username" required maxlength="80" autocomplete="username" autofocus></label><label>显示名称<input name="display_name" required maxlength="80" value="系统管理员"></label><label>设置管理员密码<input name="password" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><label>确认管理员密码<input name="password_confirm" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><small class="form-hint">至少 8 位。该账号拥有系统、媒体库和用户管理权限。</small><button class="primary">完成设置并进入空间</button></form><form id="loginForm"><label>用户名<input name="username" required autocomplete="username"></label><label>密码<input name="password" type="password" required minlength="8" autocomplete="current-password"></label><button class="primary">登录</button></form><details id="tokenAdvanced"><summary>高级：系统集成令牌</summary><div class="modal-divider" id="tokenDivider"><span>或使用系统令牌</span></div><form id="tokenForm"><label>API Token<input name="token" type="password" autocomplete="current-password"></label><button class="secondary">保存系统令牌</button></form></details><button class="text-danger" id="logoutButton" hidden>退出当前登录</button></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="tokenModal"><div class="modal-card"><button class="modal-close" id="authCloseButton" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><div class="login-brand" id="loginBrand" hidden><img id="loginBrandPoster" alt="" hidden><div><img id="loginBrandLogo" alt="" hidden><b id="loginBrandName"></b></div></div><span class="eyebrow" id="authEyebrow">安全登录</span><h2 id="authTitle">连接私有空间</h2><p id="authDescription">使用管理员创建的本地账号，或输入系统 API Token。</p><form id="bootstrapForm" hidden><label>管理员用户名<input name="username" required maxlength="80" autocomplete="username" autofocus></label><label>显示名称<input name="display_name" required maxlength="80" value="系统管理员"></label><label>设置管理员密码<input name="password" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><label>确认管理员密码<input name="password_confirm" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><small class="form-hint">至少 8 位。该账号拥有系统、媒体库和用户管理权限。</small><button class="primary">完成设置并进入空间</button></form><form id="loginForm"><label>用户名<input name="username" required autocomplete="username"></label><label>密码<input name="password" type="password" required minlength="8" autocomplete="current-password"></label><button class="primary">登录</button></form><details id="tokenAdvanced"><summary>高级：系统集成令牌</summary><div class="modal-divider" id="tokenDivider"><span>或使用系统令牌</span></div><form id="tokenForm"><label>API Token<input name="token" type="password" autocomplete="current-password"></label><button class="secondary">保存系统令牌</button></form></details><button class="text-danger" id="logoutButton" hidden>退出当前登录</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="uploadModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M5 14v5h14v-5"/></svg></span><span class="eyebrow">独立写入空间</span><h2>上传到 NAS</h2><p>文件写入上传空间，不改动只读原相册</p><form id="uploadForm"><label class="file-drop"><span class="drop-title">选择文件</span><input name="files" type="file" multiple required><span id="uploadSelection">可一次选择多个文件</span></label><div class="upload-progress" id="uploadProgress" hidden><div><span>正在上传</span><b>0%</b></div><div class="progress"><span></span></div></div><button class="primary">开始上传</button></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="projectModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><path d="M4 6h6l2 2h8v11H4z"/></svg></span><span class="eyebrow">新建制作空间</span><h2>创建项目</h2><p>项目用于组织素材、版本、成员、审阅与交付，不会移动原始文件。</p><form id="projectForm"><label>项目名称<input name="name" required maxlength="120" placeholder="例如：夏季品牌宣传片"></label><label>项目说明<textarea name="description" rows="4" maxlength="4000" placeholder="目标、交付规格和时间要求"></textarea></label><label>识别颜色<input name="color" type="color" value="#7c8cff"></label><button class="primary">创建项目</button></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="folderModal"><div class="modal-card compact-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">项目结构</span><h2>新建文件夹</h2><form id="folderForm"><label>文件夹名称<input name="name" required maxlength="120"></label><label>上级文件夹<select name="parent_id"><option value="">项目根目录</option></select></label><button class="primary">创建</button></form></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="projectNasModal"><div class="modal-card wide-modal">
+    <button class="modal-close" data-close aria-label="关闭">×</button><h2>项目与 NAS</h2>
+    <form id="projectNasForm">
+      <label>关联的 NAS 目录<input name="directory" readonly placeholder="尚未关联"></label>
+      <div class="brand-settings-actions"><button type="button" class="secondary" id="browseProjectNas">选择目录</button><button type="button" class="secondary" id="clearProjectNas">解除关联</button></div>
+      <p class="hint" id="projectNasState"></p>
+      <div id="projectNasPicker" hidden><div class="brand-settings-actions"><button type="button" class="secondary" id="projectNasRoot">可用位置</button><button type="button" class="secondary" id="projectNasUp">上一级</button><button type="button" class="secondary" id="projectNasChoose">使用当前目录</button></div>
+      <p id="projectNasLocation"></p><div class="folder-picker-list" id="projectNasFolders"></div><button type="button" class="secondary" id="projectNasMore" hidden>加载更多目录</button></div>
+      <label class="check-row"><input name="all_members" type="checkbox">所有已登录成员可查看项目素材</label>
+      <label class="check-row"><input name="exclude_ai" type="checkbox">从 AI 索引和 AI 搜索中排除本项目素材</label>
+      <button class="primary">保存关联与权限</button>
+    </form>
+  </div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="projectStatusesModal">
+    <div class="modal-card wide-modal">
+      <button class="modal-close" data-close aria-label="关闭">×</button>
+      <h2>项目状态设置</h2>
+      <form id="projectStatusesForm">
+        <p class="hint">排在首位的状态用于新素材。移除仍在使用的状态前，请选择替代状态。</p>
+        <div class="project-status-editor" id="projectStatusRows"></div>
+        <button type="button" class="secondary" id="addProjectStatus">添加状态</button>
+        <label id="replaceProjectStatus" hidden>已移除状态的替代项<select name="replacement"><option value="">请选择</option></select></label>
+        <button class="primary">保存状态</button>
+      </form>
+    </div>
+  </div>
+  <div class="modal" role="dialog" aria-modal="true" id="workspaceBrandingModal">
+    <div class="modal-card wide-modal">
+      <button class="modal-close" data-close aria-label="关闭">×</button>
+      <h2>品牌与水印</h2>
+      <form id="workspaceBrandingForm">
+        <div class="form-grid">
+          <label>品牌名称<input name="name" maxlength="100" required></label>
+          <label>品牌色<input name="color" type="color"></label>
+          <label>品牌标识<input name="logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <label>登录海报<input name="poster" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <label class="check-row"><input name="remove_logo" type="checkbox">移除当前标识</label>
+          <label class="check-row"><input name="remove_poster" type="checkbox">移除当前海报</label>
+        </div>
+        <div class="branding-preview" id="workspaceBrandingPreview"><img data-brand-preview="logo" alt="当前标识" hidden><img data-brand-preview="poster" alt="当前登录海报" hidden></div>
+        <label>默认客户访问地址<input name="share_origin" type="url" maxlength="512" placeholder="https://review.example.com"></label>
+        <label>站内明水印<input name="internal_watermark" maxlength="100" placeholder="留空关闭"></label>
+        <p class="hint">标识和海报支持 PNG、JPEG、WebP，每张不超过 512 KB。新分享使用默认品牌，已有链接保留创建时的设置。</p>
+        <button class="primary">保存品牌设置</button>
+      </form>
+    </div>
+  </div>
   <div class="modal" role="dialog" aria-modal="true" id="projectMemberModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">项目访问控制</span><h2>成员与角色</h2><p>经理可管理项目，编辑可维护素材，审阅者可批注，查看者只读。</p><form id="projectMemberForm"><div class="member-add-row"><select name="user_id"></select><select name="role"><option value="manager">项目经理</option><option value="editor">编辑</option><option value="reviewer">审阅者</option><option value="viewer">查看者</option></select><button class="secondary">添加或更新</button></div></form><p class="form-hint" id="projectMemberHint" hidden>暂无其他已启用账号。请先在“用户与权限”中添加协作者。</p><div class="project-member-list" id="projectMemberList"></div></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="projectInboxModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">相机与外部制作入库</span><h2>NAS 项目入库箱</h2><p>将 NAS 投递目录指向该项目子目录，收集后自动索引入库</p><div class="inbox-path"><span>NAS_UPLOAD_PATH 下的目录</span><code id="projectInboxPath">inbox/project-0</code></div><div class="inbox-stats" id="projectInboxStats"></div><button class="primary" id="collectProjectInbox">扫描并收集入库文件</button><small class="inbox-note">不开放额外 FTP 端口，认证与配额由 NAS 系统管理</small></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="projectInboxModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">相机与外部制作入库</span><h2>NAS 项目入库箱</h2><p>将 NAS 投递目录指向该项目子目录，收集后自动索引入库</p><div class="inbox-path"><span>NAS_UPLOAD_PATH 下的目录</span><code id="projectInboxPath">inbox/project-0</code></div><div class="inbox-stats" id="projectInboxStats"></div><button class="primary" id="collectProjectInbox">扫描并收集入库文件</button><form id="eagleImportForm"><h3>导入 Eagle 素材包</h3><label>目标文件夹<select name="folder_id"></select></label><label>Eaglepack 文件<input type="file" name="package" accept=".eaglepack" required></label><button class="secondary" type="submit">上传并导入</button><p id="eagleImportStatus" aria-live="polite"></p></form><small class="inbox-note">不开放额外 FTP 端口，认证与配额由 NAS 系统管理</small></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="addAssetModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">引用现有资料</span><h2>添加素材到项目</h2><p>素材只引用原文件，不复制或移动只读媒体</p><form id="assetPickerForm"><label>目标项目<select name="project_id" id="assetTargetProject"></select></label><label>目标文件夹<select name="folder_id" id="assetTargetFolder"><option value="">项目根目录</option></select></label><label>搜索资料<input name="q" placeholder="输入文件名、路径或内容"></label><button class="secondary">搜索</button></form><div class="asset-picker-results" id="assetPickerResults"></div></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="versionModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">版本栈</span><h2>添加新版本</h2><p>从现有资料库选择文件，新版本会保留完整历史与审阅意见。</p><form id="versionForm"><input name="file_id" type="hidden" required><div class="version-picker-search"><input name="file_query" type="search" placeholder="按文件名、路径或内容搜索"><button class="secondary" type="button" id="searchVersionFiles">搜索资料</button></div><div class="version-file-selection" id="versionFileSelection">尚未选择版本文件</div><div class="asset-picker-results compact-results" id="versionPickerResults"></div><label>版本名称<input name="label" maxlength="120" placeholder="例如：客户反馈修改版"></label><label>版本说明<textarea name="notes" rows="4" maxlength="2000"></textarea></label><button class="primary">添加版本</button></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="lookModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">色彩工作流</span><h2>生成 LUT 审阅预览</h2><p>视频只生成前 30 秒轻量预览，原始素材不修改</p><form id="lookForm"><input name="lut_file_id" type="hidden" required><div class="version-picker-search"><input name="file_query" type="search" placeholder="搜索 LUT 文件"><button class="secondary" type="button" id="searchLookFiles">搜索 LUT</button></div><div class="version-file-selection" id="lookFileSelection">尚未选择 LUT</div><div class="asset-picker-results compact-results" id="lookPickerResults"></div><button class="primary">生成预览</button></form></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="shareModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">外部审阅与交付</span><h2>创建安全分享</h2><form id="shareForm"><label>分享名称<input name="name" required maxlength="120" placeholder="客户第一轮审阅"></label><label>分享范围<select name="asset_id"><option value="">整个项目</option></select></label><label>访问码（可选）<input name="access_code" maxlength="120" autocomplete="new-password"></label><label>有效期<input name="expires_at" type="datetime-local"></label><label>品牌名称<input name="brand_name" value="NAS AI Space"></label><label>画面水印<input name="watermark_text" placeholder="机密 · 仅供审阅"></label><div class="share-permissions"><label class="check-row"><input name="can_comment" type="checkbox" checked>允许评论</label><label class="check-row"><input name="can_view_versions" type="checkbox">允许查看历史版本</label><label class="check-row"><input name="can_download" type="checkbox">允许下载原文件</label></div><button class="primary">创建分享链接</button></form><div class="share-created" id="shareCreated" hidden><label>链接只在本次显示<input readonly></label><button class="secondary" id="copyShareLink">复制链接</button></div></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="shareCloudModal"><div class="modal-card">
+    <button class="modal-close" data-close aria-label="关闭">×</button><h2>云端视频缓存</h2>
+    <form id="shareCloudForm"><label>播放画质<select name="quality"><option value="">关闭云缓存</option><option value="480p">480p · 省流</option><option value="720p">720p · 流畅</option></select></label>
+    <p class="hint">保存后会准备这个链接的已生成视频代理。客户地址保持原样。</p><button class="primary">保存</button></form>
+  </div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="shareModal"><div class="modal-card wide-modal">
+    <button class="modal-close" data-close aria-label="关闭">×</button>
+    <h2>创建客户分享</h2>
+    <form id="shareForm">
+      <label>分享名称<input name="name" required maxlength="120" placeholder="客户第一轮审阅"></label>
+      <label>分享范围<select name="scope"><option value="project">整个项目</option><option value="asset">单个素材</option><option value="selection">已选素材</option><option value="folder">项目文件夹（含子文件夹）</option><option value="smart">团队智能文件夹</option></select></label>
+      <label data-share-scope="asset" hidden>选择素材<select name="asset_id"></select></label>
+      <label data-share-scope="folder" hidden>选择项目文件夹<select name="folder_id"></select></label>
+      <label data-share-scope="smart" hidden>选择智能文件夹<select name="smart_folder_id"></select></label>
+      <p id="shareSelectedSummary" data-share-scope="selection" hidden></p>
+      <label>访问码（可选）<input name="access_code" maxlength="120" autocomplete="new-password"></label>
+      <label>有效期<input name="expires_at" type="datetime-local"></label>
+      <label>版本范围<select name="version_mode"><option value="current">跟随当前版本</option><option value="locked">锁定指定版本</option><option value="all">允许查看全部版本</option></select></label>
+      <div class="form-grid"><label>分享布局<select name="layout"><option value="list">逐项审阅</option><option value="grid">网格</option></select></label>
+        <label>素材排序<select name="sort"><option value="updated">最近更新</option><option value="name">素材名称</option></select></label></div>
+      <label id="shareVersionPicker" hidden>指定交付版本<select name="version_id"></select></label>
+      <label id="shareCloudSettings" hidden>云端视频缓存<select name="cloud_quality" disabled>
+        <option value="">仅在 NAS 播放</option><option value="480p">缓存 480p 代理</option><option value="720p">缓存 720p 代理</option>
+      </select><small>会上传选定画质的代理到配置的对象存储。请先生成代理。</small></label>
+      <label>客户访问地址<input name="share_origin" type="url" maxlength="512" placeholder="https://review.example.com"></label>
+      <p class="muted">复制的链接和二维码使用此地址。异地客户请使用他们能访问的地址。</p>
+      <fieldset class="share-brand-fields"><legend>客户页品牌</legend>
+        <label>品牌名称<input name="brand_name" value="NAS AI Space" maxlength="100"></label>
+        <label>品牌颜色<input name="brand_color" type="color" value="#7c8cff"></label>
+        <label>品牌标识（可选）<input name="brand_logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <label class="check-row" id="useWorkspaceShareLogo" hidden><input name="use_default_logo" type="checkbox" checked>未上传时使用工作台标识</label>
+        <p class="muted">支持 PNG、JPEG 和 WebP，最大 512 KB。</p>
+      </fieldset>
+      <label>水印文字<input name="watermark_text" maxlength="100" placeholder="机密 · 仅供审阅"></label>
+      <label class="check-row"><input name="watermark_logo" type="checkbox">使用品牌标识作为水印</label>
+      <div class="form-grid"><label>水印位置<select name="watermark_position">
+        <option value="auto">默认</option><option value="tl">左上</option><option value="tc">上方居中</option><option value="tr">右上</option>
+        <option value="cl">左侧居中</option><option value="cc">画面中央</option><option value="cr">右侧居中</option>
+        <option value="bl">左下</option><option value="bc">下方居中</option><option value="br">右下</option>
+      </select></label><label>水印宽度（画面百分比）<input name="watermark_scale" type="number" min="12" max="70" value="55"></label></div>
+      <label class="check-row"><input name="file_watermark" type="checkbox">生成带水印的图片和视频副本</label>
+      <p class="muted" id="shareWatermarkHelp" hidden>访客只会收到带水印的副本。其他格式会暂时隐藏媒体，原文件留在 NAS。</p>
+      <fieldset class="share-permissions"><legend>客户可见字段</legend>
+        <label class="check-row"><input name="visible_fields" value="description" type="checkbox" checked>描述</label>
+        <label class="check-row"><input name="visible_fields" value="status" type="checkbox">流程状态</label>
+        <label class="check-row"><input name="visible_fields" value="rating" type="checkbox">评级</label>
+        <label class="check-row"><input name="visible_fields" value="tags" type="checkbox">项目标签</label>
+        <label class="check-row"><input name="visible_fields" value="metadata" type="checkbox">文件名、尺寸和时长</label>
+      </fieldset>
+      <fieldset class="share-permissions"><legend>允许访客编辑的字段</legend>
+        <label class="check-row"><input name="editable_fields" value="description" type="checkbox">描述</label>
+        <label class="check-row"><input name="editable_fields" value="status" type="checkbox" disabled>流程状态</label>
+        <label class="check-row"><input name="editable_fields" value="rating" type="checkbox" disabled>评级</label>
+      </fieldset>
+      <div class="share-permissions"><label class="check-row"><input name="can_comment" type="checkbox" checked>允许评论</label><label class="check-row"><input name="can_download" type="checkbox"><span id="shareDownloadLabel">允许下载原文件</span></label></div>
+      <button class="primary">创建分享链接</button>
+    </form>
+    <div class="share-created" id="shareCreated" hidden><label>链接只在本次显示<input readonly></label><button class="secondary" id="copyShareLink">复制链接</button><div class="share-qr" id="shareQr" hidden><img alt="客户分享二维码"><a class="secondary" download="客户分享二维码.png">下载二维码</a></div></div>
+  </div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="versionManagerModal"><div class="modal-card wide-modal">
+    <button class="modal-close" data-close aria-label="关闭">×</button>
+    <h2>管理素材版本</h2>
+    <div class="version-management-list" id="versionManagementList"></div>
+  </div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="projectCaptureModal"><div class="modal-card">
+    <button class="modal-close" data-close aria-label="关闭">×</button><h2>网页采集</h2>
+    <p>将 Chrome 或 Edge 扩展连接到这个项目，采集密钥有效期为 7 天。</p>
+    <p class="capture-downloads"><a href="/api/capture/extension">Chrome / Edge</a> · <a href="/api/capture/extension?browser=firefox">Firefox 测试扩展</a> · <a href="/api/capture/extension?browser=safari">Safari 扩展资源</a></p>
+    <button class="primary" type="button" id="createProjectCaptureKey">创建采集密钥</button>
+    <label id="captureKeyOutput" hidden>复制以下密钥到扩展<input readonly></label>
+    <div id="projectCaptureKeys"></div>
+  </div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="reviewExportModal"><div class="modal-card">
+    <button class="modal-close" data-close aria-label="关闭">×</button><h2>导出审阅</h2>
+    <form id="reviewExportForm">
+      <label>格式<select name="format"><option value="csv">审阅清单 · CSV</option><option value="pdf">审阅清单 · PDF</option><option value="xlsx">审阅清单 · Excel</option><option value="premiere">Premiere Pro · XML</option><option value="edl">DaVinci Resolve · EDL</option><option value="fcpxml">Final Cut Pro · FCPXML</option></select></label>
+      <label>意见范围<select name="scope"><option value="all">全部意见</option><option value="external">对外可见</option><option value="team">团队内部</option></select></label>
+      <label>处理状态<select name="status"><option value="all">全部状态</option><option value="open">待处理</option><option value="resolved">已解决</option></select></label>
+      <label>排序<select name="sort"><option value="time">按时间点</option><option value="oldest">先发表的在前</option><option value="newest">最新发表在前</option></select></label>
+      <p class="hint" id="reviewExportContext" hidden>仅导出当前素材版本的筛选结果。</p>
+      <div id="reviewExportTiming" hidden><label>剪辑时间线起始时间码<input name="timeline_start" value="00:00:00:00" maxlength="12"></label><label class="check-row"><input name="drop_frame" type="checkbox">使用丢帧时间码（29.97 / 59.94 fps）</label>
+      <p class="muted">按素材版本导出带时间点的意见。多个版本会打包成 ZIP。</p></div>
+      <button class="primary">导出</button>
+    </form>
+  </div></div>
   <div class="modal" role="dialog" aria-modal="true" id="notificationModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">协作动态</span><h2>通知</h2><div class="notification-list" id="notificationList"></div><button class="secondary" id="readAllNotifications">全部标为已读</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="userModal"><div class="modal-card user-modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2M17 8h4m-2-2v4"/></svg></span><span class="eyebrow">账号与授权</span><h2 id="userModalTitle">添加用户</h2><form id="userForm"><input name="id" type="hidden"><div class="form-section"><h3>基本信息</h3><div class="form-grid"><label>用户名<input name="username" required maxlength="80" autocomplete="off"></label><label>显示名称<input name="display_name" required maxlength="80"></label></div><label>密码<input name="password" type="password" minlength="8" placeholder="至少 8 位"></label></div><div class="form-section"><h3>角色与权限</h3><label>角色<select name="role"><option value="owner" hidden>系统所有者</option><option value="member">普通成员</option><option value="admin">管理员</option></select></label><div class="perm-group"><span class="perm-group-label">可见媒体库</span><div class="permission-list" id="permissionList"></div></div></div><div class="form-section"><h3>状态</h3><label class="check-row"><input name="enabled" type="checkbox" checked>账号已启用</label></div><div class="form-footer"><button type="button" class="secondary" data-close style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">取消</button><button class="primary" style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">保存用户</button></div></form></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="fileModal"><div class="modal-card file-modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><div class="file-viewer-grid"><div class="file-preview" id="filePreview"></div><div class="file-inspector"><span class="eyebrow" id="fileKind">文件详情</span><h2 id="fileName"></h2><p class="file-path" id="filePath"></p><div class="file-facts" id="fileFacts"></div><div class="file-personal-actions personal-only"><button class="secondary" id="favoriteFile">☆ 收藏</button><label>标签<input id="fileTags" placeholder="家庭, 旅行, 重要"></label><button class="secondary" id="saveFileTags">保存标签</button></div><section class="video-moments" id="videoMoments" hidden><h3>核对视频片段</h3><form id="videoMomentForm"><label for="videoMomentQuery">在这段视频里找画面</label><div class="moment-search"><input id="videoMomentQuery" maxlength="500" placeholder="例如：输入框出现、手指指向部件"><button class="secondary" type="submit">查找</button><button class="secondary" type="button" id="refineVideoMoment">细查首尾与候选</button></div></form><p class="muted">查找已有候选；细查会补读视频首尾和候选位置，耗时较长。结果按画面相似度排序，按钮数量、文字与动作先后请点击核对。</p><label>已观看确认的时间点（秒）<input id="confirmedMomentTime" type="number" min="0" step="0.001" placeholder="先播放核对目标画面"></label><button class="secondary" type="button" id="confirmVideoMoment">保存已确认画面</button><p class="muted">确认后，同一描述会优先返回该时间点并标记为人工确认。视频文件变化后自动失效。</p><div id="videoMomentResults" aria-live="polite"></div></section><div class="file-caption" id="fileCaption"></div><div class="caption-editor"><label>人工描述<textarea id="manualCaption" rows="4" placeholder="人工描述会覆盖 AI 视觉描述，并重新建立向量索引。"></textarea></label><button class="secondary" id="saveManualCaption">保存并重建索引</button></div><div class="caption-editor" id="transcriptEditor" hidden><label>转写校正<textarea id="manualTranscript" rows="7" placeholder="可修正本地语音识别结果；保存后会重建索引。"></textarea></label><button class="secondary" id="saveManualTranscript">保存校正并重建索引</button></div><div class="file-feedback"><span>这份结果或描述是否准确？</span><button class="secondary" data-feedback="relevant">相关</button><button class="secondary" data-feedback="irrelevant">不相关</button><button class="secondary" data-feedback="caption_wrong">描述有误</button></div><div class="file-timeline" id="fileTimeline"></div><div class="viewer-actions"><button class="secondary" id="addFileToProject">添加到项目</button><button class="secondary" id="reindexFile">重建 AI 索引</button><button class="primary" id="openOriginal">打开原文件</button></div></div></div></div></div>
-  <div class="modal asset-review-modal" role="dialog" aria-modal="true" id="assetReviewModal"><div class="asset-review-shell"><header class="review-head"><button class="icon-button" id="closeAssetReview" aria-label="关闭">×</button><div><span id="reviewProjectName">项目</span><b id="reviewAssetTitle">素材</b></div><select id="reviewVersionSelect"></select><span class="review-status" id="reviewAssetStatus"></span><button class="secondary" id="compareVersions" hidden>版本对比</button><button class="secondary" id="toggleLookPreview" hidden>原片 / LUT</button><button class="secondary" id="applyLook" hidden>LUT 预览</button><button class="secondary" id="requestProxy">生成代理</button><button class="secondary" id="openVersionModal">新版本</button></header><div class="review-body"><section class="review-stage"><div class="review-canvas" id="reviewCanvas"><div class="viewer-loading">正在载入素材…</div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg><span class="review-watermark" id="reviewWatermark" hidden></span></div><div class="filmstrip-panel" id="reviewFilmstrip"></div><div class="review-transport"><button id="stepBack" title="上一帧（快捷键 ,）">−1 帧</button><button id="playPause">播放 / 暂停</button><button id="stepForward" title="下一帧（快捷键 .）">+1 帧</button><span id="reviewTimecode">00:00:00:00</span><button id="toggleDraw">画笔批注</button><button id="clearDrawing">清除画笔</button></div></section><aside class="review-sidebar"><div class="review-tabs"><button class="active" data-review-tab="comments">审阅</button><button data-review-tab="details">信息</button><button data-review-tab="ai">AI 助手</button></div><div class="review-tab active" id="review-tab-comments"><div class="review-comment-list" id="reviewComments"></div><form id="reviewCommentForm"><textarea name="body" rows="3" required placeholder="输入审阅意见，视频会自动记录当前时间点"></textarea><div class="comment-tools"><div class="comment-tools-row"><label>开始（秒）<input name="time_start" type="number" min="0" step="0.01"></label><label>结束（秒）<input name="time_end" type="number" min="0" step="0.01"></label><label class="check-row"><input name="external" type="checkbox">外部可见</label></div><div class="comment-tools-row"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label></div></div><button class="primary">发布意见</button></form></div><div class="review-tab" id="review-tab-details"><form id="assetDetailForm"><label>素材名称<input name="title" required></label><label>状态<select name="status"></select></label><label>负责人<select name="assignee_id"><option value="">未分配</option></select></label><label>评级<select name="rating"><option value="0">未评级</option><option value="1">★</option><option value="2">★★</option><option value="3">★★★</option><option value="4">★★★★</option><option value="5">★★★★★</option></select></label><label>项目文件夹<select name="folder_id"><option value="">项目根目录</option></select></label><label>说明<textarea name="description" rows="5"></textarea></label><button class="primary">保存素材信息</button></form><div class="qc-report" id="assetQc"></div></div><div class="review-tab" id="review-tab-ai"><button class="primary" id="generateReviewBrief">生成审阅摘要</button><div class="ai-review-brief" id="aiReviewBrief"><p>AI 会结合版本描述和审阅意见，生成修改清单。</p></div></div></aside></div></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="fileModal"><div class="modal-card file-modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><div class="file-viewer-grid"><div class="file-preview" id="filePreview"></div><div class="file-inspector"><span class="eyebrow" id="fileKind">文件详情</span><h2 id="fileName"></h2><p class="file-path" id="filePath"></p><div class="file-facts" id="fileFacts"></div><div class="file-personal-actions personal-only"><button class="secondary" id="favoriteFile">☆ 收藏</button><label>标签<input id="fileTags" placeholder="家庭, 旅行, 重要"></label><button class="secondary" id="saveFileTags">保存标签</button></div><section class="video-moments" id="videoMoments" hidden><h3>核对视频片段</h3><form id="videoMomentForm"><label for="videoMomentQuery">在这段视频里找画面</label><div class="moment-search"><input id="videoMomentQuery" maxlength="500" placeholder="例如：输入框出现、手指指向部件"><button class="secondary" type="submit">查找</button><button class="secondary" type="button" id="refineVideoMoment">细查首尾与候选</button></div></form><p class="muted">查找已有候选；细查会补读视频首尾和候选位置，耗时较长。结果按画面相似度排序，按钮数量、文字与动作先后请点击核对。</p><label>已观看确认的时间点（秒）<input id="confirmedMomentTime" type="number" min="0" step="0.001" placeholder="先播放核对目标画面"></label><button class="secondary" type="button" id="confirmVideoMoment">保存已确认画面</button><p class="muted">确认后，同一描述会优先返回该时间点并标记为人工确认。视频文件变化后自动失效。</p><div id="videoMomentResults" aria-live="polite"></div></section><div class="file-caption" id="fileCaption"></div><div class="caption-editor"><label>人工描述<textarea id="manualCaption" rows="4" placeholder="人工描述会覆盖 AI 视觉描述，并重新建立向量索引。"></textarea></label><button class="secondary" id="saveManualCaption">保存并重建索引</button></div><div class="caption-editor" id="transcriptEditor" hidden><label>转写校正<textarea id="manualTranscript" rows="7" placeholder="可修正本地语音识别结果；保存后会重建索引。"></textarea></label><button class="secondary" id="saveManualTranscript">保存校正并重建索引</button></div><div class="file-feedback"><span>这份结果或描述是否准确？</span><button class="secondary" data-feedback="relevant">相关</button><button class="secondary" data-feedback="irrelevant">不相关</button><button class="secondary" data-feedback="caption_wrong">描述有误</button></div><div class="file-timeline" id="fileTimeline"></div><div class="viewer-actions"><button class="secondary" id="addFileToProject">添加到项目</button><button class="secondary" id="reindexFile">重建 AI 索引</button><button type="button" class="secondary" id="searchFileFrame" hidden>用当前帧找相似素材</button><button class="primary" id="openOriginal">打开原文件</button></div></div></div></div></div>
+  <div class="modal asset-review-modal" role="dialog" aria-modal="true" id="assetReviewModal"><div class="asset-review-shell"><header class="review-head"><button class="icon-button" id="closeAssetReview" aria-label="关闭">×</button><div><span id="reviewProjectName">项目</span><b id="reviewAssetTitle">素材</b></div><select id="reviewVersionSelect"></select><span class="review-status" id="reviewAssetStatus"></span><button class="secondary" id="compareVersions" hidden>版本对比</button><button class="secondary" id="toggleLookPreview" hidden>原片 / LUT</button><button class="secondary" id="applyLook" hidden>LUT 预览</button><button class="secondary" id="requestProxy">生成代理</button><button class="secondary" id="openVersionModal">新版本</button><button class="secondary" id="manageReviewVersions" hidden>管理版本</button><button class="secondary" id="shareReviewVersion" hidden>分享此版本</button></header><div class="review-body"><section class="review-stage"><div class="review-canvas" id="reviewCanvas"><div class="viewer-loading">正在载入素材…</div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg><span class="review-watermark" id="reviewWatermark" hidden></span></div><div class="filmstrip-panel" id="reviewFilmstrip"></div><div class="review-transport"><button id="stepBack" title="上一帧（快捷键 ,）">−1 帧</button><button id="playPause">播放 / 暂停</button><button id="stepForward" title="下一帧（快捷键 .）">+1 帧</button><span id="reviewTimecode">00:00:00:00</span><button type="button" id="searchReviewFrame" hidden>用当前帧找相似</button><button id="toggleAnchor" type="button" aria-pressed="false">标记画面位置</button><button id="toggleDraw" aria-pressed="false">画笔批注</button><button id="clearDrawing">清除画笔</button></div></section><aside class="review-sidebar"><div class="review-tabs"><button class="active" data-review-tab="comments">审阅</button><button data-review-tab="details">信息</button><button data-review-tab="ai">AI 助手</button></div><div class="review-tab active" id="review-tab-comments"><div class="review-comment-filters">
+    <select id="reviewCommentStatus" aria-label="评论处理状态"><option value="all">全部意见</option><option value="open">待处理</option><option value="resolved">已解决</option></select>
+    <select id="reviewCommentSort" aria-label="评论排序"><option value="time">按时间点</option><option value="oldest">发表顺序</option><option value="newest">最新发表</option></select>
+    <button type="button" class="secondary" id="exportFilteredReview">导出当前筛选</button>
+  </div><div class="review-comment-list" id="reviewComments"></div><form id="reviewCommentForm"><div class="review-compose-context"><span id="reviewReplyContext" aria-live="polite"></span><button type="button" id="clearReviewReply" class="secondary" hidden>取消回复</button><button type="button" id="clearReviewAnchor" class="secondary" hidden>移除画面标记</button></div><textarea name="body" rows="3" required placeholder="输入审阅意见，视频会自动记录当前时间点"></textarea><div class="comment-tools"><div class="comment-tools-row"><label>开始（秒）<input name="time_start" type="number" min="0" step="0.01"></label><label>结束（秒）<input name="time_end" type="number" min="0" step="0.01"></label><label class="check-row"><input name="external" type="checkbox">外部可见</label></div><div class="comment-tools-row"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label></div></div><button class="primary">发布意见</button></form></div><div class="review-tab" id="review-tab-details"><form id="assetDetailForm"><label>素材名称<input name="title" required></label><label>状态<select name="status"></select></label><label>负责人<select name="assignee_id"><option value="">未分配</option></select></label><label>评级<select name="rating"><option value="0">未评级</option><option value="1">★</option><option value="2">★★</option><option value="3">★★★</option><option value="4">★★★★</option><option value="5">★★★★★</option></select></label><label>项目文件夹<select name="folder_id"><option value="">项目根目录</option></select></label><label>说明<textarea name="description" rows="5"></textarea></label><button class="primary">保存素材信息</button></form><div class="asset-color-palette" id="assetColorPalette" aria-label="导入的素材颜色" hidden></div><div class="qc-report" id="assetQc"></div></div><div class="review-tab" id="review-tab-ai"><button class="primary" id="generateReviewBrief">生成审阅摘要</button><div class="ai-review-brief" id="aiReviewBrief"><p>AI 会结合版本描述和审阅意见，生成修改清单。</p></div></div></aside></div></div></div>
   <!-- 阶段二：通用确认 / 输入弹窗（替代原生 confirm/prompt） -->
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dialogTitle" id="dialogModal"><div class="modal-card compact-modal"><span class="eyebrow" id="dialogEyebrow">确认操作</span><h2 id="dialogTitle"></h2><p id="dialogBody"></p><label id="dialogField" hidden><span id="dialogLabel"></span><input id="dialogInput"></label><div class="dialog-actions"><button class="secondary" id="dialogCancel" type="button">取消</button><button class="primary" id="dialogConfirm" type="button">确定</button></div></div></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -625,6 +793,7 @@
 <div class="modal" role="dialog" aria-modal="true" id="clipModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">片段交付</span><h2>导出视频片段</h2><p>保留原始视频，生成可下载的 MP4 片段，最长 5 分钟。</p><form id="clipForm"><input name="file_id" type="hidden"><div class="form-grid"><label>开始（秒）<input name="start" type="number" min="0" step="0.01" required></label><label>结束（秒）<input name="end" type="number" min="0" step="0.01" required></label></div><button class="primary">开始导出</button></form></div></div>
 
   <div class="modal" role="dialog" aria-modal="true" id="integrationKeyModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><h2>保存集成密钥</h2><p>密钥仅显示这一次。请放在调用方服务端，关闭后无法再次查看。</p><label>只读密钥<input id="integrationKeyValue" readonly autocomplete="off" spellcheck="false"></label><button class="secondary" id="copyIntegrationKey">复制密钥</button></div></div>
-  <script src="/assets/app.js?v=58"></script>
+  <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
+  <script src="/assets/app.js?v=68"></script>
 </body>
 </html>

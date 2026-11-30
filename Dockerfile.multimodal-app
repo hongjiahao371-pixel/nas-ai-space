@@ -8,12 +8,14 @@ FROM ${NAS_AI_BASE_IMAGE}
 COPY --from=sqlite-build /sqlite/libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0
 RUN ldconfig && python -c "import sqlite3; assert sqlite3.sqlite_version_info >= (3, 51, 3)"
 WORKDIR /opt/nas-ai-space
-RUN apt-get update && apt-get install -y --no-install-recommends ghostscript fonts-wqy-zenhei && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ghostscript libreoffice-writer libreoffice-calc libreoffice-impress fonts-wqy-zenhei && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt requirements.lock.txt ./
-# Apply the audited PDF parser fix while preserving appliance-specific dependencies.
-RUN python -m pip install --no-cache-dir pypdf==6.19.0 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 && python -m pip check
+# Install the application additions at the locked versions while preserving
+# appliance-specific inference packages from the selected base image.
+RUN python -m pip install --no-cache-dir -c requirements.lock.txt pypdf python-docx python-pptx reportlab resvg-py XlsxWriter botocore && python -m pip check
 COPY scripts/pin-search-pages.py /usr/local/bin/nas-ai-pin-search-pages.py
 COPY scripts/pin-runtime-code.py /usr/local/bin/nas-ai-pin-runtime-code.py
 COPY app ./app
+COPY integrations/browser-clipper ./integrations/browser-clipper
 
 COPY scripts/restore-recovery.py ./scripts/restore-recovery.py

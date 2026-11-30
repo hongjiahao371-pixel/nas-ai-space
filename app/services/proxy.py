@@ -1,13 +1,75 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+import tempfile
+import time
+from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
 from app.config import Settings
 from app.database import Database
+from app.services.braw import braw_proxy
 from app.services.hardware import detect_hardware, ffmpeg_input_args
+from app.services.look_files import LUT_EXTENSIONS, prepare_lut
+
+
+LOW_BITRATE_PROFILES = {
+    "480p": (854, 480, "620k", "1240k", "64k"),
+    "720p": (1280, 720, "1250k", "2500k", "80k"),
+}
+
+def needs_browser_proxy(source: Path) -> bool:
+    if source.suffix.lower() not in {".mp4", ".m4v", ".webm"}:
+        return True
+    info = source.stat()
+    return _incompatible_browser_video(str(source), info.st_size, info.st_mtime_ns)
+
+
+@lru_cache(maxsize=256)
+def _incompatible_browser_video(path: str, size: int, mtime_ns: int) -> bool:
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt",
+             "-of", "json", path], capture_output=True, timeout=15, check=True,
+        )
+        streams = json.loads(result.stdout).get("streams", [])
+        return any(
+            (stream.get("codec_type") == "video" and
+             (stream.get("codec_name") not in {"h264", "vp8", "vp9"} or
+              stream.get("pix_fmt") not in {"yuv420p", "yuvj420p"})) or
+            (stream.get("codec_type") == "audio" and stream.get("codec_name") not in {"aac", "mp3", "opus", "vorbis"})
+            for stream in streams
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def low_bitrate_path(source: Path, quality: str) -> Path:
+    return source.with_name(f"{source.stem}-{quality}.mp4")
+
+
+def generate_low_bitrate_variants(source: Path, cancelled: Callable[[], bool]) -> None:
+    for quality, (width, height, rate, buffer, audio_rate) in LOW_BITRATE_PROFILES.items():
+        if cancelled():
+            raise InterruptedError
+        with tempfile.TemporaryDirectory(prefix=".quality-", dir=source.parent) as work:
+            destination = low_bitrate_path(source, quality)
+            temporary = Path(work) / destination.name
+            _run([
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+                "-vf", f"scale='min(iw,{width})':'min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "25",
+                "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", audio_rate, "-movflags", "+faststart", str(temporary),
+            ])
+            if cancelled():
+                raise InterruptedError
+            temporary.replace(destination)
 
 
 def _run(command: list[str], timeout: int = 7200) -> None:
@@ -22,6 +84,8 @@ def _video_command(source: Path, destination: Path, hardware: bool) -> list[str]
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
     if hardware:
         command.extend(ffmpeg_input_args())
+    if source.suffix.lower() in {".r3d", ".xocn"}:
+        command.extend(["-xerror", "-err_detect", "explode"])
     command.extend([
         "-i", str(source),
         "-map", "0:v:0",
@@ -46,7 +110,80 @@ def _video_command(source: Path, destination: Path, hardware: bool) -> list[str]
     return command
 
 
-def _look_video_command(source: Path, lut: Path, destination: Path, hardware: bool) -> list[str]:
+
+def _decode_professional_source(settings: Settings, source: Path, staged: Path, cancelled: Callable[[], bool]) -> None:
+    adapter = shutil.which(settings.pro_video_decoder) if settings.pro_video_decoder else None
+    if not adapter:
+        raise RuntimeError("当前解码器无法读取此专业视频。X-OCN 或部分 RED RAW 需要配置兼容的授权解码器")
+    destination = staged.with_name("decoded-source.mov")
+    deadline = time.monotonic() + 7200
+    with subprocess.Popen([adapter, str(source.resolve()), str(destination)],
+                          cwd=Path(adapter).resolve().parent, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as process:
+        try:
+            while process.poll() is None:
+                if cancelled():
+                    raise InterruptedError
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("专业视频解码超时")
+                time.sleep(.1)
+            if process.returncode or not destination.is_file() or destination.stat().st_size == 0:
+                raise RuntimeError("授权解码器未生成可用画面")
+        finally:
+            if process.poll() is None:
+                process.kill()
+    _run(_video_command(destination, staged, hardware=False))
+
+
+def _render_video_proxy(settings: Settings, source: Path, staged: Path, cancelled: Callable[[], bool]) -> None:
+    if source.suffix.lower() == ".braw":
+        braw_proxy(settings.braw_decoder, source, staged, cancelled)
+        return
+    if source.suffix.lower() == ".xocn":
+        _decode_professional_source(settings, source, staged, cancelled)
+        return
+    try:
+        _run(_video_command(source, staged, hardware=True))
+    except (RuntimeError, subprocess.SubprocessError):
+        try:
+            _run(_video_command(source, staged, hardware=False))
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            if source.suffix.lower() not in {".r3d", ".mxf"}:
+                raise
+            if source.suffix.lower() == ".r3d" and _complete_r3d_proxy(source, staged, str(exc)):
+                return
+            staged.unlink(missing_ok=True)
+            _decode_professional_source(settings, source, staged, cancelled)
+
+
+def _complete_r3d_proxy(source: Path, staged: Path, error: str) -> bool:
+    # Some early R3D cameras produce a demuxer error at EOF even after all the declared frames were written.
+    if not staged.is_file() or "Error during demuxing: Operation not permitted" not in error:
+        return False
+    if any("[in#0/r3d " not in line or not any(message in line for message in (
+        "Error during demuxing: Operation not permitted", "Task finished with error code: -1",
+        "Terminating thread with return code -1",
+    )) for line in error.splitlines()):
+        return False
+    try:
+        def probe(path: Path) -> list[dict[str, Any]]:
+            result = subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,avg_frame_rate,duration,nb_frames",
+                "-of", "json", str(path),
+            ], stderr=subprocess.DEVNULL, timeout=30)
+            return json.loads(result).get("streams", [])
+
+        original, copy = probe(source), probe(staged)
+        if len(original) != 1 or len(copy) != 1 or original[0]["codec_type"] != "video" or copy[0]["codec_name"] != "h264":
+            return False
+        expected = Fraction(original[0]["duration"]) * Fraction(original[0]["avg_frame_rate"])
+        count = int(copy[0]["nb_frames"])
+        return count > 1 and abs(expected - count) < Fraction(1, 20)
+    except (ValueError, KeyError, ZeroDivisionError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def _look_video_command(source: Path, lut: Path, destination: Path, hardware: bool, lut_filter: str) -> list[str]:
     backend = detect_hardware().plan.media_backend if hardware else "cpu"
     command = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -54,7 +191,7 @@ def _look_video_command(source: Path, lut: Path, destination: Path, hardware: bo
         "-t", "30",
         "-map", "0:v:0",
         "-map", "0:a?",
-        "-vf", f"lut3d=file={lut},scale='min(1280,iw)':-2",
+        "-vf", f"{lut_filter}=file={lut},scale='min(1280,iw)':-2",
     ]
     if backend == "cuda":
         command.extend(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22"])
@@ -105,17 +242,19 @@ def generate_proxy(
     try:
         progress(0.05, "正在准备代理媒体")
         if version["kind"] == "video":
-            try:
-                _run(_video_command(source, proxy, hardware=True))
-            except Exception:
-                proxy.unlink(missing_ok=True)
-                _run(_video_command(source, proxy, hardware=False))
-            if cancelled():
-                raise InterruptedError
+            with tempfile.TemporaryDirectory(prefix=".proxy-", dir=target) as work:
+                staged = Path(work) / proxy.name
+                _render_video_proxy(settings, source, staged, cancelled)
+                progress(0.45, "正在生成 480p 和 720p 省流版本")
+                generate_low_bitrate_variants(staged, cancelled)
+                for quality in LOW_BITRATE_PROFILES:
+                    low_bitrate_path(staged, quality).replace(low_bitrate_path(proxy, quality))
+                staged.replace(proxy)
+            source = proxy
             progress(0.7, "正在生成封面与胶片条")
             _run([
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", "1", "-i", str(source), "-frames:v", "1",
+                "-i", str(source), "-frames:v", "1",
                 "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(poster),
             ])
             try:
@@ -204,8 +343,8 @@ def generate_look_preview(
     lut_source = Path(lut_file["path"])
     if not source.is_file() or not lut_source.is_file():
         raise FileNotFoundError("素材或 LUT 文件已离线")
-    if lut_source.suffix.lower() != ".cube":
-        raise ValueError("当前仅支持 .cube 3D LUT")
+    if lut_source.suffix.lower() not in LUT_EXTENSIONS:
+        raise ValueError("请选择 .cube、.3dl、.look 或 .lut 格式")
     if version["kind"] not in {"image", "video"}:
         raise ValueError("LUT 预览仅支持图片和视频")
     if not shutil.which("ffmpeg"):
@@ -213,27 +352,26 @@ def generate_look_preview(
 
     target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id) / "looks"
     target.mkdir(parents=True, exist_ok=True)
-    lut = target / "active.cube"
     preview = target / ("preview.mp4" if version["kind"] == "video" else "preview.jpg")
-    shutil.copy2(lut_source, lut)
     database.execute(
         """UPDATE asset_versions SET look_status = 'processing', look_name = ?,
            look_error = '' WHERE id = ?""",
         (str(lut_file["name"])[:240], version_id),
     )
     try:
+        lut, lut_filter = prepare_lut(lut_source, target)
         progress(0.08, f"正在应用 {lut_file['name']}")
         if version["kind"] == "video":
             try:
-                _run(_look_video_command(source, lut, preview, hardware=True))
+                _run(_look_video_command(source, lut, preview, hardware=True, lut_filter=lut_filter))
             except Exception:
                 preview.unlink(missing_ok=True)
-                _run(_look_video_command(source, lut, preview, hardware=False))
+                _run(_look_video_command(source, lut, preview, hardware=False, lut_filter=lut_filter))
         else:
             _run([
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-i", str(source),
-                "-vf", f"lut3d=file={lut},scale='min(1600,iw)':-2",
+                "-vf", f"{lut_filter}=file={lut},scale='min(1600,iw)':-2",
                 "-frames:v", "1",
                 "-q:v", "2",
                 str(preview),

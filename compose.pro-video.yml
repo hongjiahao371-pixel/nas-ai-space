@@ -1,0 +1,6 @@
+services:
+  app:
+    environment:
+      NAS_AI_PRO_VIDEO_DECODER: /opt/nas-ai-pro-video/decode
+    volumes:
+      - "${NAS_AI_PRO_VIDEO_RUNTIME_DIR:?Set an installed professional decoder directory}:/opt/nas-ai-pro-video:ro"

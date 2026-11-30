@@ -253,11 +253,13 @@ class MultimodalService:
                     params = list(library_ids)
                 result["total_media"] = db.execute("""SELECT COUNT(*) FROM source.files f
                     JOIN source.libraries l ON l.id=f.library_id WHERE l.enabled=1
+                    AND f.status<>'missing' AND f.id NOT IN (SELECT file_id FROM source.excluded_project_files)
                     AND f.kind IN ('image','video','audio')""" + clause, params).fetchone()[0]
                 db.row_factory=sqlite3.Row
                 entries=[dict(r) for r in db.execute("""SELECT m.*,f.mtime_ns,f.size,f.kind FROM media_index m
                     JOIN source.files f ON f.id=m.file_id JOIN source.libraries l ON l.id=f.library_id
-                    WHERE l.enabled=1"""+clause,params)]
+                    WHERE l.enabled=1 AND f.status<>'missing'
+                    AND f.id NOT IN (SELECT file_id FROM source.excluded_project_files)"""+clause,params)]
                 current=[r for r in entries if r['signature']==self.signature(r)]
                 valid=[r for r in current if r['status']=='ready' and r['points']>0]
                 failed=[r for r in current if r['status']=='error']
@@ -443,7 +445,8 @@ class MultimodalService:
         with sqlite3.connect(f"file:{self.settings.database_path}?mode=ro", uri=True) as source:
             source.row_factory = sqlite3.Row
             files = [dict(row) for row in source.execute("""SELECT f.* FROM files f JOIN libraries l ON l.id=f.library_id
-                WHERE l.enabled=1 AND f.kind IN ('image','video','audio')""")]
+                WHERE l.enabled=1 AND f.status<>'missing' AND f.kind IN ('image','video','audio')
+                  AND f.id NOT IN (SELECT file_id FROM excluded_project_files)""")]
         all_ids={int(f['id']) for f in files}
         with self._state() as db:
             indexed = {int(row['file_id']):dict(row) for row in db.execute('SELECT * FROM media_index')}

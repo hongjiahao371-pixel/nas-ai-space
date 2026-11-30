@@ -1,0 +1,17 @@
+:root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+body { min-width: 300px; max-width: 480px; margin: 0 auto; }
+main { padding: 20px; }
+h1 { font-size: 18px; margin: 0 0 14px; }
+form, label { display: grid; gap: 8px; }
+form { margin-bottom: 16px; }
+input, button { box-sizing: border-box; min-height: 36px; padding: 6px 9px; border: 1px solid GrayText; border-radius: 6px; font: inherit; }
+button { cursor: pointer; }
+#capture { width: 100%; background: #2456ca; color: white; border-color: #2456ca; }
+button:disabled { opacity: .54; cursor: default; }
+#status { margin: 12px 0 0; overflow-wrap: anywhere; }
+#scan { width: 100%; margin-top: 7px; }
+#batch { margin-top: 12px; }
+[hidden] { display: none !important; }
+.candidate-list { max-height: 205px; overflow: auto; }
+.candidate-list label, #promptOption { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.candidate-list input, #promptOption input { flex: none; min-height: 24px; }

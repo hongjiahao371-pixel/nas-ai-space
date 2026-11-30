@@ -1,0 +1,388 @@
+from __future__ import annotations
+
+import hashlib
+import logging
+import secrets
+from threading import RLock
+from datetime import datetime, timedelta, timezone
+from functools import cached_property
+from pathlib import Path
+from typing import Callable
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from app.config import Settings
+from app.database import Database
+from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path
+from app.services.share_watermarks import render_watermark, watermark_copy
+from app.services.workspaces import WorkspaceService, shared_versions
+
+
+logger = logging.getLogger(__name__)
+MAX_ASSETS = 20
+MAX_OBJECT_BYTES = 512 * 1024 * 1024
+MAX_SHARE_BYTES = 4 * 1024 * 1024 * 1024
+SIGNED_URL_SECONDS = 300
+OBJECT_PREFIX = "nas-ai-space/video-cache/"
+
+
+class ShareCloudCache:
+    def __init__(self, database: Database, settings: Settings):
+        self.database = database
+        self.settings = settings
+        self.workspaces = WorkspaceService(database)
+        self._lock = RLock()
+        self.origin = self._origin(settings.share_cache_endpoint)
+        self.backend = hashlib.sha256(
+            f"{self.origin}\n{settings.share_cache_bucket}\n{settings.share_cache_region}".encode(),
+        ).hexdigest()
+
+    @staticmethod
+    def _origin(endpoint: str) -> str:
+        try:
+            url = urlsplit(endpoint)
+            secure = url.scheme == "https" or (url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"})
+            if not secure or not url.hostname or url.username is not None or url.path or url.query or url.fragment:
+                return ""
+            if not url.netloc.isascii() or not all(char.isalnum() or char in ".-:[]" for char in url.netloc):
+                return ""
+            _ = url.port
+            return f"{url.scheme}://{url.netloc}"
+        except ValueError:
+            return ""
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.origin and self.settings.share_cache_bucket and self.settings.share_cache_access_key
+                    and self.settings.share_cache_secret_key)
+
+    @cached_property
+    def client(self):
+        from botocore.config import Config
+        from botocore.session import get_session
+
+        return get_session().create_client(
+            "s3", endpoint_url=self.origin, region_name=self.settings.share_cache_region,
+            aws_access_key_id=self.settings.share_cache_access_key,
+            aws_secret_access_key=self.settings.share_cache_secret_key,
+            config=Config(
+                signature_version="s3v4", s3={"addressing_style": "path"},
+                connect_timeout=5, read_timeout=30, retries={"max_attempts": 1, "mode": "standard"},
+                request_checksum_calculation="when_required", response_checksum_validation="when_required",
+            ),
+        )
+
+    @staticmethod
+    def _fingerprint(path: Path) -> tuple[int, str]:
+        info = path.stat()
+        return info.st_size, f"{info.st_size}:{info.st_mtime_ns}"
+
+    def object_for(self, share_id: int, version_id: int, quality: str, path: Path, recipe: str = "") -> str:
+        if not self.configured:
+            return ""
+        try:
+            _, fingerprint = self._fingerprint(path)
+        except OSError:
+            return ""
+        row = self.database.fetchone(
+            """SELECT o.object_key FROM cloud_cache_objects o JOIN cloud_cache_links l USING(object_key)
+               WHERE o.backend = ? AND l.share_id = ? AND o.version_id = ? AND o.quality = ?
+                 AND o.fingerprint = ? AND o.ready = 1 AND julianday(l.expires_at) > julianday('now')""",
+            (self.backend, share_id, version_id, quality, recipe or fingerprint),
+        )
+        if row:
+            return row["object_key"]
+        row = self.database.fetchone(
+            """SELECT object_key FROM share_video_cache
+               WHERE backend = ? AND share_id = ? AND version_id = ? AND quality = ? AND fingerprint = ?
+               AND ready = 1 AND julianday(expires_at) > julianday('now')""",
+            (self.backend, share_id, version_id, quality, fingerprint),
+        )
+        return row["object_key"] if row else ""
+
+    def signed_url(self, share_id: int, object_key: str) -> str:
+        if not self.configured or not object_key.startswith(OBJECT_PREFIX):
+            return ""
+        share = self.workspaces.share(share_id)
+        if not share or not share["enabled"]:
+            return ""
+        quality = self.workspaces.share_options(share_id).get("cloud_quality")
+        row = self.database.fetchone(
+            """SELECT l.expires_at FROM cloud_cache_links l JOIN cloud_cache_objects o USING(object_key)
+               WHERE o.backend = ? AND l.share_id = ? AND l.object_key = ? AND o.quality = ?
+                 AND o.ready = 1 AND julianday(l.expires_at) > julianday('now')""",
+            (self.backend, share_id, object_key, quality),
+        ) or self.database.fetchone(
+            """SELECT expires_at FROM share_video_cache WHERE backend = ? AND share_id = ?
+               AND object_key = ? AND quality = ? AND ready = 1 AND julianday(expires_at) > julianday('now')""",
+            (self.backend, share_id, object_key, quality),
+        )
+        if not row:
+            return ""
+        seconds = int((datetime.fromisoformat(row["expires_at"]) - datetime.now(timezone.utc)).total_seconds())
+        if seconds < 10:
+            return ""
+        try:
+            return self.client.generate_presigned_url(
+                "get_object", Params={"Bucket": self.settings.share_cache_bucket, "Key": object_key},
+                ExpiresIn=min(seconds, SIGNED_URL_SECONDS), HttpMethod="GET",
+            )
+        except Exception:
+            logger.warning("无法签发云缓存播放地址，将继续使用 NAS 视频")
+            return ""
+
+    def _share(self, share_id: int, revision: str | None = None) -> dict:
+        share = self.workspaces.share(share_id)
+        if not share or not share["enabled"]:
+            raise ValueError("分享已关闭")
+        if share.get("expires_at") and datetime.fromisoformat(share["expires_at"]) <= datetime.now(timezone.utc):
+            raise ValueError("分享已过期")
+        share["options"] = self.workspaces.share_options(share_id)
+        if revision is not None and str(share["options"].get("cloud_revision") or "") != revision:
+            raise ValueError("缓存配置已更新")
+        return share
+
+    def prepare(
+        self, share_id: int, progress: Callable[[float, str], None], cancelled: Callable[[], bool],
+        expected_revision: str | None = None,
+    ) -> dict[str, int]:
+        if not self.configured:
+            raise RuntimeError("云视频缓存尚未配置")
+        share = self._share(share_id, expected_revision)
+        revision = str(share["options"].get("cloud_revision") or "")
+        quality = share["options"].get("cloud_quality")
+        if quality not in LOW_BITRATE_PROFILES:
+            raise ValueError("此分享没有选择云缓存画质")
+        assets = self.workspaces.list_assets(
+            share["project_id"], **self.workspaces.share_asset_filters(share), limit=MAX_ASSETS + 1,
+        )
+        if assets["total"] > MAX_ASSETS:
+            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材")
+        expiry = datetime.now(timezone.utc) + timedelta(days=self.settings.share_cache_days)
+        if share["expires_at"]:
+            expiry = min(expiry, datetime.fromisoformat(share["expires_at"]))
+        uploaded = missing = covered = total_size = 0
+        privacy_checked = False
+        references: set[str] = set()
+        for index, item in enumerate(assets["items"]):
+            if cancelled():
+                raise InterruptedError
+            self._share(share_id, revision)
+            asset = self.workspaces.asset_detail(item["id"])
+            if asset is None or not self.workspaces.share_allows_asset(share, item["id"]):
+                continue
+            versions = shared_versions(asset, share)
+            for version in versions:
+                if cancelled():
+                    raise InterruptedError
+                if version["kind"] != "video":
+                    continue
+                recipe = ""
+                base = version["proxy_path"]
+                if share["options"].get("file_watermark"):
+                    copy = watermark_copy(self.database, self.settings, share, version)
+                    if copy and not copy.destination.is_file():
+                        render_watermark(copy)
+                    base = str(copy.destination) if copy else ""
+                    recipe = copy.key if copy else ""
+                path = low_bitrate_path(Path(base), quality) if base else None
+                if not path or not path.is_file():
+                    missing += 1
+                    continue
+                size, fingerprint = self._fingerprint(path)
+                if not 0 < size <= MAX_OBJECT_BYTES or total_size + size > MAX_SHARE_BYTES:
+                    raise ValueError("云缓存达到单文件 512 MB 或单分享 4 GB 限制")
+                total_size += size
+                with self._lock:
+                    self._share(share_id, revision)
+                    object_row = self.database.fetchone(
+                        """SELECT object_key, ready FROM cloud_cache_objects
+                           WHERE backend = ? AND version_id = ? AND quality = ? AND fingerprint = ?""",
+                        (self.backend, version["id"], quality, recipe or fingerprint),
+                    )
+                    if object_row and object_row["ready"] == -1:
+                        raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
+                    if not object_row or object_row["ready"] != 1:
+                        if not privacy_checked:
+                            self._check_bucket()
+                            privacy_checked = True
+                        object_key = self._upload(version["id"], quality, path, recipe or fingerprint, size, fingerprint)
+                        uploaded += 1
+                    else:
+                        object_key = object_row["object_key"]
+                    with self.database.transaction() as connection:
+                        self._check_link_revision(connection, share_id, revision, quality)
+                        if not connection.execute(
+                            "SELECT 1 FROM cloud_cache_objects WHERE object_key=? AND ready=1", (object_key,),
+                        ).fetchone():
+                            raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
+                        connection.execute(
+                            """INSERT INTO cloud_cache_links(share_id, object_key, expires_at) VALUES (?, ?, ?)
+                               ON CONFLICT(share_id, object_key) DO UPDATE SET expires_at=excluded.expires_at""",
+                            (share_id, object_key, expiry.isoformat()),
+                        )
+                        connection.execute("UPDATE cloud_cache_objects SET idle_at=NULL WHERE object_key=?", (object_key,))
+                    references.add(object_key)
+                    covered += 1
+            progress((index + 1) / len(assets["items"]), f"已检查 {index + 1} 项，云缓存已就绪 {covered} 个视频")
+        if not covered:
+            raise ValueError("找不到可缓存的视频代理，请先在项目审阅中生成该版本的代理")
+        with self._lock, self.database.transaction() as connection:
+            self._check_link_revision(connection, share_id, revision, quality)
+            connection.executemany(
+                "DELETE FROM cloud_cache_links WHERE share_id=? AND object_key=?",
+                ((share_id, row["object_key"]) for row in connection.execute(
+                    "SELECT object_key FROM cloud_cache_links WHERE share_id=?", (share_id,),
+                ).fetchall() if row["object_key"] not in references),
+            )
+        return {"uploaded": uploaded, "ready": covered, "missing": missing}
+
+    def _anonymous_denied(self, key: str) -> bool:
+        url = f"{self.origin}/{quote(self.settings.share_cache_bucket, safe='')}/{quote(key, safe='/')}"
+        with httpx.stream("GET", url, headers={"Range": "bytes=0-0"}, timeout=8, trust_env=False) as response:
+            return response.status_code in {401, 403}
+
+    def _check_bucket(self) -> None:
+        key = OBJECT_PREFIX + "access-check-" + secrets.token_hex(24)
+        bucket = self.settings.share_cache_bucket
+        try:
+            self.client.put_object(Bucket=bucket, Key=key, Body=b"0", CacheControl="no-store")
+        except Exception:
+            raise RuntimeError("无法写入对象存储，请检查存储桶和权限") from None
+        try:
+            if not self._anonymous_denied(key):
+                raise RuntimeError("对象存储允许匿名读取，或无法验证私有访问。请使用私有存储桶")
+        except httpx.HTTPError:
+            raise RuntimeError("无法验证对象存储是否禁止匿名读取") from None
+        finally:
+            self.client.delete_object(Bucket=bucket, Key=key)
+
+    @staticmethod
+    def _check_link_revision(connection, share_id: int, revision: str, quality: str) -> None:
+        if not connection.execute(
+            """SELECT 1 FROM share_links s JOIN share_options o ON o.share_id=s.id
+               WHERE s.id=? AND s.enabled=1 AND (s.expires_at IS NULL OR s.expires_at='' OR julianday(s.expires_at)>julianday('now'))
+                 AND coalesce(json_extract(o.options_json,'$.cloud_revision'),'')=?
+                 AND json_extract(o.options_json,'$.cloud_quality')=?""",
+            (share_id, revision, quality),
+        ).fetchone():
+            raise ValueError("缓存配置已更新")
+
+    def _upload(self, version_id: int, quality: str, path: Path,
+                identity: str, size: int, fingerprint: str) -> str:
+        proposed_key = OBJECT_PREFIX + secrets.token_hex(24) + ".mp4"
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """INSERT INTO cloud_cache_objects(object_key, backend, version_id, quality, fingerprint, size, idle_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(backend, version_id, quality, fingerprint)
+                   DO UPDATE SET size=excluded.size, idle_at=excluded.idle_at
+                   WHERE cloud_cache_objects.ready>=0 RETURNING object_key""",
+                (proposed_key, self.backend, version_id, quality, identity, size, datetime.now(timezone.utc).isoformat()),
+            ).fetchone()
+            if not row:
+                raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
+            object_key = row["object_key"]
+        try:
+            with path.open("rb") as body:
+                self.client.put_object(
+                    Bucket=self.settings.share_cache_bucket, Key=object_key, Body=body,
+                    ContentType="video/mp4", ContentDisposition="inline", CacheControl="private, no-store",
+                )
+            if not self._anonymous_denied(object_key):
+                self.client.delete_object(Bucket=self.settings.share_cache_bucket, Key=object_key)
+                raise RuntimeError("对象存储允许匿名读取")
+            if self._fingerprint(path)[1] != fingerprint:
+                raise ValueError("上传期间代理已更新")
+        except Exception:
+            raise RuntimeError("上传云缓存失败，请检查对象存储权限或稍后重试") from None
+        self.database.execute("UPDATE cloud_cache_objects SET ready=1 WHERE object_key=? AND ready>=0", (object_key,))
+        return object_key
+
+    def retention_days(self) -> int:
+        return int(self.database.get_setting("share_cache_idle_days", 0))
+
+    def summary(self) -> dict:
+        counts = self.database.fetchone(
+            """SELECT count(*) AS objects, coalesce(sum(size),0) AS bytes,
+                      coalesce(sum(idle_at IS NOT NULL),0) AS idle
+               FROM cloud_cache_objects WHERE backend=? AND ready=1""", (self.backend,),
+        )
+        return counts | {"configured": self.configured, "idle_days": self.retention_days()}
+
+    def purge(self, share_id: int | None = None) -> int:
+        if not self.configured:
+            return 0
+        with self._lock:
+            with self.database.transaction() as connection:
+                connection.execute(
+                    """DELETE FROM cloud_cache_links WHERE object_key IN
+                         (SELECT object_key FROM cloud_cache_objects WHERE backend=?)
+                       AND (julianday(expires_at)<=julianday('now') OR NOT EXISTS(
+                         SELECT 1 FROM share_links s JOIN share_options so ON so.share_id=s.id
+                         JOIN cloud_cache_objects o ON o.object_key=cloud_cache_links.object_key
+                         WHERE s.id=cloud_cache_links.share_id AND s.enabled=1
+                           AND (s.expires_at IS NULL OR s.expires_at='' OR julianday(s.expires_at)>julianday('now'))
+                           AND json_extract(so.options_json,'$.cloud_quality')=o.quality))""",
+                    (self.backend,),
+                )
+                connection.execute(
+                    """UPDATE cloud_cache_objects SET idle_at=?
+                       WHERE backend=? AND idle_at IS NULL AND NOT EXISTS(
+                         SELECT 1 FROM cloud_cache_links l WHERE l.object_key=cloud_cache_objects.object_key)""",
+                    (datetime.now(timezone.utc).isoformat(), self.backend),
+                )
+            days = self.retention_days()
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, days))).isoformat()
+            rows = self.database.fetchall(
+                """SELECT object_key FROM cloud_cache_objects o WHERE backend=?
+                   AND (ready=-1 OR (ready=0 AND julianday(idle_at)<=julianday('now','-1 hour'))
+                        OR (ready=1 AND ? >= 0 AND julianday(idle_at)<=julianday(?)))
+                   AND NOT EXISTS(SELECT 1 FROM cloud_cache_links l WHERE l.object_key=o.object_key) LIMIT 100""",
+                (self.backend, days, cutoff),
+            )
+            removed = 0
+            for row in rows:
+                key = row["object_key"]
+                with self.database.transaction() as connection:
+                    claimed = connection.execute(
+                        """UPDATE cloud_cache_objects SET ready=-1 WHERE object_key=?
+                           AND NOT EXISTS (SELECT 1 FROM cloud_cache_links WHERE object_key=?)
+                           AND (ready=-1 OR (ready=0 AND julianday(idle_at)<=julianday('now','-1 hour'))
+                                OR (ready=1 AND ? >= 0 AND julianday(idle_at)<=julianday(?)))""",
+                        (key, key, days, cutoff),
+                    ).rowcount
+                if not claimed:
+                    continue
+                try:
+                    self.client.delete_object(Bucket=self.settings.share_cache_bucket, Key=key)
+                except Exception:
+                    logger.warning("云缓存清理失败，将在维护任务中重试")
+                    break
+                self.database.execute("DELETE FROM cloud_cache_objects WHERE object_key=? AND ready=-1", (key,))
+                removed += 1
+            return removed + self._purge_legacy(share_id)
+
+    def _purge_legacy(self, share_id: int | None = None) -> int:
+        if not self.configured:
+            return 0
+        predicate = "" if share_id is None else "AND v.share_id = ?"
+        rows = self.database.fetchall(
+            f"""SELECT v.object_key FROM share_video_cache v LEFT JOIN share_links s ON s.id = v.share_id
+                WHERE v.backend = ? AND (julianday(v.expires_at) <= julianday('now')
+                    OR (v.ready = 1 AND (s.id IS NULL OR s.enabled = 0)))
+                {predicate} LIMIT 100""",
+            (self.backend,) if share_id is None else (self.backend, share_id),
+        )
+        removed = 0
+        for row in rows:
+            key = row["object_key"]
+            try:
+                self.client.delete_object(Bucket=self.settings.share_cache_bucket, Key=key)
+            except Exception:
+                logger.warning("云缓存清理失败，将在维护任务中重试")
+                break
+            self.database.execute("DELETE FROM share_video_cache WHERE object_key = ?", (key,))
+            removed += 1
+        return removed
