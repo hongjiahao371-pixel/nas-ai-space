@@ -2839,9 +2839,10 @@ function renderProjectAssets() {
   grid.classList.toggle('project-grid-selectable', canEditProjectAssets());
   grid.innerHTML = items.length
     ? items.map(item => `<article class="asset-card" data-asset="${item.id}">
+        <div class="asset-card-preview">${assetCardPreview(item)}<span class="asset-kind">${esc(item.kind)}</span><span class="asset-version">V${fmtCount(item.version_number)}</span>${item.duration ? `<span class="asset-duration">${fmtDuration(item.duration)}</span>` : ''}
         ${canEditProjectAssets() ? `<label class="project-asset-check"><input type="checkbox" data-project-asset-check="${item.id}" aria-label="选择 ${esc(item.title)}"></label>` : ''}
         ${canEditProjectAssets() ? '<button type="button" class="asset-drag-handle" draggable="true" aria-label="拖到项目文件夹" title="拖到项目文件夹">⠿</button>' : ''}
-        <div class="asset-card-preview">${assetCardPreview(item)}<span class="asset-kind">${esc(item.kind)}</span><span class="asset-version">V${fmtCount(item.version_number)}</span>${item.duration ? `<span class="asset-duration">${fmtDuration(item.duration)}</span>` : ''}</div>
+        </div>
         <div class="asset-card-body"><h3>${esc(item.title)}</h3><p>${esc(item.caption || item.file_name || '暂无内容描述')}</p><div class="asset-card-meta"><span class="asset-status-dot" style="--status-color:${assetStatusColor(item.status)}">${esc(assetStatusName(item.status))}</span><span>${item.open_comment_count ? `${fmtCount(item.open_comment_count)} 条待处理` : `${'★'.repeat(Number(item.rating || 0)) || '未评级'}`}</span></div>
         ${item.tags?.length ? `<div class="project-asset-tags" title="${esc(item.tags.join('、'))}">${item.tags.slice(0, 3).map(tag => `<span>${esc(tag)}</span>`).join('')}${item.tags.length > 3 ? `<span>+${item.tags.length - 3}</span>` : ''}</div>` : ''}</div>
       </article>`).join('')

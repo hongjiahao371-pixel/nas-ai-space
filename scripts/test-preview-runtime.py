@@ -19,6 +19,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--work-root", type=Path, help="Writable test-data volume, separate from a constrained /tmp")
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
 
@@ -30,7 +31,7 @@ def main() -> None:
         path.chmod(0o644)
 
     sys.path.insert(0, str(args.app_root.resolve()))
-    with tempfile.TemporaryDirectory(prefix="nas-ai-preview-runtime-") as directory:
+    with tempfile.TemporaryDirectory(prefix="nas-ai-preview-runtime-", dir=args.work_root) as directory:
         root = Path(directory)
         library = root / "library"
         library.mkdir()
@@ -109,8 +110,9 @@ def main() -> None:
                 while time.monotonic() < deadline:
                     result = request("POST", f"/api/public/shares/{link['token']}", json={})
                     version = result["assets"][0]["versions"][0]
-                    assert version.get("preview_status") != "error", version
-                    assert version.get("watermark_status") != "error", version
+                    if version.get("preview_status") == "error" or version.get("watermark_status") == "error":
+                        failures = state.database.fetchall("SELECT type, error FROM tasks WHERE status='failed'")
+                        raise AssertionError({"version": version, "failed_tasks": failures})
                     if version.get("media_url") and not version.get("preview_status"):
                         return version
                     time.sleep(.15)
