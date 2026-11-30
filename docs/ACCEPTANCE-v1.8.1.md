@@ -25,6 +25,10 @@
 
 ## 分发与边界
 
-正式发布与匿名分发检查状态见 [最新进度](https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/docs/PROGRESS.md)。NAS 专用镜像与公开通用镜像属于不同构建，不混同其验证结果。
+[v1.8.1 正式版](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/tag/v1.8.1)已公开。主分支 CI `46362644793` 与发行流程 [46362819466](https://github.com/hongjiahao371-pixel/nas-ai-space/actions/runs/46362819466)全部通过，发行标签对应提交 `6ed0a0d89a09f75cbb66b22fee89aaceaa28b849`。发行流程再次对两个架构执行完整测试与真实模型／预览检查，并完整拉取已上传镜像核对其配置身份。
+
+匿名下载的源码包全部 201 个文件与标签源码一致，SHA256 为 `e1f4c2b71241269a0a8f191d76654c7823b3862cf0eb0bd8c65f3688ce2583ae`。应用镜像 `1.8.1` 的公开索引为 `sha256:0d23faaf0ac8ed1d1e3144f7ae22c62e03dd8f55e6c2597bc6d716ab2d02ac4d`，素材镜像 `1.8.1-media` 为 `sha256:99b6bfcd52c7e96c091f1a571808a893f25ae32a781fea48c7736a19f273b4dc`，均包含 amd64 和 arm64。独立匿名检查完成清单、配置下载及全部镜像层的访问检查；四个平台镜像的配置摘要均与发行实际测试镜像一致。匿名检查没有重复下载全部镜像层正文。
+
+NAS 专用镜像与公开通用镜像属于不同构建，不混同其验证结果。后续状态见 [最新进度](https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/docs/PROGRESS.md)。
 
 这次 AMX 结果限定于上述处理器和模型；其他 CPU 或 GPU 仍需对应硬件验证。AMD ROCm 版本同步不等于实际 GPU 验收。Safari 仍按用户决定跳过；Premiere 桌面导入、授权 BRAW／X-OCN／部分 RED 解码，以及其他已说明的浏览器和社媒边界继续见 [v1.8.0 验证记录](ACCEPTANCE-v1.8.0.md)。NAS 交换空间不足时仍按既定保护门槛等待，不为通过测试关闭保护。
