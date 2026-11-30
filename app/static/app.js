@@ -3427,6 +3427,7 @@ async function toggleVersionCompare() {
 }
 
 let versionCompareRequest = 0;
+let reviewVersionRequest = 0;
 async function renderVersionComparison(leftId, rightId) {
   if (leftId === rightId) return toast('请选择两个不同的版本', true);
   const request = ++versionCompareRequest;
@@ -3434,6 +3435,7 @@ async function renderVersionComparison(leftId, rightId) {
   const current = asset?.versions.find(item => item.id === rightId);
   const other = asset?.versions.find(item => item.id === leftId);
   if (!current || !other) return;
+  reviewVersionRequest += 1;
   state.versionCompare = true;
   disposeReviewViewer();
   $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
@@ -3480,8 +3482,14 @@ async function renderVersionComparison(leftId, rightId) {
 }
 
 async function loadReviewVersion(versionId, seekTime = null) {
-  const version = state.currentAsset.versions.find(item => Number(item.id) === Number(versionId));
+  const asset = state.currentAsset;
+  const version = asset?.versions.find(item => Number(item.id) === Number(versionId));
   if (!version) return;
+  const request = ++reviewVersionRequest;
+  const assetRequest = assetReviewRequest;
+  const current = () => request === reviewVersionRequest && assetRequest === assetReviewRequest &&
+    state.currentAsset === asset && state.currentVersionId === Number(version.id) &&
+    !state.versionCompare && $('#assetReviewModal').classList.contains('open');
   state.currentVersionId = Number(version.id);
   $('#searchReviewFrame').hidden = version.kind !== 'video';
   state.versionCompare = false;
@@ -3504,7 +3512,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
   try {
     const variant = state.lookPreviewEnabled && version.look_path ? 'look' : 'best';
     const ticket = await api(`/api/asset-versions/${version.id}/ticket?variant=${variant}&include_document_preview=true&auto_prepare=true`, { method: 'POST' });
-    if (state.currentVersionId !== Number(version.id) || !$('#assetReviewModal').classList.contains('open')) return;
+    if (!current()) return;
     if (ticket.preview_status === 'processing') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>正在准备预览</b><p>完成后将自动显示，可在任务中心查看进度。</p></div>');
       watchAutomaticPreview(state.currentAsset.id, Number(version.id)).catch(error => toast(error.message, true));
@@ -3524,10 +3532,10 @@ async function loadReviewVersion(versionId, seekTime = null) {
       const mountViewer = isGltf
         ? (await import('/assets/gltf-viewer.js?v=6')).mountGltfViewer
         : (await import('/assets/model-viewer.js?v=3')).mountModelViewer;
-      if (!modelCanvas.isConnected) return;
+      if (!current() || !modelCanvas.isConnected) return;
       const disposeViewer = await mountViewer(modelCanvas, ticket.url, version.file_name);
       // 挂载期间弹窗可能已关闭或又切了版本：画布已不在 DOM 时立即释放，不占用上下文
-      if (modelCanvas.isConnected) reviewViewerDispose = disposeViewer;
+      if (current() && modelCanvas.isConnected) reviewViewerDispose = disposeViewer;
       else { disposeViewer(); return; }
     } else if (version.kind === 'image' || ticket.variant === 'design') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<img src="${esc(ticket.url)}" alt="${esc(version.file_name)}">`);
@@ -3579,11 +3587,14 @@ async function loadReviewVersion(versionId, seekTime = null) {
         break;
       } catch {}
     }
+    if (!current()) return;
     $('#reviewFilmstrip').innerHTML = artifactUrl ? `<img src="${esc(artifactUrl)}" alt="媒体概览">` : '';
   } catch (error) {
+    if (!current()) return;
     disposeReviewViewer();
     $('#reviewCanvas').innerHTML = `<div class="empty-state"><b>素材暂时无法预览</b><p>${esc(error.message)}</p></div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>`;
   }
+  if (!current()) return;
   $('#toggleLookPreview').hidden = !version.look_path;
   $('#toggleLookPreview').textContent = state.lookPreviewEnabled ? '查看原片' : `查看 ${version.look_name || 'LUT'}`;
   renderReviewComments();
