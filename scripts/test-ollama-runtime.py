@@ -53,8 +53,29 @@ def backend_details(log, require_amx=False):
         raise ValueError('Missing actual model buffer backend evidence')
     if require_amx and not used_amx:
         raise ValueError('AMX acceptance requires actual AMX model buffers, not CPU flags or fallback')
-    return {'buffers': buffers, 'amx_used': used_amx,
+    all_buffers = [{'backend': name, 'mib': float(size)} for name, size in re.findall(
+        r'\b(\S+) (?:model|KV|compute|output|RS) buffer size\s*=\s*([0-9.]+) MiB', log)]
+    return {'buffers': buffers, 'all_buffers': all_buffers, 'amx_used': used_amx,
             'system_info': [line for line in log.splitlines() if 'system_info:' in line]}
+
+
+def require_cpu_residency(loaded, model, backend):
+    matches = [m for m in loaded if m.get('name') == model or m.get('model') == model]
+    if len(matches) != 1:
+        raise ValueError('Expected exactly one loaded instance of the selected model')
+    buffers = backend['all_buffers']
+    if not buffers or any(row['backend'] not in ('CPU', 'BLAS', 'AMX') and
+                          not row['backend'].startswith('CPU_') for row in buffers):
+        raise ValueError('Model uses a GPU or unknown memory backend')
+    vram = matches[0].get('size_vram')
+    # Ollama 0.32.3 isGPUBuffer treats AMX as GPU memory. Accept that accounting
+    # only when the actual CPU backend logs explain the entire reported amount.
+    amx = [row for row in buffers if row['backend'] == 'AMX']
+    amx_bytes = sum(row['mib'] * 1024**2 for row in amx)
+    if type(vram) is not int or vram < 0 or (vram and (
+            not amx or abs(vram - amx_bytes) > len(amx) * 16384)):
+        raise ValueError('Reported GPU memory is not explained by actual AMX CPU buffers')
+    return {k: matches[0].get(k) for k in ('name', 'size', 'size_vram')}
 
 
 class OllamaAcceptance(runtime.Acceptance):
@@ -104,8 +125,7 @@ class OllamaAcceptance(runtime.Acceptance):
         if sum(v*v for v in vectors[0]) <= 1e-9:
             raise ValueError('Default Qwen embedding returned a zero vector')
         self.record('qwen_embedding', {'dimensions': 1024, 'elapsed_seconds': round(time.monotonic()-started, 3)})
-        self.check_cpu(url, 'qwen3-embedding:0.6b')
-        self.check_backend('embedding', since)
+        self.check_cpu(url, 'qwen3-embedding:0.6b', self.check_backend('embedding', since))
         since = datetime.now(timezone.utc).isoformat()
         started = time.monotonic()
         generated = self.request(url, '/api/generate', method='POST', payload={
@@ -116,17 +136,15 @@ class OllamaAcceptance(runtime.Acceptance):
             raise ValueError('Default Qwen vision generation did not produce a completed response')
         self.record('qwen_vision', {'done': True, 'eval_count': generated['eval_count'],
                                    'response': generated['response'], 'elapsed_seconds': round(time.monotonic()-started, 3)})
-        self.check_cpu(url, 'qwen3-vl:2b-instruct-q4_K_M')
-        self.check_backend('vision', since)
+        self.check_cpu(url, 'qwen3-vl:2b-instruct-q4_K_M', self.check_backend('vision', since))
         self.running()
         self.report['status'] = 'passed'
 
-    def check_cpu(self, url, model):
+    def check_cpu(self, url, model, backend):
         loaded = self.request(url, '/api/ps')['models']
-        matches = [m for m in loaded if m.get('name') == model or m.get('model') == model]
-        if len(matches) != 1 or matches[0].get('size_vram') != 0:
-            raise ValueError('Expected the selected model to be loaded entirely on CPU')
-        self.record('cpu_' + model.split(':')[0], {k: matches[0].get(k) for k in ('name', 'size', 'size_vram')})
+        self.report['checks']['loaded_' + model.split(':')[0]] = loaded
+        self.save()
+        self.record('cpu_' + model.split(':')[0], require_cpu_residency(loaded, model, backend))
 
     def check_backend(self, stage, since):
         result = subprocess.run(['docker', 'logs', '--timestamps', '--since', since,
@@ -134,7 +152,9 @@ class OllamaAcceptance(runtime.Acceptance):
                                 timeout=30, check=True)
         log = result.stdout + result.stderr
         (self.evidence / (stage + '-backend.log')).write_text(log)
-        self.record(stage + '_backend', backend_details(log, self.args.require_amx))
+        backend = backend_details(log, self.args.require_amx)
+        self.record(stage + '_backend', backend)
+        return backend
 
 
 def main():

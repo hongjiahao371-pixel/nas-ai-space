@@ -30,6 +30,23 @@ class OllamaRuntimeGates(unittest.TestCase):
         self.assertFalse(actual['amx_used'])
         self.assertEqual(actual['buffers'], [{'backend': 'CPU_Mapped', 'mib': 657.0}])
 
+    def test_amx_memory_accounting_must_match_actual_cpu_buffers(self):
+        backend = runtime.backend_details('load_tensors: AMX model buffer size = 498.75 MiB\n'
+                                          'load_tensors: CPU model buffer size = 157.62 MiB')
+        loaded = [{'name': 'fixture', 'size_vram': int(498.75 * 1024**2)}]
+        runtime.require_cpu_residency(loaded, 'fixture', backend)
+        runtime.require_cpu_residency([{'name': 'fixture', 'size_vram': 0}], 'fixture', backend)
+        for vram in (123, int(700 * 1024**2), None, -1):
+            with self.subTest(vram=vram), self.assertRaises(ValueError):
+                runtime.require_cpu_residency([{'name': 'fixture', 'size_vram': vram}], 'fixture', backend)
+
+    def test_gpu_buffers_are_rejected_even_if_api_claims_no_vram(self):
+        for name in ('CUDA0', 'Vulkan0', 'ROCm0', 'MTL0', 'Unknown'):
+            backend = runtime.backend_details('load_tensors: CPU model buffer size = 157.62 MiB\n'
+                                              f'llama_context: {name} compute buffer size = 10.00 MiB')
+            with self.subTest(backend=name), self.assertRaises(ValueError):
+                runtime.require_cpu_residency([{'name': 'fixture', 'size_vram': 0}], 'fixture', backend)
+
 
 if __name__ == '__main__':
     unittest.main()
