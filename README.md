@@ -21,7 +21,7 @@ NAS / Linux 主机**。建议至少 8 GB 内存；12–16 GB 的使用体验更�
 ARM64 使用 CPU 方案；32 位 ARM 不支持。具体 ARM NAS 的驱动、内存和性能仍需按设备验证。默认只适合可信局域网，
 公网访问需要额外配置 HTTPS 反向代理或 VPN。
 
-CPU 兼容性提示：本轮独立检查发现 Ollama 在一个 AMX 环境中启动模型崩溃，AMX 路径尚未验收通过。普通 AVX2／AVX512、ARM64 CPU 与现有 Intel NAS 的结果见 [v1.8.0 验证记录](docs/ACCEPTANCE-v1.8.0.md)。
+CPU 兼容性：v1.8.1 已在三台同型号 Xeon 运行器完成 AMX 旧版失败／新版成功的同机对照，并通过原生 amd64 与 ARM64 检查。适用范围和现有 NAS 升级结果见 [v1.8.1 验证记录](docs/ACCEPTANCE-v1.8.1.md)。
 
 ## 普通用户安装
 
