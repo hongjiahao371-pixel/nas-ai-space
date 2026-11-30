@@ -10,12 +10,29 @@ from app.database import Database
 
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".raw", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".psd", ".psb", ".ai", ".eps", ".ttf", ".otf", ".ttc"}
-VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts", ".m2ts", ".flv", ".wmv"}
+SVG_EXTENSIONS = {".svg", ".svgz"}
+RAW_IMAGE_EXTENSIONS = {
+    ".raw", ".dng", ".crw", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".orf",
+    ".raf", ".rw2", ".pef", ".ptx", ".x3f", ".dcr", ".k25", ".kdc", ".mef", ".mos", ".3fr",
+    ".fff", ".erf", ".cap", ".iiq", ".eip", ".gpr", ".j6i", ".pxn", ".qtk", ".mdc", ".dc2",
+    ".dcs", ".kc2", ".mrw", ".rwl", ".srw",
+}
+IMAGE_EXTENSIONS.update(SVG_EXTENSIONS | RAW_IMAGE_EXTENSIONS)
+VIDEO_EXTENSIONS = {
+    ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts", ".m2ts", ".flv", ".wmv",
+    ".mxf", ".braw", ".r3d", ".xocn", ".dnxhd", ".dnxhr", ".f4v", ".asf", ".3gp", ".3g2",
+    ".mpg", ".mpeg", ".tod", ".vob", ".hevc", ".h265", ".av1",
+}
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".ape"}
-DOCUMENT_EXTENSIONS = {".txt", ".md", ".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".epub", ".log", ".srt", ".vtt"}
+TEXT_DOCUMENT_EXTENSIONS = {
+    ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml", ".html", ".htm",
+    ".log", ".toml", ".ini", ".css", ".js", ".jsx", ".tsx", ".vue", ".py", ".java", ".cpp", ".c",
+    ".go", ".rs", ".php", ".sh", ".sql", ".srt", ".ass", ".vtt",
+}
+DOCUMENT_EXTENSIONS = TEXT_DOCUMENT_EXTENSIONS | {".pdf", ".docx", ".pptx", ".xlsx", ".epub"}
 ARCHIVE_EXTENSIONS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"}
 # 3D 模型归 other：不生成缩略图、不抽取文本，预览由前端审阅页按扩展名处理
-MODEL_EXTENSIONS = {".obj", ".ply", ".glb", ".gltf"}
+MODEL_EXTENSIONS = {".obj", ".ply", ".glb", ".gltf", ".stl", ".3ds", ".3mf", ".fbx"}
 IGNORED_NAMES = {"@eaDir", ".snapshot", ".recycle", "#recycle", "$RECYCLE.BIN", ".Trash", ".Trashes", ".AppleDouble"}
 
 

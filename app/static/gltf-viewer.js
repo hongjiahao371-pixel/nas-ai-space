@@ -3,6 +3,7 @@ import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
+import { bindPreviewControls } from './model-preview-controls.js?v=1';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
 
@@ -13,19 +14,40 @@ export async function mountGltfViewer(canvas, url, fileName) {
     throw new Error('浏览器预览暂时限制为 80 MB 以内的模型');
   }
   const payload = /\.gltf$/i.test(fileName) ? await response.text() : await response.arrayBuffer();
-  const loader = new GLTFLoader();
-  const draco = new DRACOLoader().setDecoderPath('/assets/vendor/three/draco/').setDecoderConfig({type:'wasm'}).setWorkerLimit(1);
-  loader.setDRACOLoader(draco);
-  let gltf;
-  try {
-    // resourcePath 置空：.gltf 若引用外部 .bin/贴图会在解析阶段报错，仅支持自包含 glTF
-    gltf = await new Promise((resolve, reject) => loader.parse(payload, '', resolve, reject));
-  } catch (error) {
-    draco.dispose();
-    throw new Error(`glTF 解析失败：${error?.message || error}（含外部 .bin/贴图的 .gltf 请先转为 GLB）`);
+  const manager = new THREE.LoadingManager();
+  const format = String(fileName).split('.').pop().toLowerCase();
+  manager.setURLModifier(path => {
+    if (/^(data:|blob:)/i.test(path)) return path;
+    if (format === 'fbx' || format === '3ds') {
+      return 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    }
+    throw new Error('预览只读取模型内嵌的贴图和数据');
+  });
+  let model;
+  if (format === 'stl') {
+    const { STLLoader } = await import('./vendor/three/STLLoader.js');
+    const geometry = new STLLoader(manager).parse(payload);
+    model = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({color: 0x8fa7c8, vertexColors: geometry.hasAttribute('color')}));
+  } else if (format === 'fbx') {
+    const { FBXLoader } = await import('./vendor/three/FBXLoader.js');
+    model = new FBXLoader(manager).parse(payload, '');
+  } else if (format === '3mf') {
+    const { ThreeMFLoader } = await import('./vendor/three/3MFLoader.js');
+    model = new ThreeMFLoader(manager).parse(payload);
+  } else if (format === '3ds') {
+    const { TDSLoader } = await import('./vendor/three/TDSLoader.js');
+    model = new TDSLoader(manager).parse(payload, '');
+  } else {
+    const loader = new GLTFLoader(manager);
+    const draco = new DRACOLoader().setDecoderPath('/assets/vendor/three/draco/').setDecoderConfig({type:'wasm'}).setWorkerLimit(1);
+    loader.setDRACOLoader(draco);
+    try {
+      const gltf = await new Promise((resolve, reject) => loader.parse(payload, '', resolve, reject));
+      model = gltf.scene || gltf.scenes?.[0];
+    } catch (error) {
+      throw new Error(`glTF 解析失败：${error?.message || error}（含外部 .bin/贴图的 .gltf 请先转为 GLB）`);
+    } finally { draco.dispose(); }
   }
-  draco.dispose();
-  const model = gltf.scene || gltf.scenes?.[0];
   if (!model) throw new Error('模型中没有可显示的场景');
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -36,7 +58,8 @@ export async function mountGltfViewer(canvas, url, fileName) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const environment = pmrem.fromScene(new RoomEnvironment(), 0.04);
   scene.environment = environment.texture;
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x30364a, 1.1));
+  const ambient = new THREE.HemisphereLight(0xffffff, 0x30364a, 1.1);
+  scene.add(ambient);
   const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
   keyLight.position.set(3, 5, 4);
   scene.add(keyLight);
@@ -104,6 +127,20 @@ export async function mountGltfViewer(canvas, url, fileName) {
   const observer = new ResizeObserver(draw);
   observer.observe(canvas);
   draw();
+  const materials = new Set();
+  model.traverse(object => {
+    for (const material of [object.material].flat()) {
+      if (material && 'wireframe' in material) materials.add(material);
+    }
+  });
+  const disposeControls = bindPreviewControls(canvas, (wire, intensity) => {
+    materials.forEach(material => { material.wireframe = wire; });
+    ambient.intensity = 1.1 * intensity;
+    scene.environmentIntensity = intensity;
+    draw();
+  }, amount => {
+    if (!drag) { theta -= amount; draw(); }
+  });
 
   // 返回释放函数：关弹窗 / 切换版本前必须调用。
   // 浏览器 WebGL 上下文数量有限，detached canvas 不主动丢上下文会一直占着名额直至黑屏
@@ -111,6 +148,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
   return () => {
     if (disposed) return;
     disposed = true;
+    disposeControls();
     observer.disconnect();
     environment.dispose();
     pmrem.dispose();

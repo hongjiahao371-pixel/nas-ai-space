@@ -51,6 +51,13 @@ jobs:
           cache-to: type=gha,scope=media-${{ matrix.arch }},mode=max
       - name: Run full suite in native application image
         run: docker run --rm --entrypoint python -v "$PWD:/src:ro" -w /src nas-ai-space:test -m unittest discover -s tests -v
+      - name: Exercise real Office and automatic video previews
+        run: |
+          mkdir -p preview-runtime-evidence
+          docker run --rm --network none --entrypoint python \
+            -v "$PWD/scripts/test-preview-runtime.py:/qa/acceptance.py:ro" \
+            -v "$PWD/preview-runtime-evidence:/evidence" \
+            nas-ai-space:test /qa/acceptance.py --app-root /app --evidence /evidence
       - name: Exercise real CPU model and application
         run: python3 scripts/test-container-runtime.py
       - name: Exercise default Qwen models on CPU
@@ -63,6 +70,7 @@ jobs:
           path: |
             runtime-evidence/
             ollama-runtime-evidence/
+            preview-runtime-evidence/
           if-no-files-found: warn
       - name: Log in to GitHub Container Registry
         if: inputs.publish

@@ -15,7 +15,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ghostscript ffmpeg poppler-utils libgl1 libglib2.0-0 pciutils fonts-wqy-zenhei \
+    && apt-get install -y --no-install-recommends ghostscript libreoffice-writer libreoffice-calc libreoffice-impress ffmpeg poppler-utils libgl1 libglib2.0-0 pciutils fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -25,6 +25,7 @@ RUN pip install --no-cache-dir -r requirements.lock.txt
 COPY scripts/pin-search-pages.py /usr/local/bin/nas-ai-pin-search-pages.py
 COPY scripts/pin-runtime-code.py /usr/local/bin/nas-ai-pin-runtime-code.py
 COPY app ./app
+COPY integrations/browser-clipper ./integrations/browser-clipper
 COPY models ./models
 COPY scripts/restore-recovery.py ./scripts/restore-recovery.py
 

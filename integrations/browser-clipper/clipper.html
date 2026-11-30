@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAS AI Space 采集</title>
+<link rel="stylesheet" href="clipper.css">
+<main>
+  <h1>采集到项目</h1>
+  <form id="configuration">
+    <label>NAS AI Space 地址<input name="endpoint" type="url" placeholder="http://nas.local:8766" required></label>
+    <label>项目采集密钥<input name="token" type="password" autocomplete="off" required></label>
+    <button type="submit">保存连接</button>
+  </form>
+  <button id="capture" type="button" disabled>当前可见区域截图入库</button>
+  <button data-capture-tool="region" type="button" disabled>框选网页截图</button>
+  <button data-capture-tool="drag" type="button" disabled>开启拖图收集</button>
+  <button id="scan" type="button" disabled>查找本页素材</button>
+  <p class="shortcut-hint">快捷键 Alt/Option + Shift + 1 拖图，2 框选，4 批量。可在浏览器扩展快捷键设置中调整。</p>
+  <form id="batch" hidden>
+    <div id="candidates" class="candidate-list"></div>
+    <label id="promptOption" hidden><input name="include_prompt" type="checkbox"> 一并保存网页标示的提示词</label>
+    <button type="submit">保存所选素材</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<script src="shared.js"></script>
+<script src="clipper.js"></script>
+</html>

@@ -13,32 +13,42 @@ import mimetypes
 import os
 import re
 import secrets
+import sqlite3
+import subprocess
 import unicodedata
 import shutil
 import threading
 import time
 import csv
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, Any, Optional
-from urllib.parse import quote, unquote
+from typing import Annotated, Any, Literal, Optional
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.database import Database, configure_database
 from app.security import hash_password, session_token, token_digest, verify_password
-from app.services.extractors import create_thumbnail
+from app.services.document_preview import DOCUMENT_PREVIEW_EXTENSIONS, document_preview
+from app.services.document_preview import OFFICE_EXTENSIONS
+from app.services.office_preview import office_pdf_path
+from app.services.extractors import DESIGN_EXTENSIONS, create_thumbnail
 from app.services.hardware import detect_hardware, memory_runtime, runtime_metrics
 from app.services.ingest import project_inbox
 from app.services.local_ai import LocalAIClient
+from app.services.look_files import LUT_EXTENSIONS
 from app.services.productivity import ARTIFACT_TYPES, ProductivityService
+from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path, needs_browser_proxy
 from app.services.recycle import RecycleBin
+from app.services.review_interchange import export_review_markers
+from app.services.review_reports import REVIEW_COLUMNS, review_pdf, review_report_row, review_workbook
 from app.services.search import SearchService
 from app.services.multimodal import MultimodalService
 from app.services.video_moments import VideoMoments
@@ -46,8 +56,11 @@ from app.services.integration_keys import create_key, public_keys, resolve_key, 
 from app.services.watcher import LibraryWatcher
 from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
-from app.services.scanner import file_kind
-from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService
+from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind
+from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
+from app.services.share_watermarks import watermark_copy
+from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
+from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService, normalize_project_tags, shared_versions as _shared_versions
 
 
 logger = logging.getLogger(__name__)
@@ -222,6 +235,12 @@ class ProjectUpdate(ProjectCreate):
     status: str = Field(default="active", pattern=r"^(active|archived)$")
 
 
+class ProjectNASUpdate(BaseModel):
+    directory: Optional[str] = Field(default=None, max_length=4096)
+    all_members: bool = False
+    exclude_ai: bool = False
+
+
 class ProjectMemberUpdate(BaseModel):
     user_id: int
     role: str = Field(pattern=r"^(manager|editor|reviewer|viewer)$")
@@ -234,6 +253,7 @@ class ProjectFolderCreate(BaseModel):
 
 class ProjectStatusesUpdate(BaseModel):
     items: list[dict[str, Any]] = Field(min_length=1, max_length=20)
+    replacement_status: Optional[str] = Field(default=None, min_length=1, max_length=40)
 
 
 class AssetCreate(BaseModel):
@@ -251,10 +271,50 @@ class AssetUpdate(BaseModel):
     assignee_id: Optional[int] = None
 
 
+class AssetBatchUpdate(BaseModel):
+    asset_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=500)
+    status: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    add_tags: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=12)
+    remove_tags: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=12)
+    folder_id: Optional[int] = Field(default=None, gt=0)
+
+
+class SmartFolderRules(BaseModel):
+    folder_id: Optional[int] = Field(default=None, gt=0)
+    query: str = Field(default="", max_length=250)
+    status: str = Field(default="", max_length=40)
+    kind: Literal["", "image", "video", "audio", "document", "archive", "other"] = ""
+    min_rating: Optional[int] = Field(default=None, ge=1, le=5)
+    min_short_edge: Optional[int] = Field(default=None, ge=1, le=65535)
+    min_duration: Optional[float] = Field(default=None, ge=0, le=864000)
+    max_duration: Optional[float] = Field(default=None, ge=0, le=864000)
+    tags: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=12)
+
+
+class ProjectSmartFolderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    filters: SmartFolderRules
+
+
+class CaptureKeyCreate(BaseModel):
+    name: str = Field(default="浏览器采集", min_length=1, max_length=80)
+
+
 class AssetVersionCreate(BaseModel):
     file_id: int
     label: str = Field(default="", max_length=120)
     notes: str = Field(default="", max_length=2000)
+
+
+class AssetVersionUpdate(BaseModel):
+    label: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    archived: Optional[bool] = None
+    make_current: bool = False
+
+
+class AssetVersionOrder(BaseModel):
+    version_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1)
 
 
 class LookPreviewCreate(BaseModel):
@@ -266,6 +326,7 @@ class ReviewSessionCreate(BaseModel):
 
 
 class ReviewCommentCreate(BaseModel):
+    parent_id: Optional[int] = Field(default=None, gt=0)
     version_id: Optional[int] = None
     review_session_id: Optional[int] = None
     body: str = Field(min_length=1, max_length=4000)
@@ -282,8 +343,18 @@ class CommentResolve(BaseModel):
     resolved: bool = True
 
 
+class WorkspaceBrandingUpdate(BaseModel):
+    name: str = Field(default="NAS AI Space", min_length=1, max_length=100)
+    color: str = Field(default="#7c8cff", pattern=r"^#[0-9a-fA-F]{6}$")
+    logo: Optional[str] = Field(default=None, max_length=699052)
+    poster: Optional[str] = Field(default=None, max_length=699052)
+    share_origin: str = Field(default="", max_length=512)
+    internal_watermark: str = Field(default="", max_length=100)
+
+
 class ShareCreate(BaseModel):
     asset_id: Optional[int] = None
+    version_id: Optional[int] = Field(default=None, gt=0)
     name: str = Field(min_length=1, max_length=120)
     access_code: str = Field(default="", max_length=120)
     expires_at: Optional[str] = None
@@ -291,23 +362,58 @@ class ShareCreate(BaseModel):
     can_comment: bool = True
     can_view_versions: bool = False
     watermark_text: str = Field(default="", max_length=100)
+    watermark_logo: bool = False
+    watermark_position: Literal["auto", "tl", "tc", "tr", "cl", "cc", "cr", "bl", "bc", "br"] = "auto"
+    watermark_scale: int = Field(default=55, ge=12, le=70)
     brand_name: str = Field(default="NAS AI Space", max_length=100)
+    brand_logo: str = Field(default="", max_length=699052)
+    use_default_logo: bool = True
+    brand_color: str = Field(default="#7c8cff", pattern=r"^#[0-9a-fA-F]{6}$")
+    share_origin: str = Field(default="", max_length=512)
+    asset_ids: Optional[list[Annotated[int, Field(gt=0)]]] = Field(default=None, min_length=1, max_length=500)
+    folder_id: Optional[int] = Field(default=None, gt=0)
+    smart_folder_id: Optional[int] = Field(default=None, gt=0)
+    visible_fields: Optional[list[Literal["description", "status", "rating", "tags", "metadata"]]] = Field(default=None, max_length=5)
+    editable_fields: list[Literal["description", "status", "rating"]] = Field(default_factory=list, max_length=3)
+    layout: Literal["list", "grid"] = "list"
+    sort: Literal["updated", "name"] = "updated"
+    cloud_quality: Literal["", "480p", "720p"] = ""
+    file_watermark: bool = False
 
 
 class PublicShareAccess(BaseModel):
     access_code: str = Field(default="", max_length=120)
     limit: int = Field(default=200, ge=1, le=200)
     offset: int = Field(default=0, ge=0, le=1000000)
+    asset_id: Optional[int] = Field(default=None, gt=0)
+
+
+class ShareCloudUpdate(BaseModel):
+    quality: Literal["", "480p", "720p"]
+
+
+class ShareCacheRetention(BaseModel):
+    idle_days: Literal[-1, 0, 7, 30]
+
+
+class PublicAssetEdit(BaseModel):
+    access_code: str = Field(default="", max_length=120)
+    description: Optional[str] = Field(default=None, max_length=4000)
+    status: Optional[str] = Field(default=None, max_length=40)
+    rating: Optional[int] = Field(default=None, ge=0, le=5)
 
 
 class PublicReviewComment(BaseModel):
     access_code: str = Field(default="", max_length=120)
     asset_id: int
     version_id: Optional[int] = None
+    parent_id: Optional[int] = Field(default=None, gt=0)
     guest_name: str = Field(min_length=1, max_length=80)
     body: str = Field(min_length=1, max_length=4000)
     time_start: Optional[float] = Field(default=None, ge=0)
     time_end: Optional[float] = Field(default=None, ge=0)
+    x: Optional[float] = Field(default=None, ge=0, le=1)
+    y: Optional[float] = Field(default=None, ge=0, le=1)
 
 
 class KnowledgeSpaceCreate(BaseModel):
@@ -382,7 +488,7 @@ class AppState:
     workspaces: WorkspaceService
     productivity: ProductivityService
     media_tickets: dict[str, tuple[int, float]]
-    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str]]
+    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str]]
 
 
 state = AppState()
@@ -403,6 +509,7 @@ LOGIN_FAILURES: dict[str, list[float]] = {}
 PUBLIC_ACCESS_FAILURES: dict[str, list[float]] = {}
 PUBLIC_COMMENT_ATTEMPTS: dict[str, list[float]] = {}
 PUBLIC_ATTACHMENT_ATTEMPTS: dict[str, list[float]] = {}
+CAPTURE_ATTEMPTS: dict[str, list[float]] = {}
 AUTH_ATTACHMENT_ATTEMPTS: dict[str, list[float]] = {}
 BOOTSTRAP_ATTEMPTS: dict[str, list[float]] = {}
 LOGIN_FAILURES_LOCK = threading.Lock()
@@ -453,7 +560,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.7.3",
+    version="1.8.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -486,7 +593,8 @@ async def production_headers(request: Request, call_next: Any) -> Any:
     if request.url.scheme == "https":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; "
+        "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:"
+        + (f" {state.tasks.share_cloud_cache.origin}" if state.tasks.share_cloud_cache.configured else "") + "; "
         "style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; "
         "frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
     )
@@ -805,9 +913,11 @@ def _version_context(
     version_id: int,
     principal: dict[str, Any],
     roles: set[str] | None = None,
+    *,
+    allow_archived: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     version = state.workspaces.version(version_id)
-    if not version:
+    if not version or (version["archived_at"] and not allow_archived):
         raise HTTPException(status_code=404, detail="素材版本不存在")
     asset, role = _asset_context(int(version["asset_id"]), principal, roles)
     return version, asset, role
@@ -824,6 +934,9 @@ def _workspace_ticket(
     download: bool = False,
     lifetime: int = 3600,
     share_token: str = "",
+    share_asset_id: int | None = None,
+    share_version_id: int | None = None,
+    cloud_object: str = "",
 ) -> str:
     source = Path(path)
     if not source.is_file():
@@ -844,6 +957,9 @@ def _workspace_ticket(
             now + max(60, min(86400, lifetime)),
             download,
             share_token,
+            share_asset_id,
+            share_version_id,
+            cloud_object,
         )
     return f"/api/workspace-media/{ticket}"
 
@@ -855,7 +971,10 @@ def _comment_attachment_path(name: str) -> Path:
     return settings.data_dir / "comment-attachments" / safe_name
 
 
-def _comment_attachment_payload(attachment: dict[str, Any], share_token: str = "") -> dict[str, Any] | None:
+def _comment_attachment_payload(
+    attachment: dict[str, Any], share_token: str = "", share_asset_id: int | None = None,
+    share_version_id: int | None = None,
+) -> dict[str, Any] | None:
     try:
         path = _comment_attachment_path(attachment["name"])
     except HTTPException:
@@ -872,6 +991,8 @@ def _comment_attachment_payload(attachment: dict[str, Any], share_token: str = "
             str(attachment["mime"] or ""),
             str(attachment["original_name"] or attachment["name"]),
             share_token=share_token,
+            share_asset_id=share_asset_id,
+            share_version_id=share_version_id,
         ),
     }
 
@@ -948,70 +1069,194 @@ def _share_context(token: str, access_code: str = "") -> dict[str, Any]:
     return share
 
 
-def _public_asset_payload(asset_id: int, share: dict[str, Any]) -> dict[str, Any]:
+async def _queue_watermarks(share: dict[str, Any], copies: list[tuple[int, str]]) -> None:
+    for version_id, key in copies:
+        await state.tasks.submit_unique(
+            "share_watermark", {"share_id": share["id"], "version_id": version_id, "key": key},
+            priority=9, user_id=share["created_by"],
+        )
+
+async def _prepare_asset_preview(version: dict, user_id: int | None) -> dict:
+    file = state.database.get_file(version["file_id"]) if version.get("file_id") else None
+    if not file or not Path(file["path"]).is_file():
+        return {}
+    source = Path(file["path"])
+    if source.suffix.lower() in OFFICE_EXTENSIONS:
+        pdf = office_pdf_path(settings, source)
+        if pdf.is_file():
+            return {"office_pdf": str(pdf)}
+        task_type = "office_preview"
+    elif version["kind"] == "video":
+        if version.get("proxy_path") and Path(version["proxy_path"]).is_file():
+            return {}
+        if not await asyncio.to_thread(needs_browser_proxy, source):
+            return {}
+        task_type = "generate_proxy"
+    else:
+        return {}
+    info = source.stat()
+    revision = f"{info.st_size}:{info.st_mtime_ns}"
+    payload = {"source_revision": revision}
+    if version.get("id") is not None:
+        payload["version_id"] = version["id"]
+    if task_type == "office_preview":
+        # All entry points render the same source PDF. Also recognize older
+        # version-scoped tasks so an upgrade cannot duplicate an active render.
+        payload["file_id"] = file["id"]
+        scope = """coalesce(json_extract(payload_json,'$.file_id'),
+            (SELECT file_id FROM asset_versions
+             WHERE id=json_extract(tasks.payload_json,'$.version_id')))"""
+        identifier_value = file["id"]
+    else:
+        scope = "json_extract(payload_json,'$.version_id')"
+        identifier_value = version["id"]
+    latest = state.database.fetchone(
+        f"""SELECT status FROM tasks WHERE type=? AND {scope}=?
+           AND coalesce(json_extract(payload_json,'$.source_revision'),'')=? ORDER BY id DESC LIMIT 1""",
+        (task_type, identifier_value, revision),
+    )
+    if latest and latest["status"] in {"failed", "cancelled"}:
+        return {"preview_status": "error"}
+    if latest and latest["status"] in {"pending", "running"}:
+        return {"preview_status": "processing"}
+    await state.tasks.submit_unique(task_type, payload, priority=5, user_id=user_id)
+    return {"preview_status": "processing"}
+
+
+def _public_asset_payload(
+    asset_id: int, share: dict[str, Any], copies: list[tuple[int, str]],
+) -> dict[str, Any]:
     asset = state.workspaces.asset_detail(asset_id)
     if not asset or int(asset["project_id"]) != int(share["project_id"]):
         raise HTTPException(status_code=404, detail="分享素材不存在")
-    versions = asset["versions"] if share["can_view_versions"] else [
-        next(
-            (item for item in asset["versions"] if int(item["id"]) == int(asset.get("cover_version_id") or 0)),
-            asset["versions"][0] if asset["versions"] else None,
-        )
-    ]
+    versions = _shared_versions(asset, share)
+    visible = set(share["options"].get("visible_fields", ("description", "rating", "status", "metadata")))
+    protected = share["options"].get("file_watermark", False)
     public_versions = []
     share_token = str(share.get("token") or "")
-    for version in (item for item in versions if item):
-        media_path = str(version.get("proxy_path") or "")
+    for version in versions:
+        file = state.database.get_file(version["file_id"]) if version.get("file_id") else None
+        image_preview = file and Path(file["path"]).suffix.lower() in (DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS)
+        media_path = ""
+        download_path = ""
         media_type = "video/mp4" if version["kind"] == "video" else (
             "audio/mp4" if version["kind"] == "audio" else str(version.get("mime_type") or "")
         )
-        if not media_path or not Path(media_path).is_file():
-            file = state.database.get_file(int(version["file_id"])) if version.get("file_id") else None
-            media_path = str(file.get("path") or "") if file else ""
-            media_type = str(file.get("mime_type") or version.get("mime_type") or "") if file else media_type
+        public_name = version["file_name"] if "metadata" in visible else f"素材-V{version['version_number']}{Path(version['file_name']).suffix}"
+        watermark_status = ""
+        cloud_recipe = ""
+        if protected:
+            copy = watermark_copy(state.database, settings, share, version)
+            watermark_status = "unavailable"
+            if copy and copy.destination.is_file():
+                cloud_recipe = copy.key
+                media_path = download_path = str(copy.destination)
+                media_type = copy.mime
+                public_name = f"{Path(public_name).stem}-watermarked{copy.destination.suffix}"
+                watermark_status = "ready"
+            elif copy is not None:
+                task = state.database.fetchone(
+                    """SELECT status FROM tasks WHERE type = 'share_watermark'
+                       AND json_extract(payload_json, '$.share_id') = ? AND json_extract(payload_json, '$.version_id') = ?
+                       AND json_extract(payload_json, '$.key') = ? ORDER BY id DESC LIMIT 1""",
+                    (share["id"], version["id"], copy.key),
+                )
+                watermark_status = "error" if task and task["status"] in {"error", "cancelled", "failed"} else "pending"
+                if not task or task["status"] == "completed":
+                    copies.append((version["id"], copy.key))
+        else:
+            media_path = str(version.get("proxy_path") or "")
+            if not media_path or not Path(media_path).is_file():
+                media_path = str(file["path"]) if file and Path(file["path"]).is_file() else ""
+                media_type = str(file.get("mime_type") or version.get("mime_type") or "") if file else media_type
+            if file and Path(file["path"]).is_file():
+                download_path = str(file["path"])
+                if image_preview:
+                    try:
+                        media_path = str(_cached_thumbnail(file, 1600, kind="image"))
+                        media_type = "image/jpeg"
+                    except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError):
+                        media_path = ""
+                elif Path(file["path"]).suffix.lower() in OFFICE_EXTENSIONS:
+                    pdf = office_pdf_path(settings, Path(file["path"]))
+                    media_path = str(pdf) if pdf.is_file() else ""
+                    media_type = "application/pdf"
         media_url = (
-            _workspace_ticket(media_path, media_type, str(version["file_name"]), share_token=share_token)
+            _workspace_ticket(media_path, media_type, public_name, share_token=share_token,
+                              share_asset_id=asset_id, share_version_id=version["id"])
             if media_path else ""
         )
-        download_url = ""
-        if share["can_download"] and version.get("file_id"):
-            file = state.database.get_file(int(version["file_id"]))
-            if file and Path(file["path"]).is_file():
-                download_url = _workspace_ticket(
-                    str(file["path"]),
-                    str(file.get("mime_type") or version.get("mime_type") or ""),
-                    str(file["name"]),
-                    True,
-                    share_token=share_token,
-                )
-        public_versions.append({
-            key: version.get(key)
-            for key in (
-                "id", "version_number", "label", "notes", "file_name", "mime_type", "kind",
-                "size", "duration", "width", "height", "proxy_status", "caption", "created_at",
+        qualities = {}
+        cloud_quality = ""
+        if media_path and version["kind"] == "video" and (protected or media_path == version.get("proxy_path")):
+            for quality in LOW_BITRATE_PROFILES:
+                rendition = low_bitrate_path(Path(media_path), quality)
+                if rendition.is_file():
+                    cloud_object = ""
+                    if quality == share["options"].get("cloud_quality"):
+                        cloud_object = state.tasks.share_cloud_cache.object_for(
+                            share["id"], version["id"], quality, rendition, cloud_recipe,
+                        )
+                        if cloud_object:
+                            cloud_quality = quality
+                    qualities[quality] = _workspace_ticket(
+                        str(rendition), "video/mp4", public_name, share_token=share_token,
+                        share_asset_id=asset_id, share_version_id=version["id"], cloud_object=cloud_object,
+                    )
+        download_url = (
+            _workspace_ticket(
+                download_path, media_type if protected else str(file.get("mime_type") or ""),
+                public_name, True, share_token=share_token, share_asset_id=asset_id, share_version_id=version["id"],
             )
-        } | {"media_url": media_url, "download_url": download_url})
+            if download_path and share["can_download"] else ""
+        )
+        media = {key: version[key] for key in ("id", "version_number", "kind")}
+        if image_preview:
+            media["kind"] = "image"
+        media |= {"file_name": public_name, "mime_type": media_type,
+                  "media_url": media_url, "download_url": download_url, "watermark_status": watermark_status}
+        if qualities:
+            media["qualities"] = qualities
+        if cloud_quality:
+            media["cloud_quality"] = cloud_quality
+        if "metadata" in visible:
+            media |= {key: version.get(key) for key in ("size", "duration", "width", "height")}
+            if "visible_fields" not in share["options"]:
+                media |= {key: version.get(key) for key in ("label", "notes", "proxy_status", "created_at")}
+        if "description" in visible:
+            media["caption"] = version.get("caption")
+        public_versions.append(media)
+    allowed_versions = {version["id"] for version in versions}
     comments = [
         {
             key: comment.get(key)
             for key in (
-                "id", "version_id", "guest_name", "display_name", "body", "comment_type",
+                "id", "parent_id", "version_id", "guest_name", "display_name", "body", "comment_type",
                 "time_start", "time_end", "x", "y", "drawing", "resolved", "created_at",
             )
         } | {
             "attachments": [
                 payload
                 for attachment in comment.get("attachments", [])
-                if (payload := _comment_attachment_payload(attachment, share_token))
+                if (payload := _comment_attachment_payload(attachment, share_token, asset_id, comment["version_id"]))
             ]
         }
         for comment in asset["comments"]
-        if comment.get("visibility") == "external"
+        if comment.get("visibility") == "external" and (not comment["version_id"] or comment["version_id"] in allowed_versions)
     ]
-    return {
-        key: asset.get(key)
-        for key in ("id", "title", "description", "status", "rating", "created_at", "updated_at")
-    } | {"versions": public_versions, "comments": comments}
+    public = {key: asset.get(key) for key in ("id", "title", "description", "status", "rating") if key in visible or key in {"id", "title"}}
+    if "metadata" in visible and "visible_fields" not in share["options"]:
+        public |= {key: asset.get(key) for key in ("created_at", "updated_at")}
+    if "tags" in visible:
+        public["tags"] = [row["name"] for row in state.database.fetchall(
+            "SELECT name FROM project_asset_tags WHERE asset_id = ? ORDER BY tag_key", (asset_id,),
+        )]
+    if "status" in visible:
+        status = state.database.fetchone(
+            "SELECT name FROM project_statuses WHERE project_id = ? AND key = ?", (share["project_id"], asset["status"]),
+        )
+        public["status_label"] = status["name"] if status else asset["status"]
+    return public | {"versions": public_versions, "comments": comments}
 
 
 def _safe_library_path(value: str) -> Path:
@@ -1408,6 +1653,45 @@ def bootstrap_status() -> dict[str, bool]:
     return {"required": state.database.bootstrap_required()}
 
 
+def _workspace_branding() -> dict[str, str]:
+    return {"name": "NAS AI Space", "color": "#7c8cff", "logo": "", "poster": "",
+            "share_origin": "", "internal_watermark": ""} | state.database.get_setting("workspace_branding", {})
+
+
+@app.get("/api/branding")
+def public_branding() -> dict[str, str]:
+    branding = _workspace_branding()
+    return {key: branding[key] for key in ("name", "color", "logo", "poster")}
+
+
+@app.get("/api/branding/workspace")
+def workspace_branding(principal: Auth) -> dict[str, str]:
+    return _workspace_branding()
+
+
+@app.put("/api/branding/workspace")
+def update_workspace_branding(payload: WorkspaceBrandingUpdate, principal: Auth) -> dict[str, str]:
+    _require_admin(principal)
+    branding = _workspace_branding()
+    try:
+        origin = normalize_share_origin(payload.share_origin.strip()) if payload.share_origin.strip() else ""
+        if payload.logo is not None:
+            branding["logo"] = normalize_share_logo(payload.logo)
+        if payload.poster is not None:
+            branding["poster"] = normalize_share_logo(payload.poster, poster=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="请输入品牌名称")
+    branding.update(name=name, color=payload.color.lower(), share_origin=origin,
+                    internal_watermark=" ".join(payload.internal_watermark.split()))
+    state.database.set_setting("workspace_branding", branding)
+    _audit(principal, "workspace.branding.update", "workspace", "branding",
+           {"has_logo": bool(branding["logo"]), "internal_watermark": bool(branding["internal_watermark"])})
+    return branding
+
+
 @app.post("/api/auth/bootstrap", status_code=201)
 def bootstrap_owner(payload: BootstrapRequest, request: Request, response: Response) -> dict[str, Any]:
     rate_key = _public_rate_key(request, "bootstrap")
@@ -1738,7 +2022,7 @@ def download_clip(export_id:int,principal:Auth):
 @app.post('/api/search/image')
 async def search_image(request:Request,principal:Auth,kind:str='image',limit:int=Query(default=20,ge=1,le=60),
                        library_id:Optional[int]=None,left:float=0,top:float=0,right:float=1,bottom:float=1):
-    if kind not in {'','image','video','audio'}:raise HTTPException(400,'检索类型无效')
+    if kind not in {'','image','video','audio','visual'}:raise HTTPException(400,'检索类型无效')
     if not 0<=left<right<=1 or not 0<=top<bottom<=1:raise HTTPException(400,'框选范围无效')
     libraries=_library_ids(principal)
     if library_id is not None:
@@ -1764,7 +2048,8 @@ async def search_image(request:Request,principal:Auth,kind:str='image',limit:int
             except (OSError,ValueError) as exc:raise ValueError('请上传有效的JPEG、PNG或WebP图片') from exc
         try:
             await asyncio.to_thread(prepare)
-            hits=await asyncio.to_thread(state.search.multimodal.image_search,MultimodalService.image_input(target),max(80,limit*5),kind,libraries)
+            vector_kind = '' if kind == 'visual' else kind
+            hits=await asyncio.to_thread(state.search.multimodal.image_search,MultimodalService.image_input(target),max(80,limit*5),vector_kind,libraries)
             return state.search.visual_results(hits,kind,limit,libraries)
         except ValueError as exc:raise HTTPException(400,str(exc)) from exc
         except httpx.HTTPError as exc:raise HTTPException(503,'素材语义服务暂不可用，请稍后重试') from exc
@@ -1772,6 +2057,8 @@ async def search_image(request:Request,principal:Auth,kind:str='image',limit:int
 @app.get('/api/files/{file_id}/visual-similar')
 def visual_similar(file_id:int,principal:Auth,limit:int=Query(default=20,ge=1,le=60)):
     file=_visible_file(file_id,principal)
+    if state.database.ai_excluded(file_id):
+        raise HTTPException(409, "该素材已从 AI 索引和搜索中排除")
     if file['kind']!='image' or not state.search.multimodal.enabled:
         return similar_files(file_id,principal,limit=limit)
     try:
@@ -2210,15 +2497,60 @@ def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
 @app.get("/api/projects/{project_id}")
 def project_details(project_id: int, principal: Auth) -> dict[str, Any]:
     project, role = _project_context(project_id, principal)
+    nas = state.workspaces.nas_settings(project_id)
     return {
         "project": project,
         "access_role": role,
         "folders": state.workspaces.list_folders(project_id),
         "members": state.workspaces.list_members(project_id),
         "statuses": state.workspaces.list_statuses(project_id),
+        "asset_status_counts": state.workspaces.asset_status_counts(project_id),
+        "smart_folders": state.workspaces.smart_folders(project_id),
         "review_sessions": state.workspaces.list_review_sessions(project_id),
         "shares": state.workspaces.list_shares(project_id) if role in MANAGE_ROLES else [],
+        "cloud_video_cache": role in MANAGE_ROLES and state.tasks.share_cloud_cache.configured,
+        "nas": {"bound": bool(nas["directory"]), "all_members": bool(nas["all_members"]),
+                "exclude_ai": bool(nas["exclude_ai"]),
+                "directory": nas["directory"] if _is_admin(principal) else "",
+                "online": bool(nas["directory"] and nas["library_id"] and Path(nas["directory"]).is_dir())},
     }
+
+
+@app.put("/api/projects/{project_id}/nas")
+def update_project_nas(project_id: int, payload: ProjectNASUpdate, principal: Auth) -> dict[str, Any]:
+    _require_admin(principal)
+    _project_context(project_id, principal, MANAGE_ROLES)
+    old = state.workspaces.nas_settings(project_id)
+    selection = payload.directory if payload.directory is not None else old["directory"]
+    directory = _safe_library_path(selection) if selection and selection != old["directory"] else Path(selection) if selection else None
+    if selection != old["directory"] and any(
+        int(task["payload"].get("library_id") or 0) == old["library_id"]
+        for name in ("scan_library", "scan_only", "project_nas_sync")
+        for task in state.database.active_tasks(name)
+    ):
+        raise HTTPException(status_code=409, detail="请等当前目录扫描结束后再重新关联")
+    try:
+        relocated = state.workspaces.update_nas_settings(project_id, directory, payload.all_members, payload.exclude_ai)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _audit(principal, "project.nas.update", "project", str(project_id),
+           {"bound": bool(directory), "all_members": payload.all_members, "exclude_ai": payload.exclude_ai,
+            "relocated": relocated})
+    state.watcher.refresh()
+    return {"relocated": relocated}
+
+
+@app.post("/api/projects/{project_id}/nas/sync", status_code=202)
+async def synchronize_project_nas(project_id: int, principal: Auth) -> dict[str, Any]:
+    _project_context(project_id, principal, EDIT_ROLES)
+    binding = state.workspaces.nas_settings(project_id)
+    if not binding["library_id"] or not binding["directory"] or not Path(binding["directory"]).is_dir():
+        raise HTTPException(status_code=409, detail="NAS 项目目录无法访问，请重新关联")
+    task_id, existing = await state.tasks.submit_unique(
+        "project_nas_sync", {"project_id": project_id, "library_id": binding["library_id"],
+                             "directory": binding["directory"]}, priority=7, user_id=principal.get("user_id"),
+    )
+    return {"task_id": task_id, "existing": existing}
 
 
 @app.put("/api/projects/{project_id}")
@@ -2373,10 +2705,11 @@ def update_project_statuses(
 ) -> dict[str, Any]:
     _project_context(project_id, principal, MANAGE_ROLES)
     try:
-        items = state.workspaces.set_statuses(project_id, payload.items)
+        items = state.workspaces.set_statuses(project_id, payload.items, payload.replacement_status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _audit(principal, "project.statuses.update", "project", str(project_id), {"count": len(items)})
+    _audit(principal, "project.statuses.update", "project", str(project_id),
+           {"count": len(items), "replacement_status": payload.replacement_status})
     return {"items": items}
 
 
@@ -2389,9 +2722,91 @@ def list_project_assets(
     q: str = "",
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    kind: str = Query(default="", pattern=r"^(|image|video|audio|document|archive|other)$"),
+    min_rating: Optional[int] = Query(default=None, ge=1, le=5),
+    min_short_edge: Optional[int] = Query(default=None, ge=1, le=65535),
+    min_duration: Optional[float] = Query(default=None, ge=0, le=864000),
+    max_duration: Optional[float] = Query(default=None, ge=0, le=864000),
+    tag: Optional[list[Annotated[str, Field(max_length=40)]]] = Query(default=None, max_length=12),
+    sort: str = Query(default="updated", pattern=r"^(updated|name)$"),
+    smart_folder_id: Optional[int] = Query(default=None, gt=0),
 ) -> dict[str, Any]:
     _project_context(project_id, principal)
-    return state.workspaces.list_assets(project_id, folder_id, status, q, limit, offset)
+    if min_duration is not None and max_duration is not None and min_duration > max_duration:
+        raise HTTPException(status_code=400, detail="最短时长不能超过最长时长")
+    try:
+        rules = dict(folder_id=folder_id, status=status, query=q, kind=kind, min_rating=min_rating,
+                     min_short_edge=min_short_edge, min_duration=min_duration, max_duration=max_duration, tags=tag)
+        if smart_folder_id is not None:
+            saved = state.workspaces.smart_folder(project_id, smart_folder_id)
+            if saved is None:
+                raise HTTPException(status_code=404, detail="智能文件夹不存在")
+            rules = saved
+        page = state.workspaces.list_assets(
+            project_id, **rules, limit=limit, offset=offset, sort=sort, include_tags=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**page, "limit": limit, "offset": offset}
+
+
+@app.post("/api/projects/{project_id}/smart-folders", status_code=201)
+def create_project_smart_folder(project_id: int, payload: ProjectSmartFolderCreate, principal: Auth) -> dict[str, Any]:
+    _project_context(project_id, principal, EDIT_ROLES)
+    name = payload.name.strip()
+    rules = payload.filters.model_dump(exclude_defaults=True, exclude_none=True)
+    if not name or not rules:
+        raise HTTPException(status_code=400, detail="请填写名称，并至少设置一个有效的筛选条件")
+    if payload.filters.min_duration is not None and payload.filters.max_duration is not None and payload.filters.min_duration > payload.filters.max_duration:
+        raise HTTPException(status_code=400, detail="最短时长不能超过最长时长")
+    try:
+        normalize_project_tags(payload.filters.tags)
+        with state.database.transaction() as connection:
+            if payload.filters.folder_id and not connection.execute(
+                "SELECT 1 FROM project_folders WHERE project_id = ? AND id = ?", (project_id, payload.filters.folder_id),
+            ).fetchone():
+                raise HTTPException(status_code=404, detail="项目文件夹不存在")
+            folder_id = connection.execute(
+                "INSERT INTO project_smart_folders(project_id, name, filters_json) VALUES (?, ?, ?)",
+                (project_id, name, json.dumps(rules, ensure_ascii=False)),
+            ).lastrowid
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="已有同名智能文件夹") from exc
+    _audit(principal, "project.smart_folder.create", "project", str(project_id), {"folder_id": folder_id})
+    return {"id": folder_id, "name": name, "filters": rules}
+
+
+@app.delete("/api/projects/{project_id}/smart-folders/{folder_id}")
+def delete_project_smart_folder(project_id: int, folder_id: int, principal: Auth) -> dict[str, bool]:
+    _project_context(project_id, principal, EDIT_ROLES)
+    with state.database.transaction() as connection:
+        deleted = connection.execute(
+            "DELETE FROM project_smart_folders WHERE project_id = ? AND id = ?", (project_id, folder_id),
+        ).rowcount
+    if not deleted:
+        raise HTTPException(status_code=404, detail="智能文件夹不存在")
+    _audit(principal, "project.smart_folder.delete", "project", str(project_id), {"folder_id": folder_id})
+    return {"ok": True}
+
+
+@app.patch("/api/projects/{project_id}/assets/batch")
+def batch_update_project_assets(project_id: int, payload: AssetBatchUpdate, principal: Auth) -> dict[str, int]:
+    _project_context(project_id, principal, EDIT_ROLES)
+    try:
+        updated = state.workspaces.batch_update_assets(
+            project_id, payload.asset_ids, payload.status, payload.add_tags, remove_tags=payload.remove_tags,
+            move="folder_id" in payload.model_fields_set, folder_id=payload.folder_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    selected = len(set(payload.asset_ids))
+    if updated:
+        _audit(principal, "asset.batch_update", "project", str(project_id), {
+            "selected": selected, "updated": updated, **payload.model_dump(exclude={"asset_ids"}, exclude_unset=True),
+        })
+    return {"selected": selected, "updated": updated}
 
 
 @app.post("/api/projects/{project_id}/assets", status_code=201)
@@ -2495,30 +2910,51 @@ def add_asset_version(
     return version
 
 
+@app.patch("/api/asset-versions/{version_id}")
+def update_version(version_id: int, payload: AssetVersionUpdate, principal: Auth) -> dict[str, bool]:
+    _version_context(version_id, principal, EDIT_ROLES, allow_archived=True)
+    changes = payload.model_dump(exclude_none=True, exclude_unset=True)
+    if "label" in changes:
+        changes["label"] = changes["label"].strip()
+        if not changes["label"]:
+            raise HTTPException(status_code=400, detail="请输入版本名称")
+    try:
+        state.workspaces.update_version(version_id, changes)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _audit(principal, "asset.version.update", "asset_version", str(version_id))
+    return {"ok": True}
+
+
+@app.put("/api/assets/{asset_id}/version-order")
+def reorder_versions(asset_id: int, payload: AssetVersionOrder, principal: Auth) -> dict[str, bool]:
+    _asset_context(asset_id, principal, EDIT_ROLES)
+    try:
+        state.workspaces.reorder_versions(asset_id, payload.version_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _audit(principal, "asset.version.reorder", "asset", str(asset_id))
+    return {"ok": True}
+
+
 @app.post("/api/asset-versions/{version_id}/proxy", status_code=202)
 async def create_asset_proxy(version_id: int, principal: Auth) -> dict[str, Any]:
     version, _, _ = _version_context(version_id, principal, EDIT_ROLES)
     if version["kind"] not in {"video", "audio"}:
         raise HTTPException(status_code=409, detail="该素材类型不需要代理媒体")
-    if version["proxy_status"] == "processing":
-        existing = state.database.fetchone(
-            """SELECT id FROM tasks WHERE type = 'generate_proxy' AND status IN ('pending', 'running')
-               AND json_extract(payload_json, '$.version_id') = ? ORDER BY id DESC LIMIT 1""",
-            (version_id,),
-        )
-        return {"task_id": int(existing["id"]) if existing else None, "existing": True}
-    task_id = await state.tasks.submit(
+    task_id, existing = await state.tasks.submit_unique(
         "generate_proxy",
         {"version_id": version_id},
         priority=8,
         user_id=principal.get("user_id"),
     )
-    state.database.execute(
-        "UPDATE asset_versions SET proxy_status = 'processing', proxy_error = '' WHERE id = ?",
-        (version_id,),
-    )
-    _audit(principal, "asset.proxy.submit", "asset_version", str(version_id), {"task_id": task_id})
-    return {"task_id": task_id, "existing": False}
+    if not existing:
+        state.database.execute(
+            "UPDATE asset_versions SET proxy_status = 'processing', proxy_error = '' WHERE id = ?",
+            (version_id,),
+        )
+        _audit(principal, "asset.proxy.submit", "asset_version", str(version_id), {"task_id": task_id})
+    return {"task_id": task_id, "existing": existing}
 
 
 @app.post("/api/asset-versions/{version_id}/look-preview", status_code=202)
@@ -2531,8 +2967,8 @@ async def create_asset_look_preview(
     if version["kind"] not in {"image", "video"}:
         raise HTTPException(status_code=409, detail="LUT 预览仅支持图片和视频")
     lut_file = _visible_file(payload.lut_file_id, principal)
-    if str(lut_file.get("extension") or "").lower() != ".cube":
-        raise HTTPException(status_code=409, detail="请选择 .cube 格式的 3D LUT 文件")
+    if str(lut_file.get("extension") or "").lower() not in LUT_EXTENSIONS:
+        raise HTTPException(status_code=409, detail="请选择 .cube、.3dl、.look 或 .lut 格式")
     existing = state.database.fetchone(
         """SELECT id FROM tasks WHERE type = 'generate_look_preview'
            AND status IN ('pending', 'running')
@@ -2564,11 +3000,13 @@ async def create_asset_look_preview(
 
 
 @app.post("/api/asset-versions/{version_id}/ticket")
-def asset_version_ticket(
+async def asset_version_ticket(
     version_id: int,
     principal: Auth,
     variant: str = Query(default="best", pattern=r"^(best|original|proxy|poster|filmstrip|waveform|look)$"),
     download: bool = False,
+    include_document_preview: bool = False,
+    auto_prepare: bool = False,
 ) -> dict[str, Any]:
     version, _, _ = _version_context(version_id, principal)
     file = state.database.get_file(int(version["file_id"])) if version.get("file_id") else None
@@ -2580,9 +3018,22 @@ def asset_version_ticket(
         "look": str(version.get("look_path") or ""),
         "original": str(file.get("path") or "") if file else "",
     }
+    preparation = await _prepare_asset_preview(version, principal.get("user_id")) if auto_prepare and variant == "best" else {}
     selected = variant
     if variant == "best":
+        if file and Path(file["path"]).suffix.lower() in OFFICE_EXTENSIONS:
+            pdf = office_pdf_path(settings, Path(file["path"]))
+            if pdf.is_file():
+                return {"url": _workspace_ticket(str(pdf), "application/pdf", Path(file["name"]).stem + ".pdf"),
+                        "variant": "office", "expires_in": 3600}
         selected = "proxy" if paths["proxy"] and Path(paths["proxy"]).is_file() else "original"
+        if selected == "original" and file and Path(file["path"]).suffix.lower() in (DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS):
+            try:
+                path = _cached_thumbnail(file, 1600, kind="image")
+            except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError) as exc:
+                raise HTTPException(status_code=415, detail="无法生成图片预览") from exc
+            return {"url": _workspace_ticket(str(path), "image/jpeg", Path(file["name"]).stem + ".jpg"),
+                    "variant": "design", "expires_in": 3600}
     path = paths.get(selected, "")
     if not path or not Path(path).is_file():
         raise HTTPException(status_code=404, detail="所选素材文件尚未生成或已经离线")
@@ -2594,11 +3045,15 @@ def asset_version_ticket(
         "look": "video/mp4" if version["kind"] == "video" else "image/jpeg",
     }.get(selected, str(file.get("mime_type") or version.get("mime_type") or "") if file else "")
     filename = Path(path).name if selected != "original" else str(version["file_name"])
-    return {
-        "url": _workspace_ticket(path, mime, filename, download and selected == "original"),
+    result = {
+        "url": _workspace_ticket(path, mime, filename, selected == "original" and (download or _is_active_content(mime))),
         "variant": selected,
         "expires_in": 3600,
     }
+    if include_document_preview and variant == "best" and Path(path).suffix.lower() in DOCUMENT_PREVIEW_EXTENSIONS:
+        result["document_preview"] = document_preview(Path(path))
+    result.update({key: value for key, value in preparation.items() if key == "preview_status"})
+    return result
 
 
 @app.post("/api/assets/{asset_id}/comments", status_code=201)
@@ -2610,6 +3065,8 @@ def create_review_comment(
     _asset_context(asset_id, principal, COMMENT_ROLES)
     if payload.time_end is not None and payload.time_start is not None and payload.time_end < payload.time_start:
         raise HTTPException(status_code=400, detail="结束时间不能早于开始时间")
+    if (payload.x is None) != (payload.y is None):
+        raise HTTPException(status_code=400, detail="画面锚点需要同时设置横向和纵向位置")
     try:
         comment = state.workspaces.add_comment(
             asset_id,
@@ -2624,6 +3081,7 @@ def create_review_comment(
             payload.visibility,
             int(principal["user_id"]) if principal.get("user_id") is not None else None,
             review_session_id=payload.review_session_id,
+            parent_id=payload.parent_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2641,6 +3099,8 @@ def resolve_review_comment(
     if not comment:
         raise HTTPException(status_code=404, detail="审阅意见不存在")
     _asset_context(int(comment["asset_id"]), principal, COMMENT_ROLES)
+    if comment.get("parent_id") is not None:
+        raise HTTPException(status_code=409, detail="请修改主评论的处理状态")
     resolved = state.workspaces.resolve_comment(
         comment_id,
         int(principal["user_id"]) if principal.get("user_id") is not None else None,
@@ -2693,7 +3153,10 @@ def delete_review_comment(comment_id: int, principal: Auth) -> dict[str, bool]:
     user_id = int(principal["user_id"]) if principal.get("user_id") is not None else None
     if role not in MANAGE_ROLES and (user_id is None or comment.get("user_id") != user_id):
         raise HTTPException(status_code=403, detail="只能删除自己发表的审阅意见")
-    attachment_names = state.workspaces.delete_comment(comment_id)
+    try:
+        attachment_names = state.workspaces.delete_comment(comment_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     _remove_comment_attachment_files(attachment_names)
     _audit(principal, "review.comment.delete", "comment", str(comment_id))
     return {"ok": True}
@@ -2708,7 +3171,8 @@ def project_review_tasks(project_id: int, principal: Auth) -> dict[str, Any]:
            COALESCE(u.display_name, rc.guest_name, '访客') AS author
            FROM review_comments rc JOIN assets a ON a.id = rc.asset_id
            LEFT JOIN users u ON u.id = rc.user_id
-           WHERE a.project_id = ? AND rc.resolved = 0 ORDER BY a.updated_at DESC, rc.created_at""",
+           WHERE a.project_id = ? AND rc.resolved = 0 AND rc.parent_id IS NULL
+           ORDER BY a.updated_at DESC, rc.created_at""",
         (project_id,),
     )
     return {"total": len(rows), "items": rows}
@@ -2785,7 +3249,7 @@ def asset_quality_control(asset_id: int, principal: Auth) -> dict[str, Any]:
             "ok" if str(current.get("caption") or "").strip() else "warning",
             "已有可检索描述" if current.get("caption") else "缺少内容描述",
         )
-    open_comments = [item for item in asset["comments"] if not item["resolved"]]
+    open_comments = [item for item in asset["comments"] if not item["resolved"] and not item["parent_id"]]
     add(
         "未解决意见",
         "ok" if not open_comments else "warning",
@@ -2825,7 +3289,7 @@ def asset_review_brief(asset_id: int, principal: Auth) -> dict[str, Any]:
     try:
         brief = state.ai.answer(question, sources)
     except RuntimeError:
-        unresolved = [item["body"] for item in asset["comments"] if not item["resolved"]]
+        unresolved = [item["body"] for item in asset["comments"] if not item["resolved"] and not item["parent_id"]]
         brief = (
             f"当前素材共有 {len(asset['versions'])} 个版本、{len(unresolved)} 条未解决意见。"
             + (f"\n修改清单：\n- " + "\n- ".join(unresolved[:12]) if unresolved else "\n当前没有待处理审阅意见。")
@@ -2837,38 +3301,78 @@ def asset_review_brief(asset_id: int, principal: Auth) -> dict[str, Any]:
 def export_project_review(
     project_id: int,
     principal: Auth,
-    format: str = Query(default="csv", pattern=r"^(csv|fcpxml)$"),
+    format: str = Query(default="csv", pattern=r"^(csv|pdf|xlsx|fcpxml|premiere|edl)$"),
     scope: str = Query(default="all", pattern=r"^(all|external|team)$"),
+    status: Literal["all", "open", "resolved"] = "all",
+    sort: Literal["time", "oldest", "newest"] = "time",
+    asset_id: Optional[int] = Query(default=None, gt=0),
+    version_id: Optional[int] = Query(default=None, gt=0),
+    timeline_start: str = Query(default="00:00:00:00", max_length=12),
+    drop_frame: bool = False,
 ) -> Response:
     project, _ = _project_context(project_id, principal)
-    clauses = ["a.project_id = ?"]
+    clauses = ["a.project_id = ?", "rc.parent_id IS NULL"]
     params: list[Any] = [project_id]
     if scope != "all":
         clauses.append("rc.visibility = ?")
         params.append(scope)
+    if version_id is not None:
+        clauses.append("(rc.version_id = ? OR rc.version_id IS NULL)" if asset_id is not None else "rc.version_id = ?")
+        params.append(version_id)
+    if asset_id is not None:
+        clauses.append("a.id = ?")
+        params.append(asset_id)
+    if status != "all":
+        clauses.append("rc.resolved = ?")
+        params.append(int(status == "resolved"))
+    order = {"time": "a.id, rc.time_start, rc.id", "oldest": "rc.created_at, rc.id",
+             "newest": "rc.created_at DESC, rc.id DESC"}[sort]
     rows = state.database.fetchall(
-        f"""SELECT a.title, av.file_name, av.version_number, rc.body, rc.time_start, rc.time_end,
+        f"""SELECT a.title, av.file_name, av.version_number, av.kind, av.id AS version_id,
+           COALESCE(NULLIF(av.duration, 0), f.duration) AS duration,
+           COALESCE(NULLIF(av.width, 0), f.width) AS width, COALESCE(NULLIF(av.height, 0), f.height) AS height,
+           json_extract(f.metadata_json, '$.frame_rate') AS frame_rate,
+           rc.body || COALESCE((
+               SELECT char(10) || GROUP_CONCAT(reply, char(10)) FROM (
+                   SELECT '↳ ' || COALESCE(ru.display_name, NULLIF(r.guest_name, ''), '访客')
+                          || '：' || r.body AS reply
+                   FROM review_comments r LEFT JOIN users ru ON ru.id = r.user_id
+                   WHERE r.parent_id = rc.id AND r.visibility = rc.visibility ORDER BY r.id
+               )
+           ), '') AS body, rc.time_start, rc.time_end,
            rc.resolved, rc.visibility, COALESCE(u.display_name, rc.guest_name, '访客') AS author, rc.created_at
            FROM review_comments rc JOIN assets a ON a.id = rc.asset_id
            LEFT JOIN asset_versions av ON av.id = rc.version_id
+           LEFT JOIN files f ON f.id = av.file_id
            LEFT JOIN users u ON u.id = rc.user_id
-           WHERE {" AND ".join(clauses)} ORDER BY a.id, rc.time_start, rc.id""",
+           WHERE {" AND ".join(clauses)} ORDER BY {order}""",
         params,
     )
     safe_name = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(project["name"])).strip("-") or "project"
+    if format in {"premiere", "edl"}:
+        try:
+            data, filename, mime = export_review_markers(rows, format, timeline_start, drop_frame)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return Response(data, media_type=mime, headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
+        })
+    if format in {"pdf", "xlsx"}:
+        if len(rows) > 10000:
+            raise HTTPException(status_code=400, detail="单次归档最多支持 10,000 条意见，请缩小导出范围")
+        if format == "pdf":
+            data, mime = review_pdf(str(project["name"]), rows), "application/pdf"
+        else:
+            data, mime = review_workbook(rows), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        return Response(data, media_type=mime, headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'{safe_name}-review.{format}')}",
+        })
     if format == "csv":
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(["素材", "文件", "版本", "开始秒", "结束秒", "意见", "作者", "可见范围", "已解决", "创建时间"])
+        writer.writerow(REVIEW_COLUMNS)
         for row in rows:
-            writer.writerow([
-                row["title"], row["file_name"] or "", row["version_number"] or "",
-                row["time_start"] if row["time_start"] is not None else "",
-                row["time_end"] if row["time_end"] is not None else "",
-                row["body"], row["author"],
-                "外部可见" if row["visibility"] == "external" else "团队内部",
-                "是" if row["resolved"] else "否", row["created_at"],
-            ])
+            writer.writerow(review_report_row(row))
         return Response(
             "\ufeff" + output.getvalue(),
             media_type="text/csv; charset=utf-8",
@@ -2906,13 +3410,79 @@ def export_project_review(
     )
 
 
+def _validate_share_cache_config(share: dict[str, Any]) -> None:
+    if not state.tasks.share_cloud_cache.configured:
+        raise HTTPException(status_code=409, detail="管理员尚未配置对象存储")
+    if share["can_view_versions"]:
+        raise HTTPException(status_code=400, detail="云缓存请选择当前或指定的交付版本")
+    total = state.workspaces.list_assets(
+        share["project_id"], **state.workspaces.share_asset_filters(share), limit=1,
+    )["total"]
+    if not 0 < total <= CLOUD_CACHE_MAX_ASSETS:
+        raise HTTPException(status_code=400, detail=f"云缓存适用于包含 1 到 {CLOUD_CACHE_MAX_ASSETS} 项素材的分享")
+
+
 @app.post("/api/projects/{project_id}/shares", status_code=201)
-def create_share_link(
+async def create_share_link(
     project_id: int,
     payload: ShareCreate,
     principal: Auth,
 ) -> dict[str, Any]:
     _project_context(project_id, principal, MANAGE_ROLES)
+    scopes = [payload.asset_id, payload.asset_ids, payload.folder_id, payload.smart_folder_id]
+    if sum(value is not None for value in scopes) > 1:
+        raise HTTPException(status_code=400, detail="请选择一种分享范围")
+    options: dict[str, Any] = {}
+    if payload.version_id is not None:
+        if payload.asset_id is None or payload.can_view_versions:
+            raise HTTPException(status_code=400, detail="仅能为单个素材指定一个交付版本")
+        options["version_id"] = payload.version_id
+    if payload.asset_ids is not None:
+        ids = list(dict.fromkeys(payload.asset_ids))
+        if state.workspaces.list_assets(project_id, asset_ids=ids, limit=1)["total"] != len(ids):
+            raise HTTPException(status_code=409, detail="部分分享素材不属于当前项目")
+        options.update(scope="selection", asset_ids=ids)
+    elif payload.folder_id is not None:
+        if not state.database.fetchone("SELECT 1 AS present FROM project_folders WHERE id = ? AND project_id = ?",
+                                       (payload.folder_id, project_id)):
+            raise HTTPException(status_code=404, detail="项目文件夹不存在")
+        options.update(scope="folder", folder_id=payload.folder_id)
+    elif payload.smart_folder_id is not None:
+        if state.workspaces.smart_folder(project_id, payload.smart_folder_id) is None:
+            raise HTTPException(status_code=404, detail="智能文件夹不存在")
+        options.update(scope="smart", smart_folder_id=payload.smart_folder_id)
+    if payload.visible_fields is not None:
+        options["visible_fields"] = list(dict.fromkeys(payload.visible_fields))
+    if payload.editable_fields:
+        if not set(payload.editable_fields).issubset(options.get("visible_fields", ("description", "rating", "status"))):
+            raise HTTPException(status_code=400, detail="允许编辑的字段也需要勾选为客户可见")
+        options["editable_fields"] = list(dict.fromkeys(payload.editable_fields))
+    options.update(layout=payload.layout, sort=payload.sort)
+    if payload.cloud_quality:
+        _validate_share_cache_config({"project_id": project_id, "asset_id": payload.asset_id,
+                                      "can_view_versions": payload.can_view_versions, "options": options})
+        options["cloud_quality"] = payload.cloud_quality
+        options["cloud_revision"] = secrets.token_hex(12)
+    branding = _workspace_branding()
+    color = payload.brand_color if "brand_color" in payload.model_fields_set else branding["color"]
+    if color != "#7c8cff":
+        options["brand_color"] = color.lower()
+    try:
+        brand_logo = normalize_share_logo(payload.brand_logo)
+        if not brand_logo and payload.use_default_logo:
+            brand_logo = branding["logo"]
+        origin = normalize_share_origin(payload.share_origin) if payload.share_origin else branding["share_origin"]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.file_watermark:
+        if not payload.watermark_text.strip() and not payload.watermark_logo:
+            raise HTTPException(status_code=400, detail="启用文件水印时请输入文字或选择品牌标识")
+        options["file_watermark"] = True
+    if payload.watermark_logo and not brand_logo:
+        raise HTTPException(status_code=400, detail="请上传用于水印的品牌标识")
+    if payload.watermark_logo or payload.watermark_position != "auto" or payload.watermark_scale != 55:
+        options.update(watermark_logo=payload.watermark_logo, watermark_position=payload.watermark_position,
+                       watermark_scale=payload.watermark_scale)
     if payload.access_code and len(payload.access_code) < 6:
         raise HTTPException(status_code=400, detail="访问码至少 6 位，留空则不启用访问码")
     expires_at = payload.expires_at
@@ -2935,28 +3505,125 @@ def create_share_link(
             payload.can_comment,
             payload.can_view_versions,
             payload.watermark_text,
-            payload.brand_name,
+            payload.brand_name if "brand_name" in payload.model_fields_set else branding["name"],
             int(principal["user_id"]) if principal.get("user_id") is not None else None,
+            options or None,
+            brand_logo=brand_logo,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     _audit(principal, "share.create", "share", str(share["id"]), {"project_id": project_id})
-    return {**share, "url": f"/share/{token}", "token": token}
+    result = {**share, "url": f"/share/{token}", "token": token}
+    if origin:
+        result["public_url"] = origin + result["url"]
+        try:
+            result["qr_image"] = share_qr_png(result["public_url"])
+        except Exception:
+            logger.warning("分享二维码生成失败，分享链接已创建")
+    if payload.cloud_quality:
+        try:
+            task_id, _ = await state.tasks.submit_unique(
+                "share_cloud_cache", {"share_id": share["id"], "revision": options["cloud_revision"]},
+                priority=6, user_id=principal.get("user_id"),
+            )
+            result["cloud_task_id"] = task_id
+        except Exception:
+            logger.warning("云缓存任务未能加入队列，分享已创建")
+            result["cloud_task_failed"] = True
+    return result
 
 
-@app.put("/api/shares/{share_id}/enabled")
-def set_share_enabled(share_id: int, enabled: bool, principal: Auth) -> dict[str, bool]:
+@app.get("/api/settings/cloud-cache")
+def cloud_cache_settings(principal: Auth) -> dict[str, Any]:
+    _require_admin(principal)
+    return state.tasks.share_cloud_cache.summary()
+
+
+@app.put("/api/settings/cloud-cache")
+def update_cloud_cache_settings(payload: ShareCacheRetention, principal: Auth, background: BackgroundTasks) -> dict[str, Any]:
+    _require_admin(principal)
+    state.database.set_setting("share_cache_idle_days", payload.idle_days)
+    _audit(principal, "share.cloud.retention", "workspace", "cloud-cache", {"idle_days": payload.idle_days})
+    background.add_task(state.tasks.share_cloud_cache.purge)
+    return state.tasks.share_cloud_cache.summary()
+
+
+@app.put("/api/shares/{share_id}/cloud-cache")
+async def configure_share_cloud_cache(
+    share_id: int, payload: ShareCloudUpdate, principal: Auth, background: BackgroundTasks,
+) -> dict[str, Any]:
     share = state.workspaces.share(share_id)
     if not share:
         raise HTTPException(status_code=404, detail="分享不存在")
     _project_context(int(share["project_id"]), principal, MANAGE_ROLES)
-    state.workspaces.set_share_enabled(share_id, enabled)
+    share["options"] = state.workspaces.share_options(share_id)
+    if payload.quality:
+        if not share["enabled"] or (share["expires_at"] and datetime.fromisoformat(share["expires_at"]) <= datetime.now(timezone.utc)):
+            raise HTTPException(status_code=409, detail="请使用仍在生效的链接")
+        _validate_share_cache_config(share)
+    with state.database.transaction() as connection:
+        row = connection.execute("SELECT options_json FROM share_options WHERE share_id=?", (share_id,)).fetchone()
+        options = json.loads(row["options_json"]) if row else {}
+        previous = options.get("cloud_quality", "")
+        if previous != payload.quality:
+            options.update(cloud_quality=payload.quality, cloud_revision=secrets.token_hex(12))
+            connection.execute(
+                """INSERT INTO share_options(share_id, options_json) VALUES (?,?)
+                   ON CONFLICT(share_id) DO UPDATE SET options_json=excluded.options_json""",
+                (share_id, json.dumps(options)),
+            )
+            connection.execute("DELETE FROM cloud_cache_links WHERE share_id=?", (share_id,))
+            connection.execute(
+                "UPDATE share_video_cache SET expires_at=? WHERE share_id=?",
+                (datetime.now(timezone.utc).isoformat(), share_id),
+            )
+    _audit(principal, "share.cloud.configure", "share", str(share_id), {"quality": payload.quality})
+    if previous != payload.quality:
+        background.add_task(state.tasks.share_cloud_cache.purge, share_id)
+    if payload.quality:
+        task_id, existing = await state.tasks.submit_unique(
+            "share_cloud_cache", {"share_id": share_id, "revision": options.get("cloud_revision", "")},
+            priority=6, user_id=principal.get("user_id"),
+        )
+        return {"quality": payload.quality, "task_id": task_id, "existing": existing}
+    return {"quality": ""}
+
+
+@app.post("/api/shares/{share_id}/cloud-cache", status_code=202)
+async def refresh_share_cloud_cache(share_id: int, principal: Auth) -> dict[str, Any]:
+    share = state.workspaces.share(share_id)
+    if not share:
+        raise HTTPException(status_code=404, detail="分享不存在")
+    _project_context(int(share["project_id"]), principal, MANAGE_ROLES)
+    if not share["enabled"] or not state.workspaces.share_options(share_id).get("cloud_quality"):
+        raise HTTPException(status_code=409, detail="此链接未启用视频云缓存")
+    if not state.tasks.share_cloud_cache.configured:
+        raise HTTPException(status_code=409, detail="管理员尚未配置对象存储")
+    task_id, existing = await state.tasks.submit_unique(
+        "share_cloud_cache", {"share_id": share_id,
+                              "revision": state.workspaces.share_options(share_id).get("cloud_revision", "")},
+        priority=6, user_id=principal.get("user_id"),
+    )
+    return {"task_id": task_id, "existing": existing}
+
+
+@app.put("/api/shares/{share_id}/enabled")
+def set_share_enabled(share_id: int, enabled: bool, principal: Auth, background: BackgroundTasks) -> dict[str, bool]:
+    share = state.workspaces.share(share_id)
+    if not share:
+        raise HTTPException(status_code=404, detail="分享不存在")
+    _project_context(int(share["project_id"]), principal, MANAGE_ROLES)
+    try:
+        state.workspaces.set_share_enabled(share_id, enabled)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     _audit(principal, "share.enabled", "share", str(share_id), {"enabled": enabled})
+    if not enabled and state.tasks.share_cloud_cache.configured:
+        background.add_task(state.tasks.share_cloud_cache.purge, share_id)
     return {"ok": True}
 
 
-@app.post("/api/public/shares/{token}")
-def public_share(token: str, payload: PublicShareAccess, request: Request) -> dict[str, Any]:
+def _public_share_access(request: Request, token: str, access_code: str) -> dict[str, Any]:
     rate_key = _public_rate_key(request, token)
     retry_after = _rate_retry_after(
         PUBLIC_ACCESS_FAILURES,
@@ -2972,7 +3639,7 @@ def public_share(token: str, payload: PublicShareAccess, request: Request) -> di
             headers={"Retry-After": str(retry_after)},
         )
     try:
-        share = _share_context(token, payload.access_code)
+        share = _share_context(token, access_code)
     except HTTPException as exc:
         if exc.status_code == 401:
             _record_rate_attempt(
@@ -2984,20 +3651,49 @@ def public_share(token: str, payload: PublicShareAccess, request: Request) -> di
             )
         raise
     _clear_rate_attempts(PUBLIC_ACCESS_FAILURES, PUBLIC_RATE_LIMIT_LOCK, rate_key)
-    if share.get("asset_id"):
-        total = 1
-        assets = (
-            [_public_asset_payload(int(share["asset_id"]), share)]
-            if payload.offset == 0 else []
-        )
-    else:
-        page = state.workspaces.list_assets(
-            int(share["project_id"]),
-            limit=payload.limit,
-            offset=payload.offset,
-        )
-        total = int(page["total"])
-        assets = [_public_asset_payload(int(item["id"]), share) for item in page["items"]]
+    return share
+
+
+@app.post("/api/public/shares/{token}")
+async def public_share(token: str, payload: PublicShareAccess, request: Request, background: BackgroundTasks) -> dict[str, Any]:
+    share = _public_share_access(request, token, payload.access_code)
+    protected = bool(share["options"].get("file_watermark"))
+    limit = min(24, payload.limit) if protected else payload.limit
+    scope = state.workspaces.share_asset_filters(share)
+    offset = payload.offset
+    if payload.asset_id is not None:
+        if not state.workspaces.share_allows_asset(share, payload.asset_id):
+            raise HTTPException(status_code=404, detail="分享素材不存在")
+        scope["asset_ids"] = [payload.asset_id]
+        offset = 0
+        limit = 1
+    page = state.workspaces.list_assets(
+        share["project_id"], **scope, limit=limit, offset=offset, sort=share["options"].get("sort", "updated"),
+    )
+    total = page["total"]
+    copies: list[tuple[int, str]] = []
+    preparation = {}
+    for item in page["items"]:
+        asset = state.workspaces.asset_detail(item["id"])
+        for version in _shared_versions(asset, share)[:24]:
+            preparation[version["id"]] = await _prepare_asset_preview(version, share.get("created_by"))
+    assets = await asyncio.to_thread(lambda: [_public_asset_payload(item["id"], share, copies) for item in page["items"]])
+    for asset in assets:
+        for version in asset["versions"]:
+            version.update({key: value for key, value in preparation.get(version["id"], {}).items()
+                            if key == "preview_status"})
+            if version.get("preview_status"):
+                version["media_url"] = ""
+                if protected:
+                    version["watermark_status"] = ""
+    if copies and not state.tasks.quiescing:
+        ready_copies = [(version_id, key) for version_id, key in copies
+                        if not preparation.get(version_id, {}).get("preview_status")]
+        if ready_copies:
+            background.add_task(_queue_watermarks, share, ready_copies[:24])
+    visible = share["options"].get("visible_fields")
+    if visible is not None and "description" not in visible:
+        share["project_description"] = ""
     return {
         "share": {
             key: share.get(key)
@@ -3006,15 +3702,51 @@ def public_share(token: str, payload: PublicShareAccess, request: Request) -> di
                 "can_download", "can_comment", "can_view_versions", "watermark_text",
                 "brand_name", "expires_at",
             )
+        } | {
+            "file_watermark": protected,
+            "brand_logo": state.workspaces.share_logo(share["id"]),
+            "brand_color": share["options"].get("brand_color", "#7c8cff"),
+            "version_locked": share["options"].get("version_id") is not None,
+            "layout": share["options"].get("layout", "list"),
+            "editable_fields": share["options"].get("editable_fields", []),
+            "watermark_logo": share["options"].get("watermark_logo", False),
+            "watermark_position": share["options"].get("watermark_position", "auto"),
+            "watermark_scale": share["options"].get("watermark_scale", 55),
+            "editable_statuses": [
+                {"key": status["key"], "name": status["name"]}
+                for status in state.workspaces.list_statuses(share["project_id"])
+            ] if "status" in share["options"].get("editable_fields", []) else [],
         },
         "assets": assets,
         "pagination": {
             "total": total,
-            "limit": payload.limit,
-            "offset": payload.offset,
-            "has_more": payload.offset + len(assets) < total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": offset + len(assets) < total,
         },
     }
+
+
+@app.patch("/api/public/shares/{token}/assets/{asset_id}")
+def edit_public_asset(token: str, asset_id: int, payload: PublicAssetEdit, request: Request) -> dict[str, bool]:
+    share = _public_share_access(request, token, payload.access_code)
+    if not state.workspaces.share_allows_asset(share, asset_id):
+        raise HTTPException(status_code=404, detail="分享素材不存在")
+    changes = payload.model_dump(exclude={"access_code"}, exclude_none=True, exclude_unset=True)
+    if not changes or not changes.keys() <= set(share["options"].get("editable_fields", [])):
+        raise HTTPException(status_code=403, detail="该分享不允许编辑所选字段")
+    rate_key = _public_rate_key(request, token)
+    retry_after = _rate_retry_after(PUBLIC_COMMENT_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 30, 3600)
+    if retry_after:
+        raise HTTPException(status_code=429, detail="修改过于频繁，请稍后重试", headers={"Retry-After": str(retry_after)})
+    _record_rate_attempt(PUBLIC_COMMENT_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 30, 3600)
+    try:
+        state.workspaces.edit_published_fields(share["project_id"], asset_id, changes)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _audit({"username": "share-guest"}, "share.asset.edit", "asset", str(asset_id),
+           {"share_id": share["id"], "fields": sorted(changes)})
+    return {"ok": True}
 
 
 @app.post("/api/public/shares/{token}/comments", status_code=201)
@@ -3051,11 +3783,19 @@ def public_share_comment(
         raise
     if not share["can_comment"]:
         raise HTTPException(status_code=403, detail="该分享不允许评论")
-    if share.get("asset_id") and int(share["asset_id"]) != payload.asset_id:
+    if (payload.x is None) != (payload.y is None):
+        raise HTTPException(status_code=400, detail="画面锚点需要同时设置横向和纵向位置")
+    if payload.time_end is not None and payload.time_start is not None and payload.time_end < payload.time_start:
+        raise HTTPException(status_code=400, detail="结束时间不能早于开始时间")
+    if not state.workspaces.share_allows_asset(share, payload.asset_id):
         raise HTTPException(status_code=404, detail="分享素材不存在")
     asset = state.workspaces.asset_detail(payload.asset_id)
     if not asset or int(asset["project_id"]) != int(share["project_id"]):
         raise HTTPException(status_code=404, detail="分享素材不存在")
+    versions = {v["id"] for v in _shared_versions(asset, share)}
+    version_id = payload.version_id if payload.version_id is not None else share["options"].get("version_id")
+    if version_id is not None and version_id not in versions:
+        raise HTTPException(status_code=404, detail="分享版本不存在")
     _record_rate_attempt(
         PUBLIC_COMMENT_ATTEMPTS,
         PUBLIC_RATE_LIMIT_LOCK,
@@ -3066,17 +3806,18 @@ def public_share_comment(
     try:
         return state.workspaces.add_comment(
             payload.asset_id,
-            payload.version_id,
+            version_id,
             payload.body,
-            "range" if payload.time_end is not None else "point" if payload.time_start is not None else "text",
+            "range" if payload.time_end is not None else "point" if payload.time_start is not None or payload.x is not None else "text",
             payload.time_start,
             payload.time_end,
-            None,
-            None,
+            payload.x,
+            payload.y,
             [],
             "external",
             None,
             payload.guest_name,
+            parent_id=payload.parent_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -3126,13 +3867,10 @@ async def public_share_comment_attachment(
         or not str(comment.get("guest_name") or "").strip()
     ):
         raise HTTPException(status_code=404, detail="审阅意见不存在")
-    asset = state.database.fetchone(
-        "SELECT project_id FROM assets WHERE id = ?",
-        (int(comment["asset_id"]),),
-    )
-    if not asset or int(asset["project_id"]) != int(share["project_id"]):
+    if not state.workspaces.share_allows_asset(share, comment["asset_id"]):
         raise HTTPException(status_code=404, detail="审阅意见不存在")
-    if share.get("asset_id") and int(share["asset_id"]) != int(comment["asset_id"]):
+    asset = state.workspaces.asset_detail(comment["asset_id"])
+    if not asset or (comment["version_id"] and comment["version_id"] not in {v["id"] for v in _shared_versions(asset, share)}):
         raise HTTPException(status_code=404, detail="审阅意见不存在")
     _record_rate_attempt(
         PUBLIC_ATTACHMENT_ATTEMPTS,
@@ -3164,7 +3902,7 @@ def read_notifications(
 
 
 @app.get("/api/workspace-media/{ticket}")
-def workspace_media(ticket: str) -> FileResponse:
+def workspace_media(ticket: str, local: bool = False) -> Response:
     with WORKSPACE_TICKETS_LOCK:
         entry = state.workspace_tickets.get(ticket)
         if not entry or entry[3] <= time.monotonic():
@@ -3172,11 +3910,31 @@ def workspace_media(ticket: str) -> FileResponse:
             entry = None
     if not entry:
         raise HTTPException(status_code=404, detail="媒体访问链接已失效")
-    # 兼容旧的 5 元组（无分享来源），新票据为 6 元组
+    # 旧票据可能没有分享及版本标识。
     path, mime_type, filename, _, download = entry[:5]
     share_token = str(entry[5]) if len(entry) > 5 else ""
-    if share_token and not state.workspaces.share_by_token(share_token):
-        raise HTTPException(status_code=403, detail="分享已关闭或过期")
+    if share_token:
+        share = state.workspaces.share_by_token(share_token)
+        asset_id = entry[6] if len(entry) > 6 else None
+        if not share or (asset_id and not state.workspaces.share_allows_asset(share, asset_id)):
+            raise HTTPException(status_code=403, detail="分享已关闭、过期或素材已移出分享范围")
+        version_id = entry[7] if len(entry) > 7 else None
+        if version_id is not None and not state.database.fetchone(
+            "SELECT id FROM asset_versions WHERE id = ? AND archived_at IS NULL", (version_id,),
+        ):
+            raise HTTPException(status_code=403, detail="分享版本已移出审阅")
+        object_key = entry[8] if len(entry) > 8 else ""
+        if object_key and version_id is not None:
+            pinned = share["options"].get("version_id")
+            if pinned is None and not share["can_view_versions"]:
+                asset = state.database.fetchone("SELECT cover_version_id FROM assets WHERE id = ?", (asset_id,))
+                pinned = asset["cover_version_id"] if asset else None
+            if pinned is not None and pinned != version_id:
+                raise HTTPException(status_code=403, detail="分享的交付版本已更新")
+        if object_key and not local:
+            cloud_url = state.tasks.share_cloud_cache.signed_url(share["id"], object_key)
+            if cloud_url:
+                return RedirectResponse(cloud_url, status_code=307)
     if not Path(path).is_file():
         raise HTTPException(status_code=404, detail="媒体文件不存在")
     return FileResponse(
@@ -3244,6 +4002,8 @@ def delete_library(library_id: int, principal: Auth) -> dict[str, bool]:
     library = _visible_library(library_id, principal)
     if Path(library["path"]) == settings.upload_root:
         raise HTTPException(status_code=409, detail="上传空间不能删除")
+    if state.database.fetchone("SELECT 1 FROM project_nas_settings WHERE library_id=?", (library_id,)):
+        raise HTTPException(status_code=409, detail="请先解除项目与此媒体库的目录绑定")
     try:
         state.vectors.delete_library(library_id)
     except Exception as exc:
@@ -3945,6 +4705,8 @@ def _moment_file(file_id: int, principal: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/files/{file_id}/moments")
 def video_moments(file_id: int, principal: Auth, q: str = Query(default="", max_length=500), refine: bool = False) -> dict[str, Any]:
     row = _moment_file(file_id, principal)
+    if q.strip() and state.database.ai_excluded(file_id):
+        raise HTTPException(409, "该素材已从 AI 索引和搜索中排除")
     try:
         result = state.video_moments.refine(row, q.strip()) if refine else state.video_moments.candidates(row, q.strip())
         result = dict(result)
@@ -4048,6 +4810,8 @@ def similar_files(
 @app.post("/api/files/{file_id}/reindex", status_code=202)
 async def reindex_file(file_id: int, principal: Auth) -> dict[str, Any]:
     _visible_file(file_id, principal)
+    if state.database.ai_excluded(file_id):
+        raise HTTPException(status_code=409, detail="所属项目已排除 AI 索引")
     state.database.reset_file_retry(file_id, pending=True)
     # 按文件去重：同一文件的排队/进行中的重索引任务直接复用，避免重复提交堆积重资源任务
     task_id, existing = await state.tasks.submit_unique_file(
@@ -4187,7 +4951,7 @@ def file_content(file_id: int, principal: Auth) -> FileResponse:
 
 
 @app.post("/api/files/{file_id}/ticket")
-def media_ticket(file_id: int, principal: Auth) -> dict[str, Any]:
+async def media_ticket(file_id: int, principal: Auth, include_document_preview: bool = False) -> dict[str, Any]:
     row = _visible_file(file_id, principal)
     if not Path(row["path"]).is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -4198,7 +4962,25 @@ def media_ticket(file_id: int, principal: Auth) -> dict[str, Any]:
         if len(state.media_tickets) >= 2048:
             state.media_tickets.pop(min(state.media_tickets, key=lambda key: state.media_tickets[key][1]), None)
         state.media_tickets[ticket] = (file_id, now + 3600)
-    return {"url": f"/api/media/{ticket}", "expires_in": 3600}
+    result: dict[str, Any] = {"url": f"/api/media/{ticket}", "expires_in": 3600}
+    if Path(row["path"]).suffix.lower() in (DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS):
+        try:
+            preview = _cached_thumbnail(row, 1600, kind="image")
+            result["preview_url"] = _workspace_ticket(str(preview), "image/jpeg", Path(row["name"]).stem + ".jpg")
+        except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError):
+            result["preview_unavailable"] = True
+    elif include_document_preview and Path(row["path"]).suffix.lower() in DOCUMENT_PREVIEW_EXTENSIONS:
+        result["document_preview"] = document_preview(Path(row["path"]))
+        if Path(row["path"]).suffix.lower() in OFFICE_EXTENSIONS:
+            preparation = await _prepare_asset_preview({"id": None, "file_id": file_id, "kind": row["kind"]},
+                                                       principal.get("user_id"))
+            if preparation.get("office_pdf"):
+                result["preview_url"] = _workspace_ticket(preparation["office_pdf"], "application/pdf",
+                                                          Path(row["name"]).stem + ".pdf")
+                result["preview_format"] = "pdf"
+            else:
+                result.update(preparation)
+    return result
 
 
 @app.get("/api/media/{ticket}")
@@ -4222,18 +5004,30 @@ def ticketed_media(ticket: str) -> FileResponse:
     )
 
 
+def _cached_thumbnail(row: dict, size: int, *, kind: str | None = None) -> Path:
+    source = Path(row["path"])
+    info = source.stat()
+    key = hashlib.sha256(f"{source}:{info.st_mtime_ns}:{info.st_size}:{size}:{kind or row['kind']}".encode()).hexdigest()
+    destination = settings.cache_dir / "thumbnails" / key[:2] / f"{key}.jpg"
+    if not destination.exists():
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".thumbnail-", dir=destination.parent) as staged:
+            preview = Path(staged) / "preview.jpg"
+            create_thumbnail(source, preview, kind or row["kind"], size)
+            preview.replace(destination)
+    return destination
+
+
 @app.get("/api/files/{file_id}/thumbnail")
 def file_thumbnail(file_id: int, principal: Auth) -> FileResponse:
     row = _visible_file(file_id, principal)
     if not Path(row["path"]).is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
-    key = hashlib.sha256(f"{row['path']}:{row['mtime_ns']}:{settings.thumbnail_size}".encode()).hexdigest()
-    destination = settings.cache_dir / "thumbnails" / key[:2] / f"{key}.jpg"
-    if not destination.exists():
-        try:
-            create_thumbnail(Path(row["path"]), destination, row["kind"], settings.thumbnail_size)
-        except Exception as exc:
-            raise HTTPException(status_code=415, detail=f"无法生成缩略图：{exc}") from exc
+    try:
+        kind = "image" if Path(row["path"]).suffix.lower() in DESIGN_EXTENSIONS else row["kind"]
+        destination = _cached_thumbnail(row, settings.thumbnail_size, kind=kind)
+    except Exception as exc:
+        raise HTTPException(status_code=415, detail=f"无法生成缩略图：{exc}") from exc
     return FileResponse(destination, media_type="image/jpeg")
 
 
@@ -4592,15 +5386,7 @@ def _publish_upload(temporary: Path, destination_directory: Path, filename: str)
     return destination
 
 
-@app.post("/api/uploads", status_code=201)
-async def upload_file(
-    request: Request,
-    principal: Auth,
-    x_filename: Annotated[Optional[str], Header()] = None,
-) -> dict[str, Any]:
-    filename = Path(unquote((x_filename or "").replace("\x00", ""))).name.strip()
-    if not filename or filename in {".", ".."}:
-        raise HTTPException(status_code=400, detail="缺少有效文件名")
+async def _receive_upload(request: Request, destination_directory: Path, filename: str) -> Path:
     content_length = request.headers.get("content-length")
     try:
         declared_bytes = int(content_length) if content_length else 0
@@ -4608,16 +5394,9 @@ async def upload_file(
         declared_bytes = 0
     if declared_bytes > settings.max_upload_bytes:
         raise HTTPException(status_code=413, detail="文件超过上传大小限制")
-    library = state.database.fetchone("SELECT * FROM libraries WHERE path = ?", (str(settings.upload_root),))
-    if not library:
-        raise HTTPException(status_code=503, detail="上传空间尚未就绪")
-    if not _allowed_library(principal, int(library["id"])):
-        raise HTTPException(status_code=403, detail="没有上传空间权限")
     free_bytes = shutil.disk_usage(settings.upload_root).free
     if declared_bytes and declared_bytes + 256 * 1024 * 1024 > free_bytes:
         raise HTTPException(status_code=507, detail="NAS 可用空间不足")
-    relative_directory = Path(datetime.now().strftime("%Y/%m"))
-    destination_directory = settings.upload_root / relative_directory
     destination_directory.mkdir(parents=True, exist_ok=True)
     temporary = destination_directory / f".{secrets.token_hex(8)}.part"
     written = 0
@@ -4641,6 +5420,26 @@ async def upload_file(
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
+    return destination
+
+
+@app.post("/api/uploads", status_code=201)
+async def upload_file(
+    request: Request,
+    principal: Auth,
+    x_filename: Annotated[Optional[str], Header()] = None,
+) -> dict[str, Any]:
+    filename = Path(unquote((x_filename or "").replace("\x00", ""))).name.strip()
+    if not filename or filename in {".", ".."}:
+        raise HTTPException(status_code=400, detail="缺少有效文件名")
+    library = state.database.fetchone("SELECT * FROM libraries WHERE path = ?", (str(settings.upload_root),))
+    if not library:
+        raise HTTPException(status_code=503, detail="上传空间尚未就绪")
+    if not _allowed_library(principal, int(library["id"])):
+        raise HTTPException(status_code=403, detail="没有上传空间权限")
+    relative_directory = Path(datetime.now().strftime("%Y/%m"))
+    destination_directory = settings.upload_root / relative_directory
+    destination = await _receive_upload(request, destination_directory, filename)
     stat = destination.stat()
     relative_path = str(destination.relative_to(settings.upload_root))
     extension = destination.suffix.lower()
@@ -4673,6 +5472,282 @@ async def upload_file(
         {"name": destination.name, "size": stat.st_size, "task_id": task_id},
     )
     return {"file": _public_file(state.database.get_file(file_id) or {}), "task_id": task_id}
+
+
+@app.post("/api/projects/{project_id}/eagle-import", status_code=202)
+async def upload_project_eaglepack(
+    project_id: int,
+    request: Request,
+    principal: Auth,
+    folder_id: Optional[int] = Query(default=None, gt=0),
+    x_filename: Annotated[Optional[str], Header()] = None,
+) -> dict[str, int]:
+    _project_context(project_id, principal, EDIT_ROLES)
+    if folder_id is not None and not state.database.fetchone(
+        "SELECT id FROM project_folders WHERE id = ? AND project_id = ?", (folder_id, project_id),
+    ):
+        raise HTTPException(status_code=404, detail="目标项目文件夹不存在")
+    name = Path(unquote((x_filename or "").replace("\x00", ""))).name.strip()
+    if not name.lower().endswith(".eaglepack"):
+        raise HTTPException(status_code=400, detail="请选择 Eagle 导出的 .eaglepack 文件")
+    key = secrets.token_hex(16)
+    directory = (settings.upload_root / "eagle-imports" / f"project-{project_id}" / key).resolve()
+    if not directory.is_relative_to(settings.upload_root):
+        raise HTTPException(status_code=409, detail="Eagle 导入目录无效")
+    archive = await _receive_upload(request, directory, name)
+    if not zipfile.is_zipfile(archive):
+        archive.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="无法读取 Eaglepack 压缩包")
+    user_id = principal.get("user_id")
+    task_id = await state.tasks.submit(
+        "collect_project_inbox",
+        {"project_id": project_id, "user_id": user_id, "eagle_upload": key, "folder_id": folder_id},
+        priority=9, user_id=user_id,
+    )
+    _audit(principal, "project.eagle.import", "project", str(project_id), {"task_id": task_id, "folder_id": folder_id})
+    return {"task_id": task_id}
+
+
+@app.get("/api/projects/{project_id}/capture-keys")
+def list_project_capture_keys(project_id: int, principal: Auth) -> list[dict[str, Any]]:
+    _, role = _project_context(project_id, principal, EDIT_ROLES)
+    user_id = _personal_user_id(principal)
+    return state.database.fetchall(
+        """SELECT id, name, user_id, expires_at FROM project_capture_keys
+           WHERE project_id = ? AND expires_at > ? AND (user_id = ? OR ?) ORDER BY id DESC""",
+        (project_id, datetime.now(timezone.utc).isoformat(), user_id, role in MANAGE_ROLES),
+    )
+
+
+@app.get("/api/capture/extension")
+def download_capture_extension(browser: Literal["chromium", "firefox", "safari"] = "chromium") -> Response:
+    directory = Path(__file__).resolve().parent.parent / "integrations" / "browser-clipper"
+    output = io.BytesIO()
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        if browser != "chromium":
+            manifest["background"] = {"scripts": ["shared.js", "worker.js"]}
+        if browser == "firefox":
+            manifest["browser_specific_settings"] = {"gecko": {
+                "id": "clipper@nas-ai-space.local", "strict_min_version": "128.0",
+                "data_collection_permissions": {"required": ["none"]},
+            }}
+        prefix = "nas-ai-space-clipper/" if browser == "chromium" else ""
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(prefix + "manifest.json", json.dumps(manifest, ensure_ascii=False))
+            for name in ("worker.js", "clipper.html", "clipper.css", "clipper.js", "shared.js", "page-tools.js",
+                         "icon-16.png", "icon-48.png", "icon-128.png", "icon-512.png"):
+                archive.writestr(prefix + name, (directory / name).read_bytes())
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="此安装包未包含浏览器扩展") from exc
+    filename = {"chromium": "nas-ai-space-clipper.zip", "firefox": "nas-ai-space-clipper-firefox.xpi",
+                "safari": "nas-ai-space-clipper-safari.zip"}[browser]
+    return Response(output.getvalue(), media_type="application/zip", headers={
+        "Content-Disposition": f"attachment; filename={filename}",
+    })
+
+
+@app.post("/api/projects/{project_id}/capture-keys", status_code=201)
+def create_project_capture_key(project_id: int, payload: CaptureKeyCreate, principal: Auth) -> dict[str, Any]:
+    _project_context(project_id, principal, EDIT_ROLES)
+    user_id = _personal_user_id(principal)
+    now = datetime.now(timezone.utc)
+    expiry = (now + timedelta(days=7)).isoformat()
+    token = secrets.token_urlsafe(32)
+    with state.database.transaction() as connection:
+        if connection.execute(
+            "SELECT COUNT(*) FROM project_capture_keys WHERE project_id = ? AND user_id = ? AND expires_at > ?",
+            (project_id, user_id, now.isoformat()),
+        ).fetchone()[0] >= 10:
+            raise HTTPException(status_code=409, detail="最多同时保留 10 把采集密钥，请先撤销闲置密钥")
+        key_id = connection.execute(
+            "INSERT INTO project_capture_keys(project_id,user_id,name,token_hash,expires_at) VALUES (?,?,?,?,?)",
+            (project_id, user_id, payload.name.strip() or "浏览器采集", token_digest(token), expiry),
+        ).lastrowid
+    _audit(principal, "project.capture_key.create", "project", str(project_id), {"key_id": key_id})
+    return {"id": key_id, "token": token, "expires_at": expiry}
+
+
+@app.delete("/api/projects/{project_id}/capture-keys/{key_id}")
+def delete_project_capture_key(project_id: int, key_id: int, principal: Auth) -> dict[str, bool]:
+    _, role = _project_context(project_id, principal, EDIT_ROLES)
+    user_id = _personal_user_id(principal)
+    with state.database.transaction() as connection:
+        deleted = connection.execute(
+            "DELETE FROM project_capture_keys WHERE project_id = ? AND id = ? AND (user_id = ? OR ?)",
+            (project_id, key_id, user_id, role in MANAGE_ROLES),
+        ).rowcount
+    if not deleted:
+        raise HTTPException(status_code=404, detail="采集密钥不存在")
+    _audit(principal, "project.capture_key.delete", "project", str(project_id), {"key_id": key_id})
+    return {"ok": True}
+
+
+def _project_capture_key(authorization: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    scheme, _, token = authorization.partition(" ")
+    key = state.database.fetchone(
+        "SELECT id,project_id,user_id FROM project_capture_keys WHERE token_hash = ? AND expires_at > ?",
+        (token_digest(token), datetime.now(timezone.utc).isoformat()),
+    ) if scheme.lower() == "bearer" and 40 <= len(token) <= 64 else None
+    if not key:
+        raise HTTPException(status_code=401, detail="采集密钥无效或已过期")
+    user = state.database.get_user(key["user_id"])
+    principal = {"user_id": user["id"], "username": user["username"], "role": user["role"]} if user else {}
+    if not user or not user["enabled"]:
+        raise HTTPException(status_code=403, detail="采集密钥所属账号已停用")
+    _project_context(key["project_id"], principal, EDIT_ROLES)
+    return key, principal
+
+
+def _capture_image_format(path: Path) -> tuple[str, str]:
+    from PIL import Image, UnidentifiedImageError
+
+    supported = {"PNG": (".png", "image/png"), "JPEG": (".jpg", "image/jpeg"),
+                 "WEBP": (".webp", "image/webp"), "GIF": (".gif", "image/gif")}
+    try:
+        with Image.open(path) as image:
+            if image.format not in supported or image.width * image.height > 40_000_000:
+                raise ValueError("仅支持 4000 万像素以内的 PNG、JPEG、WebP 或 GIF")
+            result = supported[image.format]
+            image.verify()
+            return result
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError, SyntaxError) as exc:
+        raise ValueError("图片无效或已损坏") from exc
+
+
+SOCIAL_CAPTURE_SITES = {
+    "douyin.com": "抖音", "xiaohongshu.com": "小红书", "pinterest.com": "Pinterest",
+    "weibo.com": "微博", "x.com": "X", "twitter.com": "X", "instagram.com": "Instagram",
+}
+
+
+def _capture_video_format(path: Path) -> tuple[str, str]:
+    with path.open("rb") as handle:
+        if handle.read(8)[4:] != b"ftyp":
+            raise ValueError("该链接没有返回可保存的 MP4 视频")
+    try:
+        probe = subprocess.run([
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+            "-enable_drefs", "0", "-use_absolute_path", "0", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height:format=duration", "-of", "json", str(path),
+        ], capture_output=True, check=True, timeout=20)
+        metadata = json.loads(probe.stdout)
+        stream = metadata["streams"][0]
+        width, height = int(stream["width"]), int(stream["height"])
+        duration = float(metadata["format"]["duration"])
+        if not (0 < width <= 4096 and 0 < height <= 4096 and width * height <= 9_437_184 and 0 < duration <= 900):
+            raise ValueError
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, IndexError, KeyError) as exc:
+        raise ValueError("视频无效或超过 4K / 15 分钟的采集限制") from exc
+    return ".mp4", "video/mp4"
+
+
+@app.post("/api/capture/images", status_code=201)
+async def capture_project_image(request: Request) -> dict[str, Any]:
+    return await _capture_project_media(request, "image")
+
+
+@app.post("/api/capture/videos", status_code=201)
+async def capture_project_video(request: Request) -> dict[str, Any]:
+    return await _capture_project_media(request, "video")
+
+
+@app.post("/api/capture/links", status_code=201)
+async def capture_project_link(request: Request) -> dict[str, Any]:
+    return await _capture_project_media(request, "link")
+
+
+async def _capture_project_media(request: Request, kind: Literal["image", "video", "link"]) -> dict[str, Any]:
+    authorization = request.headers.get("authorization", "")
+    key, principal = _project_capture_key(authorization)
+    rate_key = str(key["id"])
+    retry_after = _rate_retry_after(CAPTURE_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 30, 300)
+    if retry_after:
+        raise HTTPException(status_code=429, detail="网页采集过于频繁，请稍后再试",
+                            headers={"Retry-After": str(retry_after)})
+    _record_rate_attempt(CAPTURE_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 30, 300)
+    maximum = min(settings.max_upload_bytes, (100 if kind == "video" else 20) * 1024 * 1024)
+    if kind == "link":
+        maximum = min(maximum, 2048)
+    directory = (settings.upload_root / "captures" / f"project-{key['project_id']}").resolve()
+    if not directory.is_relative_to(settings.upload_root.resolve()):
+        raise HTTPException(status_code=409, detail="采集目录无效")
+    library = state.database.fetchone("SELECT id FROM libraries WHERE path = ?", (str(settings.upload_root),))
+    if not library:
+        raise HTTPException(status_code=503, detail="上传空间尚未就绪")
+    directory.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(directory).free < maximum + 256 * 1024 * 1024:
+        raise HTTPException(status_code=507, detail="NAS 可用空间不足")
+    name = Path(unquote(request.headers.get("x-filename", ""))[:400]).stem.strip()
+    name = "".join(char for char in name if char.isprintable())[:90] or "网页采集"
+    source = unquote(request.headers.get("x-capture-source", ""))[:2000]
+    site = ""
+    try:
+        parsed = urlsplit(source)
+        host = str(parsed.hostname or "").lower()
+        if parsed.scheme in {"http", "https"} and host and parsed.username is None:
+            source = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+            site = next((label for name, label in SOCIAL_CAPTURE_SITES.items()
+                         if host == name or host.endswith("." + name)), "")
+        else:
+            source = ""
+    except ValueError:
+        source = ""
+    prompt = unquote(request.headers.get("x-capture-prompt", ""))[:400].strip()
+    author = " ".join(unquote(request.headers.get("x-capture-author", ""))[:120].split()) if site else ""
+    total = 0
+    url = ""
+    with tempfile.TemporaryDirectory(prefix=".capture-", dir=directory) as staged:
+        temporary = Path(staged) / "capture"
+        with temporary.open("wb") as file:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > maximum:
+                    raise HTTPException(status_code=413, detail="采集文件超过上传大小限制")
+                file.write(chunk)
+        try:
+            if kind == "link":
+                url = temporary.read_text(encoding="utf-8").strip()
+                parsed = urlsplit(url)
+                if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None
+                        or any(char.isspace() or char == "\\" or ord(char) < 32 for char in url)):
+                    raise ValueError("链接必须是有效的 HTTP 或 HTTPS 地址")
+                _ = parsed.port
+                suffix, mime = ".txt", "text/plain"
+            else:
+                probe = _capture_video_format if kind == "video" else _capture_image_format
+                suffix, mime = await asyncio.to_thread(probe, temporary)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _project_capture_key(authorization)
+        path = _publish_upload(temporary, directory, f"{name}{suffix}")
+    file_id = None
+    try:
+        info = path.stat()
+        file_id, _ = state.database.upsert_file({
+            "library_id": library["id"], "path": str(path), "relative_path": str(path.relative_to(settings.upload_root)),
+            "name": path.name, "extension": suffix, "kind": "document" if kind == "link" else kind,
+            "mime_type": mime, "size": info.st_size,
+            "mtime_ns": info.st_mtime_ns, "inode": info.st_ino, "scan_token": "capture",
+        })
+        assets = state.workspaces.import_asset(
+            key["project_id"], state.database.get_file(file_id), principal["user_id"], name,
+            description="\n".join(filter(None, (
+                f"网页链接：{url}" if url else "",
+                f"网页来源：{source}" if source else "",
+                f"平台作者：{author}" if author else "",
+                f"提示词：{prompt}" if prompt else "",
+            ))), tags=["网页采集", site] if site else ["网页采集"],
+        )
+    except Exception:
+        if file_id is not None:
+            state.database.delete_file_record(file_id)
+        path.unlink(missing_ok=True)
+        raise
+    state.database.update_library_stats(library["id"])
+    await state.tasks.submit("index_files", {"file_ids": [file_id]}, priority=9, user_id=principal["user_id"])
+    _audit(principal, f"project.capture_{kind}", "project", str(key["project_id"]), {"asset_id": assets[0]})
+    return {"asset_id": assets[0], "project_id": key["project_id"], "title": name}
 
 
 @app.post("/api/people/analyze", status_code=202)

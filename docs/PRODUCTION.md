@@ -116,6 +116,32 @@ v1.3 上线报告还应记录至少一条真实生产力闭环：把文件加入
 uvx pip-audit -r requirements.lock.txt --progress-spinner off
 ```
 
+## 可选视频云缓存
+
+管理员在私有 `.env` 中填写 `NAS_AI_SHARE_CACHE_ENDPOINT`、`NAS_AI_SHARE_CACHE_BUCKET`、`NAS_AI_SHARE_CACHE_REGION`、`NAS_AI_SHARE_CACHE_ACCESS_KEY` 和 `NAS_AI_SHARE_CACHE_SECRET_KEY`，再用原 Compose 配置重新创建应用容器。端点需要是客户浏览器可访问的 HTTPS S3 兼容端点。HTTP 仅用于本机回环测试。
+
+使用禁止匿名读取的私有存储桶。给应用账号授予 `nas-ai-space/video-cache/` 前缀下的上传、读取和删除权限。链接的缓存默认有效 3 天，可用 `NAS_AI_SHARE_CACHE_DAYS` 调整为 1 至 30 天，且最长到分享过期时为止。多个链接可引用同一副本，关闭其中一条会释放该链接的引用。最后一个引用失效后，按「系统设置 → 视频云缓存」中的空闲保留时间清理对象。默认立即清理，也可选 7 天、30 天或保留空闲副本，直到重新设置清理策略。
+
+维护任务每小时检查一次并重试失败的清理。若同时使用存储桶的对象到期规则，注意 S3 按对象创建时间计算，可能先于新链接对已有副本的引用到期。按实际交付周期配置规则，并从客户网络验证签名视频可播放。
+
+## Office 排版预览
+
+应用镜像包含 LibreOffice Writer、Calc 和 Impress，以及中文字体。直接运行源码时，需要本机能运行 `libreoffice` 或 `soffice`。转换使用独立临时配置，禁用宏和外链更新，输出按原文件路径、修改时间和大小缓存为 PDF。单个 Office 原文件最大 64 MB，解压后的内容最大 128 MB，转换最长等待 120 秒。失败记录保留在任务中心，用户可检查后重试。更换字体或转换引擎后可清理 `cache/office-previews`，下一次打开会重新生成。
+
+Office 排版预览和自动转码均在打开素材时按需开始。客户外链只能触发分享范围内的素材，多个请求复用同一任务。文件水印会为 PDF 每一页添加标识。客户的下载权限控制原文件下载入口。
+
+## 可选 BRAW 解码运行时
+
+从 Blackmagic Design 获取与运行平台匹配的 Blackmagic RAW SDK。用该 SDK 构建 [braw-decode](https://github.com/AkBKukU/braw-decode)，将可执行文件放在运行目录，并把 SDK 运行库放在同级的 `Libraries/` 子目录。设置 `NAS_AI_BRAW_RUNTIME_DIR` 为运行目录，再将 `compose.braw.yml` 附加在现有 Compose 配置之后。直接运行 Python 服务时，可设置 `NAS_AI_BRAW_DECODER` 指向可执行文件。
+
+默认镜像不包含第三方 SDK。Linux x86-64 和 ARM64 不能共用解码器或运行库。先使用目标机器可执行的 SDK 解码器和一段实际 BRAW 原片生成代理，再确认画面、帧率和声音。 [Blackmagic RAW SDK](https://www.blackmagicdesign.com/developer/products/braw/sdk-and-software)
+
+## 可选专业视频解码运行时
+
+应用首先尝试用 FFmpeg 读取 MXF 和 R3D。X-OCN 和 FFmpeg 无法读取的专业视频可以接入本机已有的授权解码器。适配程序接收两个参数，分别为源文件绝对路径和输出 MOV 文件绝对路径。成功时应返回 0，由应用从 MOV 生成标准播放代理和低码率版本。直接运行时设置 `NAS_AI_PRO_VIDEO_DECODER` 为可执行程序路径。用 Compose 时将可执行程序命名为 `decode`，设置 `NAS_AI_PRO_VIDEO_RUNTIME_DIR`，再附加 `compose.pro-video.yml`。
+
+官方 RED、Sony 解码器需按授权自行提供。在目标平台用真实原片核对代理的画面、帧率、时长和音轨。 [Sony X-OCN 样片](https://pro.sony/en_BE/cinematography/cinematography-tips/x-ocn-burano-8k-downloads)
+
 ## 回滚
 
 1. 停止外部索引编排器，防止回滚期间继续提交任务。

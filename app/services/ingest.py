@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from app.config import Settings
 from app.database import Database
+from app.services.eagle_import import read_eagle_export
 from app.services.scanner import scan_library
 from app.services.workspaces import WorkspaceService
 
@@ -72,11 +73,33 @@ def collect_project_inbox(
     user_id: int | None,
     progress: Callable[[float, str], None],
     cancelled: Callable[[], bool],
+    *,
+    eagle_upload: str | None = None,
+    folder_id: int | None = None,
 ) -> dict[str, Any]:
     if not database.fetchone("SELECT id FROM projects WHERE id = ?", (project_id,)):
         raise ValueError("项目不存在")
-    inbox = project_inbox(settings, project_id)
+    if eagle_upload:
+        if len(eagle_upload) != 32 or any(char not in "0123456789abcdef" for char in eagle_upload):
+            raise ValueError("导入任务标识无效")
+        inbox = (settings.upload_root / "eagle-imports" / f"project-{project_id}" / eagle_upload).resolve()
+        if not inbox.is_relative_to(settings.upload_root) or not inbox.is_dir():
+            raise ValueError("待导入的素材包不存在")
+        if folder_id is not None and not database.fetchone(
+            "SELECT id FROM project_folders WHERE project_id = ? AND id = ?", (project_id, folder_id),
+        ):
+            raise ValueError("导入目标文件夹已移除")
+    else:
+        inbox = project_inbox(settings, project_id)
     extracted_packages = _extract_packages(inbox, settings.max_upload_bytes)
+    metadata = {}
+    excluded = set(extracted_packages)
+    for archive in extracted_packages:
+        if archive.suffix.lower() == ".eaglepack":
+            entries, sidecars = read_eagle_export(archive.with_name(f"{archive.stem}-import"))
+            metadata.update(entries)
+            excluded.update(sidecars)
+            excluded.update(path for path, entry in entries.items() if entry is None)
     library = database.fetchone("SELECT * FROM libraries WHERE path = ?", (str(settings.upload_root),))
     if not library:
         raise ValueError("上传空间媒体库不存在")
@@ -107,18 +130,27 @@ def collect_project_inbox(
         if cancelled():
             raise InterruptedError
         file_id = int(file["id"])
-        if Path(file["path"]).resolve() in extracted_packages:
+        source = Path(file["path"]).resolve()
+        if source in excluded:
             continue
         if file_id not in existing:
-            workspaces.create_asset(project_id, file, None, str(file["name"]), user_id)
+            entry = metadata.get(source)
+            if entry:
+                added += len(workspaces.import_asset(
+                    project_id, file, user_id, entry.title, folder_paths=entry.folder_paths,
+                    description=entry.description, rating=entry.rating, tags=entry.tags,
+                    colors=entry.colors, base_folder_id=folder_id,
+                ))
+            else:
+                added += len(workspaces.import_asset(project_id, file, user_id, str(file["name"]), base_folder_id=folder_id))
             existing.add(file_id)
-            added += 1
         if index and index % 100 == 0:
             progress(0.25 + 0.15 * index / max(1, len(files)), f"已整理 {index:,} 个入库文件")
     pending_ids = [
         int(file["id"])
         for file in files
         if file["status"] in {"pending", "partial", "error"} and not file["terminal_error"]
+        and Path(file["path"]).resolve() not in excluded
     ]
     progress(0.4, f"已加入 {added:,} 个项目素材")
     return {

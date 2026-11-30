@@ -413,6 +413,15 @@ CREATE TABLE IF NOT EXISTS projects (
 
 CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS project_nas_settings (
+    project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    all_members INTEGER NOT NULL DEFAULT 0,
+    exclude_ai INTEGER NOT NULL DEFAULT 0,
+    library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+    directory TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_project_nas_library ON project_nas_settings(library_id);
+
 CREATE TABLE IF NOT EXISTS project_members (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -465,11 +474,20 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS idx_assets_project_folder ON assets(project_id, folder_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(project_id, status, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS project_asset_tags (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    tag_key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY(asset_id, tag_key)
+);
+
 CREATE TABLE IF NOT EXISTS asset_versions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
     version_number INTEGER NOT NULL,
+    sort_order INTEGER,
+    archived_at TEXT,
     label TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     file_name TEXT NOT NULL,
@@ -494,6 +512,11 @@ CREATE TABLE IF NOT EXISTS asset_versions (
     UNIQUE(asset_id, version_number)
 );
 
+CREATE TABLE IF NOT EXISTS asset_palettes (
+    asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    colors_json TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_asset_versions_asset ON asset_versions(asset_id, version_number DESC);
 
 CREATE TABLE IF NOT EXISTS review_sessions (
@@ -508,6 +531,7 @@ CREATE TABLE IF NOT EXISTS review_sessions (
 
 CREATE TABLE IF NOT EXISTS review_comments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE,
     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     version_id INTEGER REFERENCES asset_versions(id) ON DELETE CASCADE,
     review_session_id INTEGER REFERENCES review_sessions(id) ON DELETE SET NULL,
@@ -562,6 +586,76 @@ CREATE TABLE IF NOT EXISTS share_links (
 );
 
 CREATE INDEX IF NOT EXISTS idx_share_links_project ON share_links(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS project_smart_folders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    filters_json TEXT NOT NULL,
+    UNIQUE(project_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS share_options (
+    share_id INTEGER PRIMARY KEY REFERENCES share_links(id) ON DELETE CASCADE,
+    options_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS share_logos (
+    share_id INTEGER PRIMARY KEY REFERENCES share_links(id) ON DELETE CASCADE,
+    image TEXT NOT NULL
+);
+
+-- Keep the object key until cleanup, even if its share is removed.
+CREATE TABLE IF NOT EXISTS share_video_cache (
+    object_key TEXT PRIMARY KEY,
+    backend TEXT NOT NULL,
+    share_id INTEGER NOT NULL,
+    version_id INTEGER NOT NULL,
+    quality TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    ready INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(backend, share_id, version_id, quality, fingerprint)
+);
+CREATE INDEX IF NOT EXISTS idx_share_video_cache_expiry ON share_video_cache(backend, expires_at);
+
+CREATE TABLE IF NOT EXISTS cloud_cache_objects (
+    object_key TEXT PRIMARY KEY,
+    backend TEXT NOT NULL,
+    version_id INTEGER NOT NULL,
+    quality TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    ready INTEGER NOT NULL DEFAULT 0,
+    idle_at TEXT,
+    UNIQUE(backend, version_id, quality, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS cloud_cache_links (
+    share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+    object_key TEXT NOT NULL REFERENCES cloud_cache_objects(object_key) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY(share_id, object_key)
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_cache_links_object ON cloud_cache_links(object_key);
+CREATE INDEX IF NOT EXISTS idx_cloud_cache_objects_cleanup ON cloud_cache_objects(backend, idle_at);
+
+CREATE VIEW IF NOT EXISTS excluded_project_files AS
+    SELECT av.file_id
+    FROM project_nas_settings p JOIN assets a ON a.project_id=p.project_id
+    JOIN asset_versions av ON av.asset_id=a.id
+    WHERE p.exclude_ai=1 AND av.file_id IS NOT NULL
+    UNION
+    SELECT f.id FROM project_nas_settings p JOIN files f ON f.library_id=p.library_id
+    WHERE p.exclude_ai=1 AND p.directory<>''
+      AND substr(f.path,1,length(rtrim(p.directory,'/')||'/'))=rtrim(p.directory,'/')||'/';
+
+CREATE TABLE IF NOT EXISTS project_capture_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -870,6 +964,8 @@ class Database:
                 row[1] for row in connection.execute("PRAGMA table_info(asset_versions)").fetchall()
             }
             for column, statement in {
+                "sort_order": "ALTER TABLE asset_versions ADD COLUMN sort_order INTEGER",
+                "archived_at": "ALTER TABLE asset_versions ADD COLUMN archived_at TEXT",
                 "look_status": (
                     "ALTER TABLE asset_versions ADD COLUMN look_status "
                     "TEXT NOT NULL DEFAULT 'not_requested'"
@@ -890,6 +986,11 @@ class Database:
                 connection.execute(
                     "ALTER TABLE review_comments ADD COLUMN visibility TEXT NOT NULL DEFAULT 'team'"
                 )
+            if "parent_id" not in comment_columns:
+                connection.execute(
+                    "ALTER TABLE review_comments ADD COLUMN parent_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE"
+                )
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_review_comment_parent ON review_comments(parent_id)")
             attachment_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(comment_attachments)").fetchall()
             }
@@ -1120,19 +1221,19 @@ class Database:
             # library_id：两个库根目录重叠（/photos 与 /photos/2024）时同 path 命中已有行走
             # UPDATE 分支，与旧逐条 SELECT（WHERE path=?）时代的全局命中行为一致。
             paths = sorted({str(values["path"]) for values in values_list})
-            existing_by_path: dict[str, tuple[int, Any, Any]] = {}
+            existing_by_path: dict[str, tuple[int, Any, Any, str, str]] = {}
             for start in range(0, len(paths), 900):  # SQLite 单条语句变量上限 999，留余量分批
                 batch = paths[start:start + 900]
                 placeholders = ",".join("?" for _ in batch)
                 for row in connection.execute(
-                    f"SELECT id, path, size, mtime_ns FROM files WHERE path IN ({placeholders})",
+                    f"SELECT id, path, size, mtime_ns, kind, status FROM files WHERE path IN ({placeholders})",
                     batch,
                 ):
-                    existing_by_path[str(row["path"])] = (int(row["id"]), row["size"], row["mtime_ns"])
+                    existing_by_path[str(row["path"])] = (int(row["id"]), row["size"], row["mtime_ns"], row["kind"], row["status"])
             unchanged: list[tuple[Any, ...]] = []
             for values in values_list:
                 existing = existing_by_path.get(values["path"])
-                changed = not existing or existing[1] != values["size"] or existing[2] != values["mtime_ns"]
+                changed = not existing or existing[1:4] != (values["size"], values["mtime_ns"], values["kind"]) or existing[4] == "missing"
                 if existing and changed:
                     connection.execute(
                         """UPDATE files SET library_id = ?, relative_path = ?, name = ?, extension = ?, kind = ?,
@@ -1150,7 +1251,12 @@ class Database:
                         ),
                     )
                     connection.execute("DELETE FROM similarity_group_files WHERE file_id = ?", (existing[0],))
-                    existing_by_path[values["path"]] = (existing[0], values["size"], values["mtime_ns"])
+                    if existing[3] == "other" and values["kind"] in {"image", "video"}:
+                        connection.execute(
+                            "UPDATE asset_versions SET kind=?, mime_type=? WHERE file_id=? AND kind='other'",
+                            (values["kind"], values["mime_type"], existing[0]),
+                        )
+                    existing_by_path[values["path"]] = (existing[0], values["size"], values["mtime_ns"], values["kind"], "pending")
                     results.append((existing[0], True))
                 elif existing:
                     # 未变文件只刷 scan_token，收集起来一次 executemany，不再逐行 UPDATE
@@ -1169,7 +1275,7 @@ class Database:
                         ),
                     )
                     new_id = int(cursor.lastrowid)
-                    existing_by_path[values["path"]] = (new_id, values["size"], values["mtime_ns"])
+                    existing_by_path[values["path"]] = (new_id, values["size"], values["mtime_ns"], values["kind"], "pending")
                     results.append((new_id, True))
             if unchanged:
                 connection.executemany(
@@ -1191,7 +1297,9 @@ class Database:
 
     def mark_missing_files(self, library_id: int, scan_token: str) -> list[int]:
         existing = self.fetchall(
-            "SELECT id FROM files WHERE library_id = ? AND scan_token != ?",
+            """SELECT f.id, EXISTS(SELECT 1 FROM project_nas_settings n WHERE n.library_id=f.library_id
+                AND n.directory<>'' AND substr(f.path,1,length(rtrim(n.directory,'/')||'/'))=rtrim(n.directory,'/')||'/') AS retain
+               FROM files f WHERE f.library_id=? AND f.scan_token!=? AND f.status<>'missing'""",
             (library_id, scan_token),
         )
         missing_ids = [row["id"] for row in existing]
@@ -1202,9 +1310,22 @@ class Database:
                 batch = missing_ids[start:start + 500]
                 placeholders = ",".join("?" for _ in batch)
                 connection.execute(f"DELETE FROM files_fts WHERE rowid IN ({placeholders})", batch)
-                connection.execute(f"DELETE FROM files WHERE id IN ({placeholders})", batch)
+            connection.executemany("UPDATE files SET status='missing' WHERE id=?", ((row["id"],) for row in existing if row["retain"]))
+            connection.executemany("DELETE FROM files WHERE id=?", ((row["id"],) for row in existing if not row["retain"]))
             self._refresh_similarity_groups(connection)
         return [int(file_id) for file_id in missing_ids]
+
+    def ai_excluded(self, file_id: int) -> bool:
+        return bool(self.fetchone("SELECT 1 AS present FROM excluded_project_files WHERE file_id=? LIMIT 1", (file_id,)))
+
+    def has_ai_exclusions(self) -> bool:
+        return bool(self.fetchone("SELECT 1 AS present FROM project_nas_settings WHERE exclude_ai=1 LIMIT 1"))
+
+    def allowed_index_files(self, file_ids: list[int]) -> list[int]:
+        if not self.has_ai_exclusions():
+            return file_ids
+        excluded = {row["file_id"] for row in self.fetchall("SELECT file_id FROM excluded_project_files")}
+        return [file_id for file_id in file_ids if file_id not in excluded]
 
     def pending_file_ids(
         self,
@@ -1213,7 +1334,7 @@ class Database:
         kind: str = "",
         order: str = "balanced",
     ) -> list[int]:
-        clauses = ["status = 'pending'"]
+        clauses = ["status = 'pending'", "id NOT IN (SELECT file_id FROM excluded_project_files)"]
         params: list[Any] = []
         if library_id is not None:
             clauses.append("library_id = ?")
@@ -1244,15 +1365,16 @@ class Database:
     def pending_summary(self) -> dict[str, Any]:
         total = self.fetchone(
             """SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes
-               FROM files WHERE status = 'pending'"""
+               FROM files WHERE status = 'pending' AND id NOT IN (SELECT file_id FROM excluded_project_files)"""
         ) or {"count": 0, "bytes": 0}
         kinds = self.fetchall(
             """SELECT kind, COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes
-               FROM files WHERE status = 'pending' GROUP BY kind ORDER BY count DESC"""
+               FROM files WHERE status = 'pending' AND id NOT IN (SELECT file_id FROM excluded_project_files) GROUP BY kind ORDER BY count DESC"""
         )
         libraries = self.fetchall(
             """SELECT l.id, l.name, COUNT(f.id) AS count, COALESCE(SUM(f.size), 0) AS bytes
                FROM libraries l LEFT JOIN files f ON f.library_id = l.id AND f.status = 'pending'
+                 AND f.id NOT IN (SELECT file_id FROM excluded_project_files)
                GROUP BY l.id ORDER BY l.name COLLATE NOCASE"""
         )
         return {"total": int(total["count"]), "bytes": int(total["bytes"]), "kinds": kinds, "libraries": libraries}
@@ -1262,6 +1384,7 @@ class Database:
             rows = self.fetchall(
                 """SELECT f.id FROM files f LEFT JOIN caption_upgrade_attempts a ON a.file_id = f.id
                    WHERE f.kind = 'image' AND f.status IN ('ready', 'partial') AND f.ai_caption != ''
+                   AND f.id NOT IN (SELECT file_id FROM excluded_project_files)
                    AND COALESCE(json_extract(f.metadata_json, '$.caption_version'), 0) < 4
                    AND (a.file_id IS NULL OR (a.terminal = 0 AND (a.next_retry_at IS NULL OR a.next_retry_at <= ?)))
                    ORDER BY COALESCE(a.attempts, 0), f.mtime_ns DESC, f.id LIMIT ?""",
@@ -1270,6 +1393,7 @@ class Database:
         except sqlite3.OperationalError:
             rows = self.fetchall(
                 """SELECT id FROM files WHERE kind = 'image' AND status = 'ready' AND ai_caption != ''
+                   AND id NOT IN (SELECT file_id FROM excluded_project_files)
                    ORDER BY mtime_ns DESC, id LIMIT ?""",
                 (max(1, int(limit)),),
             )
@@ -1376,6 +1500,7 @@ class Database:
         try:
             row = self.fetchone(
                 """SELECT COUNT(*) AS count FROM files WHERE kind = 'image' AND status IN ('ready', 'partial')
+                   AND id NOT IN (SELECT file_id FROM excluded_project_files)
                    AND ai_caption != '' AND COALESCE(json_extract(metadata_json, '$.caption_version'), 0) < 4"""
             )
         except sqlite3.OperationalError:
@@ -1388,6 +1513,7 @@ class Database:
         now = utc_now()
         rows = self.fetchall(
             """SELECT id FROM files WHERE status IN ('partial', 'error')
+               AND id NOT IN (SELECT file_id FROM excluded_project_files)
                AND terminal_error = 0 AND (next_retry_at IS NULL OR next_retry_at <= ?)
                ORDER BY CASE
                  WHEN manual_caption != '' THEN 0

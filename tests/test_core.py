@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import io
 import os
 import shutil
 import sqlite3
@@ -396,6 +397,72 @@ class CoreTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp.cleanup()
+
+    def test_document_preview_bounds_reads_and_keeps_office_values(self) -> None:
+        from docx import Document
+        from xlsxwriter import Workbook
+        from app.services.document_preview import MAX_TEXT_BYTES, document_preview
+
+        word = self.library_path / "preview.docx"
+        doc = Document()
+        doc.add_paragraph("第一段")
+        doc.add_paragraph("第二段")
+        doc.save(word)
+        self.assertEqual(document_preview(word)["sections"][0]["text"], "第一段\n第二段")
+
+        workbook = self.library_path / "preview.xlsx"
+        with Workbook(workbook) as file:
+            sheet = file.add_worksheet("交付清单")
+            sheet.write_row(0, 0, ["原始文件", "", 42])
+            sheet.write_formula(1, 2, "=40+2", None, 42)
+            sheet.write_string(60, 20, "预览宽度以外")
+            hidden = file.add_worksheet("隐藏")
+            hidden.write(0, 0, "不可见的工作表")
+            hidden.hide()
+        preview = document_preview(workbook)
+        self.assertTrue(preview["truncated"])
+        self.assertEqual(preview["sections"], [{
+            "label": "交付清单",
+            "rows": [{"number": "1", "cells": ["原始文件", "", "42"]}, {"number": "2", "cells": ["", "", "42"]}],
+        }])
+
+        text = self.library_path / "notes.html"
+        text.write_bytes(b"<script>test</script>" + b"x" * MAX_TEXT_BYTES)
+        preview = document_preview(text)
+        self.assertTrue(preview["truncated"])
+        self.assertEqual(len(preview["sections"][0]["text"]), MAX_TEXT_BYTES)
+        self.assertTrue(preview["sections"][0]["text"].startswith("<script>"))
+
+        invalid = self.library_path / "broken.pptx"
+        invalid.write_bytes(b"not an Office document")
+        self.assertEqual(document_preview(invalid), {"state": "unavailable"})
+
+    def test_project_nas_rebind_keeps_review_after_parent_scan(self) -> None:
+        workspace = WorkspaceService(self.database)
+        project_id = workspace.create_project("目录联动", "", "#7c8cff", None)["id"]
+        root = self.library_path.resolve()
+        self.database.execute("UPDATE libraries SET path=? WHERE id=?", (str(root), self.library["id"]))
+        source = root / "旧目录"
+        target = root / "新目录"
+        source.mkdir()
+        document = source / "备忘.txt"
+        document.write_text("保留已有审阅", encoding="utf-8")
+        workspace.update_nas_settings(project_id, source, False, False)
+        scan_library(self.database, self.library, lambda *_: None, lambda: False)
+        workspace.import_nas_files(project_id, workspace.nas_settings(project_id), lambda: False)
+        asset = workspace.list_assets(project_id)["items"][0]
+        version_id = asset["cover_version_id"]
+        self.database.execute(
+            """INSERT INTO review_comments(asset_id,version_id,body,created_at,updated_at)
+               VALUES(?,?,?,'2026-11-21','2026-11-21')""", (asset["id"], version_id, "保留旧批注"),
+        )
+        source.rename(target)
+        scan_library(self.database, self.library, lambda *_: None, lambda: False)
+        self.assertEqual(workspace.update_nas_settings(project_id, target, False, True), 1)
+        self.assertEqual(workspace.version(version_id)["file_id"], asset["file_id"])
+        self.assertEqual(self.database.get_file(asset["file_id"])["path"], str(target / document.name))
+        self.assertEqual(self.database.fetchone("SELECT body FROM review_comments WHERE version_id=?", (version_id,))["body"], "保留旧批注")
+        self.assertTrue(self.database.ai_excluded(asset["file_id"]))
 
     def test_incremental_scan_and_search_chinese(self) -> None:
         document = self.library_path / "装修记录.txt"
@@ -1552,6 +1619,16 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(chunks[0]["source_label"], "第 1 页")
         self.assertIn("发票金额一百元", chunks[0]["content"])
 
+    @unittest.skipUnless(shutil.which("pdftoppm"), "Poppler is required")
+    def test_pdf_compatible_design_renders_to_staged_thumbnail(self) -> None:
+        design = self.library_path / "cover.ai"
+        Image.new("RGB", (160, 120), "#287660").save(design, "PDF")
+        thumbnail = Path(self.temp.name) / "cover.preview.jpg"
+        create_thumbnail(design, thumbnail, "image", 1600)
+        with Image.open(thumbnail) as rendered:
+            self.assertEqual(rendered.format, "JPEG")
+            self.assertGreater(rendered.getpixel((10, 10))[1], 90)
+
     def test_failed_task_can_be_reset(self) -> None:
         task_id = self.database.create_task("analyze_duplicates", {})
         self.database.fail_task(task_id, "temporary")
@@ -2074,6 +2151,103 @@ class APITests(unittest.TestCase):
     def tearDown(self) -> None:
         # 匿名 owner 兜底只在 users 表为空时生效，每个用例结束后清掉测试账号避免相互影响
         state.database.execute("DELETE FROM users")
+
+    def test_office_preview_is_shared_across_library_project_and_customer(self) -> None:
+        folder = SCAN_ROOT / f"shared-office-{time.time_ns()}"
+        folder.mkdir()
+        source = folder / "draft.docx"
+        source.write_bytes(b"broken Office fixture")
+        library = state.database.create_library("Office 入口复用", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        file = state.database.fetchone("SELECT * FROM files WHERE path=?", (str(source.resolve()),))
+        project = state.workspaces.create_project("预览复用", "", "#7c8cff", None)
+        asset = state.workspaces.create_asset(project["id"], file, None, source.name, None)
+        _, token = state.workspaces.create_share(
+            project["id"], None, "客户预览", "", None, False, False, False, "", "", None,
+        )
+        library_url = f"/api/files/{file['id']}/ticket?include_document_preview=true"
+        project_url = f"/api/asset-versions/{asset['cover_version_id']}/ticket?auto_prepare=true"
+        public_url = f"/api/public/shares/{token}"
+        with patch.object(state.tasks, "_enqueue", new=AsyncMock()) as enqueue:
+            self.assertEqual(self.client.post(library_url).json()["preview_status"], "processing")
+            self.assertEqual(self.client.post(project_url).json()["preview_status"], "processing")
+            public = self.client.post(public_url, json={"access_code": ""}).json()
+            self.assertEqual(public["assets"][0]["versions"][0]["preview_status"], "processing")
+            self.assertEqual(enqueue.await_count, 1)
+            task_id = enqueue.await_args.args[2]
+            state.database.execute("UPDATE tasks SET status='failed' WHERE id=?", (task_id,))
+            self.assertEqual(self.client.post(library_url).json()["preview_status"], "error")
+            self.assertEqual(self.client.post(project_url).json()["preview_status"], "error")
+            public = self.client.post(public_url, json={"access_code": ""}).json()
+            self.assertEqual(public["assets"][0]["versions"][0]["preview_status"], "error")
+            self.assertEqual(enqueue.await_count, 1)
+            self.assertEqual(self.client.post(f"/api/tasks/{task_id}/retry").status_code, 202)
+            self.assertEqual(self.client.post(project_url).json()["preview_status"], "processing")
+            self.assertEqual(enqueue.await_count, 2)
+            state.database.execute("UPDATE tasks SET status='failed' WHERE id=?", (task_id,))
+            source.write_bytes(b"replacement Office fixture with changed size")
+            self.assertEqual(self.client.post(project_url).json()["preview_status"], "processing")
+            self.assertEqual(self.client.post(library_url).json()["preview_status"], "processing")
+            self.assertEqual(enqueue.await_count, 3)
+        state.workspaces.delete_project(project["id"])
+
+    def test_automatic_office_preview_reuses_task_and_stops_retrying_errors(self) -> None:
+        from app.services.office_preview import office_pdf_path
+        folder = SCAN_ROOT / f"automatic-office-{time.time_ns()}"
+        folder.mkdir()
+        source = folder / "draft.docx"
+        source.write_bytes(b"broken Office fixture")
+        library = state.database.create_library("Office 自动预览", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        file = state.database.fetchone("SELECT * FROM files WHERE path=?", (str(source.resolve()),))
+        project = state.workspaces.create_project("预览任务", "", "#7c8cff", None)
+        asset = state.workspaces.create_asset(project["id"], file, None, source.name, None)
+        url = f"/api/asset-versions/{asset['cover_version_id']}/ticket?auto_prepare=true"
+        with patch.object(state.tasks, "_enqueue", new=AsyncMock()):
+            first = self.client.post(url)
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.json()["preview_status"], "processing")
+            second = self.client.post(url)
+            self.assertEqual(second.json()["preview_status"], "processing")
+            tasks = state.database.fetchall(
+                "SELECT id FROM tasks WHERE type='office_preview' AND json_extract(payload_json,'$.version_id')=?",
+                (asset["cover_version_id"],),
+            )
+            self.assertEqual(len(tasks), 1)
+            state.database.execute("UPDATE tasks SET status='failed' WHERE id=?", (tasks[0]["id"],))
+            failed = self.client.post(url)
+            self.assertEqual(failed.json()["preview_status"], "error")
+            self.assertEqual(state.database.fetchone(
+                "SELECT count(*) c FROM tasks WHERE type='office_preview' AND json_extract(payload_json,'$.version_id')=?",
+                (asset["cover_version_id"],),
+            )["c"], 1)
+        self.assertFalse(office_pdf_path(settings, source).exists())
+        state.workspaces.delete_project(project["id"])
+
+    def test_cloud_cache_controls_update_existing_share_and_retention(self) -> None:
+        created = self.client.post("/api/projects", json={"name": "云缓存控制"})
+        self.assertEqual(created.status_code, 201)
+        project_id = created.json()["id"]
+        share, _ = state.workspaces.create_share(
+            project_id, None, "已分享", "", None, False, False, False, "", "", None,
+            {"cloud_quality": "480p", "cloud_revision": "previous"},
+        )
+        cache = state.tasks.share_cloud_cache
+        previous = cache.retention_days()
+        try:
+            with patch.object(cache, "purge", return_value=0):
+                settings_response = self.client.put("/api/settings/cloud-cache", json={"idle_days": 7})
+                self.assertEqual(settings_response.status_code, 200)
+                self.assertEqual(settings_response.json()["idle_days"], 7)
+                disabled = self.client.put(f"/api/shares/{share['id']}/cloud-cache", json={"quality": ""})
+                self.assertEqual(disabled.status_code, 200)
+            options = state.workspaces.share_options(share["id"])
+            self.assertEqual(options["cloud_quality"], "")
+            self.assertNotEqual(options["cloud_revision"], "previous")
+            self.assertEqual(self.client.post(f"/api/shares/{share['id']}/cloud-cache").status_code, 409)
+        finally:
+            state.database.set_setting("share_cache_idle_days", previous)
+            state.workspaces.delete_project(project_id)
 
     def test_health_and_static_frontend(self) -> None:
         health = self.client.get("/api/health")
@@ -2637,6 +2811,73 @@ class APITests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertIn("已有索引任务", response.json()["detail"])
 
+    def test_project_assets_combine_filters_and_batch_update_atomically(self) -> None:
+        project_id = state.workspaces.create_project("组合筛选", "", "#7c8cff", None)["id"]
+        foreign_project_id = state.workspaces.create_project("其他项目", "", "#7c8cff", None)["id"]
+        folder_id = state.workspaces.create_folder(project_id, "已筛选", None)["id"]
+        library_id = state.database.create_library("筛选元数据", str(TEST_ROOT / "project-filter-fixture"))["id"]
+        video_id = state.database.execute(
+            """INSERT INTO files(library_id, path, relative_path, name, kind, width, height, duration, created_at, updated_at)
+               VALUES (?, ?, 'shot.mp4', 'shot.mp4', 'video', 1080, 1920, 12, '', '')""",
+            (library_id, str(TEST_ROOT / "project-filter-fixture" / "shot.mp4")),
+        )
+        video = state.database.get_file(video_id)
+        one = state.workspaces.create_asset(project_id, video, folder_id, "镜头 A", None)["id"]
+        two = state.workspaces.create_asset(project_id, video, folder_id, "镜头 B", None)["id"]
+        outsider = state.workspaces.create_asset(foreign_project_id, video, None, "镜头 C", None)["id"]
+        state.database.execute("UPDATE assets SET rating = 4, description = '保留描述' WHERE id = ?", (one,))
+        path = f"/api/projects/{project_id}/assets"
+
+        first = self.client.get(path, params={"limit": 1, "sort": "name"}).json()
+        second = self.client.get(path, params={"limit": 1, "offset": 1, "sort": "name"}).json()
+        self.assertEqual((first["total"], first["items"][0]["id"], second["items"][0]["id"]), (2, one, two))
+        for asset_ids, status in (([one, outsider], "review"), ([one], "unknown")):
+            with self.subTest(asset_ids=asset_ids, status=status):
+                rejected = self.client.patch(path + "/batch", json={
+                    "asset_ids": asset_ids, "status": status, "add_tags": ["不可写入"],
+                })
+                self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(state.workspaces.asset_detail(one)["status"], "draft")
+        self.assertEqual(self.client.get(path, params={"tag": "不可写入"}).json()["total"], 0)
+
+        changed = self.client.patch(path + "/batch", json={
+            "asset_ids": [one, two, one], "status": "review", "add_tags": ["夜景", "B Roll", "b roll"],
+        })
+        self.assertEqual(changed.json(), {"selected": 2, "updated": 2})
+        appended = self.client.patch(path + "/batch", json={"asset_ids": [one], "add_tags": ["候选"]})
+        self.assertEqual(appended.json(), {"selected": 1, "updated": 1})
+        retried = self.client.patch(path + "/batch", json={"asset_ids": [one], "status": "review", "add_tags": ["b roll"]})
+        self.assertEqual(retried.json(), {"selected": 1, "updated": 0})
+        matching = self.client.get(path, params={
+            "folder_id": folder_id, "status": "review", "q": "镜头", "kind": "video", "min_rating": 4,
+            "min_short_edge": 1080, "min_duration": 10, "max_duration": 15, "tag": ["夜景", "b roll"],
+        })
+        self.assertEqual(matching.status_code, 200)
+        self.assertEqual(matching.json()["total"], 1)
+        item = matching.json()["items"][0]
+        self.assertEqual((item["id"], item["tags"], item["description"]), (one, ["B Roll", "候选", "夜景"], "保留描述"))
+        self.assertEqual(self.client.get(path, params={"min_duration": 15, "max_duration": 10}).status_code, 400)
+        self.assertEqual(self.client.get(f"/api/projects/{project_id}").json()["asset_status_counts"], {"review": 2})
+
+    def test_project_asset_batch_respects_project_member_role(self) -> None:
+        from app.security import hash_password, token_digest
+
+        project = state.workspaces.create_project("批量权限", "", "#7c8cff", None)
+        upload = self.client.post("/api/uploads", content=b"fixture", headers={"X-Filename": "batch-permission.txt"})
+        asset = state.workspaces.create_asset(project["id"], upload.json()["file"], None, "参考素材", None)
+        member = state.database.create_user("batch-member", "素材成员", hash_password("test-password-only"), "member", [])
+        state.workspaces.set_member(project["id"], member["id"], "viewer")
+        bearer = "batch-permission-test-session"
+        state.database.create_session(member["id"], token_digest(bearer), (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        headers = {"Authorization": f"Bearer {bearer}"}
+        path = f"/api/projects/{project['id']}/assets"
+        payload = {"asset_ids": [asset["id"]], "add_tags": ["项目共享"]}
+        self.assertEqual(self.client.patch(path + "/batch", headers=headers, json=payload).status_code, 403)
+        state.workspaces.set_member(project["id"], member["id"], "editor")
+        self.assertEqual(self.client.patch(path + "/batch", headers=headers, json=payload).json()["updated"], 1)
+        state.workspaces.set_member(project["id"], member["id"], "viewer")
+        self.assertEqual(self.client.get(path, headers=headers).json()["items"][0]["tags"], ["项目共享"])
+
     def test_project_share_supports_pagination_beyond_first_page(self) -> None:
         upload = self.client.post(
             "/api/uploads",
@@ -2680,6 +2921,237 @@ class APITests(unittest.TestCase):
             {first.json()["assets"][0]["title"], second.json()["assets"][0]["title"]},
             {"第一页素材", "第二页素材"},
         )
+
+    def test_project_curated_shares_enforce_live_scope_and_field_visibility(self) -> None:
+        project_id = state.workspaces.create_project("精选分享", "内部项目说明", "#7c8cff", None)["id"]
+        folder = state.workspaces.create_folder(project_id, "交付素材", None)["id"]
+        child = state.workspaces.create_folder(project_id, "第二轮", folder)["id"]
+        uploaded = self.client.post("/api/uploads", content=b"review", headers={"X-Filename": "curated-share.txt"})
+        file = uploaded.json()["file"]
+        saved = self.client.post(f"/api/projects/{project_id}/smart-folders", json={
+            "name": "已通过", "filters": {"status": "approved", "folder_id": child, "tags": ["待交付"]},
+        })
+        self.assertEqual(saved.status_code, 201)
+        kept = state.workspaces.create_asset(project_id, file, None, "要交付", None)["id"]
+        excluded = state.workspaces.create_asset(project_id, file, None, "拒绝交付", None)["id"]
+        workspace_url = f"/api/projects/{project_id}"
+        assets_url = workspace_url + "/assets"
+        self.assertEqual(self.client.get(assets_url, params={"smart_folder_id": saved.json()["id"]}).json()["total"], 0)
+        changed = self.client.patch(assets_url + "/batch", json={
+            "asset_ids": [kept], "folder_id": child, "add_tags": ["待交付", "保留"], "status": "approved",
+        })
+        self.assertEqual(changed.json()["updated"], 1)
+        state.database.execute("UPDATE assets SET description = '内部说明' WHERE id = ?", (kept,))
+        for scope in ({"asset_ids": [kept]}, {"folder_id": folder}, {"smart_folder_id": saved.json()["id"]}):
+            create = self.client.post(workspace_url + "/shares", json={
+                "name": "客户选片", "visible_fields": ["tags"], "can_download": True, **scope,
+            })
+            self.assertEqual(create.status_code, 201)
+            public_url = f"/api/public/shares/{create.json()['token']}"
+            data = self.client.post(public_url, json={}).json()
+            self.assertEqual([item["id"] for item in data["assets"]], [kept])
+            self.assertEqual(data["share"]["project_description"], "")
+            item = data["assets"][0]
+            self.assertEqual(set(item), {"id", "title", "tags", "versions", "comments"})
+            self.assertNotIn("notes", item["versions"][0])
+            self.assertNotIn(file["name"], item["versions"][0]["file_name"])
+            self.assertEqual(self.client.post(public_url, json={"asset_id": excluded}).status_code, 404)
+            self.assertEqual(self.client.post(public_url + "/comments", json={
+                "asset_id": excluded, "guest_name": "客户", "body": "范围之外",
+            }).status_code, 404)
+        download = item["versions"][0]["download_url"]
+        cleared = self.client.patch(assets_url + "/batch", json={
+            "asset_ids": [kept], "remove_tags": ["待交付"], "folder_id": None,
+        })
+        self.assertEqual(cleared.json()["updated"], 1)
+        self.assertEqual(self.client.post(public_url, json={}).json()["assets"], [])
+        self.assertEqual(self.client.get(download).status_code, 403)
+        page = self.client.get(assets_url).json()
+        updated = next(row for row in page["items"] if row["id"] == kept)
+        self.assertIsNone(updated["folder_id"])
+        self.assertEqual(updated["tags"], ["保留"])
+
+    def test_share_can_pin_a_version_and_set_customer_branding(self) -> None:
+        import base64
+
+        project = state.workspaces.create_project("指定交付版本", "", "#7c8cff", None)
+        uploaded = self.client.post("/api/uploads", content=b"release", headers={"X-Filename": "pinned-release.txt"})
+        file = uploaded.json()["file"]
+        asset = state.workspaces.create_asset(project["id"], file, None, "客户版", None)
+        foreign = state.workspaces.create_asset(project["id"], file, None, "另一素材", None)
+        path = f"/api/projects/{project['id']}/shares"
+        logo = io.BytesIO()
+        Image.new("RGB", (80, 40), "#345678").save(logo, format="PNG")
+        data = {
+            "name": "交付",
+            "asset_id": asset["id"],
+            "version_id": asset["cover_version_id"],
+            "access_code": "delivery-code",
+            "share_origin": "https://review.example.com",
+            "brand_name": "品牌",
+            "brand_color": "#345678",
+            "brand_logo": base64.b64encode(logo.getvalue()).decode(),
+        }
+        for invalid, status in (
+            ({"version_id": foreign["cover_version_id"]}, 409),
+            ({"can_view_versions": True}, 400),
+            ({"share_origin": "https://review.example.com/invalid"}, 400),
+            ({"brand_logo": base64.b64encode(b"<svg/>").decode()}, 400),
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.client.post(path, json=data | invalid).status_code, status)
+        share = self.client.post(path, json=data)
+        self.assertEqual(share.status_code, 201, share.text)
+        share = share.json()
+        self.assertEqual(share["public_url"], "https://review.example.com" + share["url"])
+        self.assertTrue(share["qr_image"].startswith("data:image/png;base64,"))
+
+        next_version = state.workspaces.add_version(asset["id"], file, "内部修订", "", None)
+        public_url = f"/api/public/shares/{share['token']}"
+        self.assertEqual(self.client.post(public_url, json={}).status_code, 401)
+        public = self.client.post(public_url, json={"access_code": "delivery-code"}).json()
+        self.assertEqual([item["id"] for item in public["assets"][0]["versions"]], [asset["cover_version_id"]])
+        self.assertEqual(public["share"]["brand_name"], "品牌")
+        self.assertEqual(public["share"]["brand_color"], "#345678")
+        self.assertTrue(public["share"]["brand_logo"].startswith("data:image/png;base64,"))
+        comment = {"asset_id": asset["id"], "access_code": "delivery-code", "body": "确认", "guest_name": "客户"}
+        self.assertEqual(self.client.post(public_url + "/comments", json=comment | {"version_id": next_version["id"]}).status_code, 404)
+        posted = self.client.post(public_url + "/comments", json=comment)
+        self.assertEqual(posted.json()["version_id"], asset["cover_version_id"])
+
+    def test_project_timed_review_exports_use_version_fps_and_start(self) -> None:
+        from xml.etree import ElementTree
+        project_id = state.workspaces.create_project("剪辑导出", "", "#7c8cff", None)["id"]
+        upload = self.client.post("/api/uploads", content=b"marker fixture", headers={"X-Filename": "version-A.mp4"})
+        file = upload.json()["file"]
+        state.database.execute(
+            """UPDATE files SET duration = 10, metadata_json = '{"frame_rate":29.97}' WHERE id = ?""",
+            (file["id"],),
+        )
+        asset = state.workspaces.create_asset(project_id, state.database.get_file(file["id"]), None, "客户 & 样片", None)
+        state.workspaces.add_comment(asset["id"], asset["cover_version_id"], "在 2 秒处 & 保留转场", "range",
+                                     2, 3, None, None, [], "team", None, "客户")
+        path = f"/api/projects/{project_id}/review-export"
+        options = {"timeline_start": "01:00:00:00", "drop_frame": "true"}
+        xml = self.client.get(path, params=options | {"format": "premiere"})
+        self.assertEqual(xml.status_code, 200)
+        sequence = ElementTree.fromstring(xml.content).find("sequence")
+        self.assertEqual(sequence.findtext("rate/timebase"), "30")
+        self.assertEqual(sequence.findtext("rate/ntsc"), "TRUE")
+        self.assertEqual(sequence.findtext("timecode/string"), "01:00:00;00")
+        self.assertEqual(sequence.findtext("marker/in"), "60")
+        self.assertEqual(sequence.findtext("marker/out"), "90")
+        edl = self.client.get(path, params=options | {"format": "edl"})
+        self.assertEqual(edl.status_code, 200)
+        self.assertIn("01:00:02;00 01:00:03;00", edl.text)
+        self.assertIn("|D:30", edl.text)
+        second = state.workspaces.add_version(asset["id"], state.database.get_file(file["id"]), "重剪", "", None)
+        state.workspaces.add_comment(asset["id"], second["id"], "新版", "point", 5, None, None, None, [], "team", None)
+        package = self.client.get(path, params={"format": "edl"})
+        self.assertEqual(package.headers["Content-Type"], "application/zip")
+        with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
+            self.assertEqual(len(archive.namelist()), 2)
+
+    def test_review_reply_visibility_and_filtered_exports(self) -> None:
+        project_id = state.workspaces.create_project("评论回复验收", "", "#7c8cff", None)["id"]
+        uploaded = self.client.post("/api/uploads", content=b"sample", headers={"X-Filename": "review-thread.txt"})
+        asset = state.workspaces.create_asset(project_id, uploaded.json()["file"], None, "审阅素材", None)
+        asset_id, version_id = asset["id"], asset["cover_version_id"]
+        endpoint = f"/api/assets/{asset_id}/comments"
+        root = {"version_id": version_id, "x": 0.4, "y": 0.6}
+        internal = self.client.post(endpoint, json=root | {"body": "仅内部的意见"}).json()
+        external = self.client.post(endpoint, json=root | {"body": "对外的主意见", "visibility": "external"}).json()
+        share = self.client.post(f"/api/projects/{project_id}/shares", json={
+            "name": "客户链接", "asset_id": asset_id, "can_comment": True,
+        }).json()
+        public = f"/api/public/shares/{share['token']}"
+        reply = {"asset_id": asset_id, "version_id": version_id, "guest_name": "客户", "body": "客户已补充"}
+        self.assertEqual(self.client.post(public + "/comments", json=reply | {"parent_id": internal["id"]}).status_code, 409)
+        posted = self.client.post(public + "/comments", json=reply | {"parent_id": external["id"]})
+        self.assertEqual(posted.status_code, 201, posted.text)
+        self.assertIsNone(posted.json()["x"])
+        self.assertEqual(posted.json()["parent_id"], external["id"])
+        self.assertEqual(self.client.put(f"/api/comments/{external['id']}/resolve", json={"resolved": True}).status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/comments/{external['id']}").status_code, 409)
+        comments = self.client.post(public, json={}).json()["assets"][0]["comments"]
+        self.assertEqual([item["id"] for item in comments], [external["id"], posted.json()["id"]])
+        exported = self.client.get(f"/api/projects/{project_id}/review-export", params={
+            "asset_id": asset_id, "version_id": version_id, "status": "resolved",
+        })
+        self.assertEqual(exported.status_code, 200, exported.text)
+        self.assertIn("对外的主意见", exported.text)
+        self.assertIn("客户已补充", exported.text)
+        self.assertNotIn("仅内部的意见", exported.text)
+
+    def test_project_status_removal_requires_explicit_migration(self) -> None:
+        project_id = state.workspaces.create_project("状态配置验收", "", "#7c8cff", None)["id"]
+        uploaded = self.client.post("/api/uploads", content=b"sample", headers={"X-Filename": "status-migration.txt"})
+        file = uploaded.json()["file"]
+        asset = state.workspaces.create_asset(project_id, file, None, "已有素材", None)
+        endpoint = f"/api/projects/{project_id}/statuses"
+        payload = {"items": [{"key": "checking", "name": "校对", "color": "#174d77"}]}
+        self.assertEqual(self.client.put(endpoint, json=payload).status_code, 400)
+        self.assertEqual(state.workspaces.asset_detail(asset["id"])["status"], "draft")
+        response = self.client.put(endpoint, json=payload | {"replacement_status": "checking"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(state.workspaces.asset_detail(asset["id"])["status"], "checking")
+        self.assertEqual(state.workspaces.create_asset(project_id, file, None, "新素材", None)["status"], "checking")
+
+    def test_project_capture_key_only_uploads_to_issuing_project_and_can_be_revoked(self) -> None:
+        from app.security import hash_password, token_digest
+        user = state.database.create_user("clipper-test", "采集账号", hash_password("test-password-only"), "member", [])
+        project = state.workspaces.create_project("关键素材", "", "#7c8cff", user["id"])
+        other = state.workspaces.create_project("独立素材", "", "#7c8cff", None)
+        session = "clipper-test-session"
+        state.database.create_session(user["id"], token_digest(session), (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        auth = {"Authorization": f"Bearer {session}"}
+        path = f"/api/projects/{project['id']}/capture-keys"
+        created = self.client.post(path, headers=auth, json={})
+        self.assertEqual(created.status_code, 201)
+        key = created.json()
+        capture = {"Authorization": f"Bearer {key['token']}", "X-Filename": "clipper-test.png"}
+        self.assertEqual(self.client.get(path, headers=capture).status_code, 401)
+        png = io.BytesIO()
+        Image.new("RGB", (32, 32)).save(png, "PNG")
+        result = self.client.post("/api/capture/images", headers=capture, content=png.getvalue())
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json()["project_id"], project["id"])
+        self.assertEqual(state.workspaces.list_assets(other["id"])["total"], 0)
+        self.assertEqual(self.client.delete(f"{path}/{key['id']}", headers=auth).status_code, 200)
+        self.assertEqual(self.client.post("/api/capture/images", headers=capture, content=png.getvalue()).status_code, 401)
+
+    def test_project_watermarked_share_exposes_only_derived_file(self) -> None:
+        project = state.workspaces.create_project("样片水印", "", "#7c8cff", None)
+        png = io.BytesIO()
+        Image.new("RGB", (320, 160), "white").save(png, "PNG")
+        data = png.getvalue()
+        upload = self.client.post("/api/uploads", content=data, headers={"X-Filename": "share-watermark-fixture.png"})
+        file_id = upload.json()["file"]["id"]
+        asset = state.workspaces.create_asset(project["id"], state.database.get_file(file_id), None, "水印测试", None)
+        share = self.client.post(f"/api/projects/{project['id']}/shares", json={
+            "name": "带水印", "asset_ids": [asset["id"]], "file_watermark": True,
+            "watermark_text": "REVIEW", "can_download": True, "visible_fields": [],
+        })
+        self.assertEqual(share.status_code, 201)
+        path = f"/api/public/shares/{share.json()['token']}"
+        for _ in range(80):
+            result = self.client.post(path, json={"asset_id": asset["id"]})
+            self.assertEqual(result.status_code, 200)
+            version = result.json()["assets"][0]["versions"][0]
+            if version["watermark_status"] == "ready":
+                break
+            self.assertEqual(version["watermark_status"], "pending")
+            self.assertEqual((version["media_url"], version["download_url"]), ("", ""))
+            time.sleep(.05)
+        self.assertEqual(version["watermark_status"], "ready")
+        download = self.client.get(version["download_url"])
+        self.assertEqual(download.headers["Content-Type"], "image/jpeg")
+        self.assertIn("watermarked", download.headers["Content-Disposition"])
+        with Image.open(io.BytesIO(download.content)) as derived:
+            self.assertEqual(derived.size, (320, 160))
+            region = derived.convert("L").crop((170, 128, 308, 150))
+            self.assertGreater(sum(region.histogram()[:155]), 500)
+        self.assertEqual(Path(state.database.get_file(file_id)["path"]).read_bytes(), data)
 
     def test_local_user_login_and_library_permissions(self) -> None:
         username = f"member-{time.time_ns()}"
@@ -3433,9 +3905,9 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(result["unchanged"], 3)
         # 预载按本批 path 一次查询（files.path 全局 UNIQUE，不限 library_id，重叠库命中已有行走 UPDATE），
         # 既不是每文件一条 SELECT 点查，也不是不带 path 限定的全库 SELECT
-        preload_selects = [sql for sql in statements if sql.startswith("SELECT id, path, size, mtime_ns FROM files")]
+        preload_selects = [sql for sql in statements if sql.startswith("SELECT id, path, size, mtime_ns")]
         self.assertTrue(preload_selects)
-        self.assertTrue(all("WHERE path IN" in sql for sql in preload_selects))
+        self.assertTrue(all("FROM files WHERE path IN" in sql for sql in preload_selects))
         # 未变文件只刷 scan_token，合并成一次 executemany，没有逐行 UPDATE
         token_updates = [
             sql for sql in statements

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -115,6 +115,14 @@ class Settings:
     multimodal_scene_frames: int = 6
     multimodal_video_audio: bool = True
     notification_webhook_url: str = ""
+    share_cache_endpoint: str = ""
+    share_cache_bucket: str = ""
+    share_cache_region: str = "us-east-1"
+    share_cache_access_key: str = field(default="", repr=False)
+    share_cache_secret_key: str = field(default="", repr=False)
+    share_cache_days: int = 3
+    braw_decoder: str = ""
+    pro_video_decoder: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -225,6 +233,14 @@ class Settings:
             multimodal_scene_frames=_int_env("NAS_AI_MULTIMODAL_SCENE_FRAMES",6,0,12),
             multimodal_video_audio=_bool_env("NAS_AI_MULTIMODAL_VIDEO_AUDIO",True),
             notification_webhook_url=os.getenv("NAS_AI_NOTIFICATION_WEBHOOK_URL", "").strip(),
+            share_cache_endpoint=os.getenv("NAS_AI_SHARE_CACHE_ENDPOINT", "").strip().rstrip("/"),
+            share_cache_bucket=os.getenv("NAS_AI_SHARE_CACHE_BUCKET", "").strip(),
+            share_cache_region=os.getenv("NAS_AI_SHARE_CACHE_REGION", "us-east-1").strip() or "us-east-1",
+            share_cache_access_key=os.getenv("NAS_AI_SHARE_CACHE_ACCESS_KEY", "").strip(),
+            share_cache_secret_key=os.getenv("NAS_AI_SHARE_CACHE_SECRET_KEY", "").strip(),
+            share_cache_days=_int_env("NAS_AI_SHARE_CACHE_DAYS", 3, 1, 30),
+            braw_decoder=os.getenv("NAS_AI_BRAW_DECODER", "").strip(),
+            pro_video_decoder=os.getenv("NAS_AI_PRO_VIDEO_DECODER", "").strip(),
             multimodal_enabled=_bool_env("NAS_AI_MULTIMODAL_ENABLED", False),
             multimodal_base_url=os.getenv("NAS_AI_MULTIMODAL_URL", "").strip().rstrip("/"),
             multimodal_query_url=os.getenv("NAS_AI_MULTIMODAL_QUERY_URL", "").strip().rstrip("/"),

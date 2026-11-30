@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "NAS AI Space 素材采集",
+  "version": "0.5.1",
+  "description": "将网页图片、截图和链接和公开可读的 MP4 保存到指定的 NAS AI Space 项目。",
+  "icons": {"16":"icon-16.png", "48":"icon-48.png", "128":"icon-128.png", "512":"icon-512.png"},
+  "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": {"service_worker": "worker.js"},
+  "action": {"default_popup": "clipper.html", "default_title": "采集到 NAS AI Space"},
+  "commands": {
+    "collect-drag": {"suggested_key": {"default": "Alt+Shift+1"}, "description": "开启拖图收集"},
+    "collect-region": {"suggested_key": {"default": "Alt+Shift+2"}, "description": "框选网页截图"},
+    "collect-batch": {"suggested_key": {"default": "Alt+Shift+4"}, "description": "批量收集本页素材"}
+  }
+}
