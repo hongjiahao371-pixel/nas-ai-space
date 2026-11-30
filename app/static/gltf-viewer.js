@@ -3,7 +3,7 @@ import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
-import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=1';
+import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=2';
 import { bindPreviewControls } from './model-preview-controls.js?v=1';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
@@ -22,12 +22,18 @@ export async function mountGltfViewer(canvas, url, fileName) {
   const format = String(fileName).split('.').pop().toLowerCase();
   manager.setURLModifier(path => {
     if (/^(data:|blob:)/i.test(path)) return path;
+    if (format === '3dm' && /^\/assets\/vendor\/cad\/rhino3dm\/rhino3dm\.(js|wasm)$/.test(path)) return path;
     if (['fbx', '3ds', 'dae', 'mtl'].includes(format)) {
       return 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
     }
     throw new Error('预览只读取模型内嵌的贴图和数据');
   });
-  let model = await parseExtendedModel(buffer, format, manager);
+  const controller = new AbortController();
+  const parsingObserver = new MutationObserver(()=>{if(!canvas.isConnected)controller.abort()});
+  parsingObserver.observe(document.body,{subtree:true,childList:true});
+  let model;
+  try {model = await parseExtendedModel(buffer, format, manager, controller.signal);}
+  finally {parsingObserver.disconnect();}
   if (model) {
     // Format-specific loaders share the same controls, limits and disposal.
   } else if (format === 'stl') {
@@ -56,6 +62,10 @@ export async function mountGltfViewer(canvas, url, fileName) {
   }
   if (!model) throw new Error('模型中没有可显示的场景');
   validateModel(model);
+  if(model.userData.previewWarnings?.length) {
+    const note=document.createElement('span');note.className='model-format-notice';
+    note.textContent=model.userData.previewWarnings.join('；');canvas.parentElement.append(note);
+  }
 
   const pointMaterials = new Set();
   model.traverse(object => { if (object.isPoints) pointMaterials.add(object.material); });

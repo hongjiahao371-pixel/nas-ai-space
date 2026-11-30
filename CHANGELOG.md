@@ -3,6 +3,13 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.10.0] - 2026-11-30
+
+- 新增 720p／1080p ProRes Proxy 剪辑代理，逐帧核对恒定帧率、时间码与音频结构；支持任务取消、ZIP 下载、授权可写目录的原片旁导出和缓存清理。
+- 新增 STEP／STP、IGES／IGS、BREP／BRP、IFC、3DM、DXF 浏览器预览；模型预览扩展到媒体库与客户链接。
+- 增加 JPEG XL 图片识别与兼容预览。CAD 解码器同源托管，维持严格页面安全策略，随包提供许可及相应源码。
+- 验收范围与尚未对齐项见 `docs/ACCEPTANCE-v1.10.0.md` 和 `docs/SEEK-ALIGNMENT.md`。Safari 仍跳过。
+
 ## [1.9.0] - 2026-11-30
 
 - Add permission-preserving workspace links for folders, files, versions and comments.

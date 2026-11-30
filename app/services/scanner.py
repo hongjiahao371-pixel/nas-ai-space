@@ -17,7 +17,7 @@ RAW_IMAGE_EXTENSIONS = {
     ".fff", ".erf", ".cap", ".iiq", ".eip", ".gpr", ".j6i", ".pxn", ".qtk", ".mdc", ".dc2",
     ".dcs", ".kc2", ".mrw", ".rwl", ".srw",
 }
-IMAGE_EXTENSIONS.update(SVG_EXTENSIONS | RAW_IMAGE_EXTENSIONS | {".jpe", ".apng", ".hif", ".jp2", ".jpx", ".ico", ".icns"})
+IMAGE_EXTENSIONS.update(SVG_EXTENSIONS | RAW_IMAGE_EXTENSIONS | {".jpe", ".apng", ".hif", ".jp2", ".jpx", ".jxl", ".ico", ".icns"})
 VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts", ".m2ts", ".flv", ".wmv",
     ".mxf", ".braw", ".r3d", ".xocn", ".dnxhd", ".dnxhr", ".f4v", ".asf", ".3gp", ".3g2",
@@ -32,8 +32,8 @@ TEXT_DOCUMENT_EXTENSIONS = {
 DOCUMENT_EXTENSIONS = TEXT_DOCUMENT_EXTENSIONS | {".pdf", ".docx", ".pptx", ".xlsx", ".epub"}
 ARCHIVE_EXTENSIONS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"}
 # 3D 模型归 other：不生成缩略图、不抽取文本，预览由前端审阅页按扩展名处理
-MODEL_EXTENSIONS = {".obj", ".ply", ".glb", ".gltf", ".stl", ".3ds", ".3mf", ".fbx", ".pcd", ".xyz", ".vtk", ".vtp", ".amf", ".dae", ".mtl", ".usd", ".usda", ".usdz"}
-IGNORED_NAMES = {"@eaDir", ".snapshot", ".recycle", "#recycle", "$RECYCLE.BIN", ".Trash", ".Trashes", ".AppleDouble"}
+MODEL_EXTENSIONS = {".obj", ".ply", ".glb", ".gltf", ".stl", ".3ds", ".3mf", ".fbx", ".pcd", ".xyz", ".vtk", ".vtp", ".amf", ".dae", ".mtl", ".usd", ".usda", ".usdz", ".step", ".stp", ".iges", ".igs", ".brep", ".brp", ".3dm", ".ifc", ".dxf"}
+IGNORED_NAMES = {"@eaDir", ".snapshot", ".recycle", "#recycle", "$RECYCLE.BIN", ".Trash", ".Trashes", ".AppleDouble", ".nasAIProxy", ".seekProxy"}
 
 
 def file_kind(extension: str) -> str:

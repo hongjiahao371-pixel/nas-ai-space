@@ -2,7 +2,7 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
-v1.9.0 增加团队直达链接、同步版本对比、客户画笔和更多素材预览，见 [更新说明](docs/RELEASE-NOTES-v1.9.0.md) 与 [Seek 功能对照](docs/SEEK-ALIGNMENT.md)。
+v1.10.0 增加剪辑代理、CAD／BIM 预览、客户交互模型和 JPEG XL 预览，见 [更新说明](docs/RELEASE-NOTES-v1.10.0.md) 与 [Seek 功能对照](docs/SEEK-ALIGNMENT.md)。
 
 v1.8.0 增加项目素材批量管理、审阅交付、自动视频与 Office 预览、浏览器采集及可选云缓存。详见 [版本说明与验收边界](docs/RELEASE-NOTES-v1.8.0.md)。
 
@@ -34,7 +34,7 @@ CPU 兼容性：v1.8.1 已在三台同型号 Xeon 运行器完成 AMX 旧版失�
 下载正式版安装入口并运行一次（不要在正在使用的安装目录执行新安装）：
 
 ```bash
-curl -fL https://raw.githubusercontent.com/hongjiahao371-pixel/nas-ai-space/v1.9.0/install.sh -o install-ai-space.sh
+curl -fL https://raw.githubusercontent.com/hongjiahao371-pixel/nas-ai-space/v1.10.0/install.sh -o install-ai-space.sh
 bash install-ai-space.sh
 ```
 
@@ -50,7 +50,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.9.0
+VERSION=v1.10.0
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```

@@ -1043,7 +1043,7 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .share-permissions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .share-permissions label { min-height: 38px; padding: 0 9px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--inset); }
 .share-created { margin-top: 16px; padding: 13px; border: 1px solid rgba(85,214,167,.2); border-radius: 10px; background: rgba(85,214,167,.05); }
-#shareModal, #versionManagerModal, #reviewExportModal { z-index: 74; }
+#shareModal, #versionManagerModal, #reviewExportModal, #editingProxyModal { z-index: 74; }
 .version-management-list { display: grid; gap: 8px; margin-top: 12px; }
 .version-management-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .version-management-row > b { flex: 1 0 160px; overflow-wrap: anywhere; font-size: var(--fs-sm); }
@@ -2126,3 +2126,9 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 
 [data-public-drawing] { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 #annotationLayer.drawing, [data-public-drawing].drawing { pointer-events:auto; cursor:crosshair; touch-action:none; }
+
+#editingProxyStatus{padding:16px;margin:16px 0;background:var(--panel-soft);border-radius:12px;line-height:1.7;overflow-wrap:anywhere}.editing-proxy-actions{display:flex;gap:8px;flex-wrap:wrap}#editingProxyModal p{line-height:1.7}#editingProxyModal header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}#editingProxyModal header h2{margin:0}#editingProxyModal .editing-proxy-actions{margin-bottom:12px}#editingProxyModal select{margin-left:0}
+
+.public-asset-stage:has(.model-review-canvas){height:min(65vh,650px);min-height:320px}.model-format-notice{position:absolute;top:40px;left:12px;right:12px;max-height:70px;overflow:auto;color:#f2c36b;font-size:12px;pointer-events:none}
+
+#filePreview:has(.model-review-canvas){position:relative;min-height:420px}.public-asset-stage .model-review-canvas{width:100%;height:100%}

@@ -321,6 +321,10 @@ class LookPreviewCreate(BaseModel):
     lut_file_id: int
 
 
+class EditingProxyCreate(BaseModel):
+    profile: Literal["720p", "1080p"] = "720p"
+
+
 class ReviewSessionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
@@ -572,7 +576,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.9.0",
+    version="1.10.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -2968,6 +2972,86 @@ async def create_asset_proxy(version_id: int, principal: Auth) -> dict[str, Any]
         )
         _audit(principal, "asset.proxy.submit", "asset_version", str(version_id), {"task_id": task_id})
     return {"task_id": task_id, "existing": existing}
+
+
+def _editing_proxy_source(version_id, principal, edit=False):
+    from app.services import editing_proxy
+    _version_context(version_id, principal, EDIT_ROLES if edit else None)
+    try:
+        return editing_proxy.source_context(state.database, settings, version_id, principal.get("user_id"), edit)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/asset-versions/{version_id}/editing-proxy")
+def editing_proxy_status(version_id: int, principal: Auth, profile: Literal["720p", "1080p"] = "720p"):
+    from app.services import editing_proxy
+    _, _, source = _editing_proxy_source(version_id, principal)
+    manifest = editing_proxy.ready(state.database, settings, version_id, profile, principal.get("user_id"))
+    task = state.database.fetchone("""SELECT id,status,message,error FROM tasks WHERE type='editing_proxy'
+        AND json_extract(payload_json,'$.version_id')=? AND json_extract(payload_json,'$.profile')=?
+        AND json_extract(payload_json,'$.revision')=? ORDER BY id DESC LIMIT 1""",
+        (version_id, profile, editing_proxy.revision(source)))
+    writable = False
+    if _is_admin(principal):
+        try:
+            editing_proxy.sidecar_parent(settings, source)
+            writable = True
+        except (PermissionError, OSError):
+            pass
+    return {"ready": bool(manifest), "manifest": manifest, "task": task, "can_write_sidecar": writable}
+
+
+@app.post("/api/asset-versions/{version_id}/editing-proxy", status_code=202)
+async def create_editing_proxy(version_id: int, payload: EditingProxyCreate, principal: Auth):
+    from app.services import editing_proxy
+    _, _, source = _editing_proxy_source(version_id, principal, edit=True)
+    task_id, existing = await state.tasks.submit_unique("editing_proxy", {
+        "version_id": version_id, "profile": payload.profile, "revision": editing_proxy.revision(source),
+    }, priority=8, user_id=principal.get("user_id"))
+    _audit(principal, "asset.editing_proxy.submit", "asset_version", str(version_id), {"task_id": task_id})
+    return {"task_id": task_id, "existing": existing}
+
+
+@app.post("/api/asset-versions/{version_id}/editing-proxy/download")
+def download_editing_proxy(version_id: int, payload: EditingProxyCreate, principal: Auth):
+    from app.services import editing_proxy
+    _, _, source = _editing_proxy_source(version_id, principal)
+    manifest = editing_proxy.ready(state.database, settings, version_id, payload.profile, principal.get("user_id"))
+    if not manifest:
+        raise HTTPException(409, "请先生成剪辑代理")
+    root = editing_proxy.directory(settings, version_id, payload.profile, editing_proxy.revision(source))
+    return {"url": _workspace_ticket(str(root / "editing-proxy.zip"), "application/zip",
+                                    source.stem + "-" + payload.profile + "-剪辑代理.zip", download=True)}
+
+
+@app.post("/api/asset-versions/{version_id}/editing-proxy/sidecar")
+def publish_editing_proxy(version_id: int, payload: EditingProxyCreate, principal: Auth):
+    from app.services import editing_proxy
+    _require_admin(principal)
+    _editing_proxy_source(version_id, principal, edit=True)
+    try:
+        result = editing_proxy.publish_sidecar(state.database, settings, version_id, payload.profile, principal.get("user_id"))
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _audit(principal, "asset.editing_proxy.sidecar", "asset_version", str(version_id), result)
+    return result
+
+
+@app.delete("/api/asset-versions/{version_id}/editing-proxy")
+def clear_editing_proxy(version_id: int, principal: Auth, profile: Literal["720p", "1080p"] = "720p"):
+    from app.services import editing_proxy
+    _editing_proxy_source(version_id, principal, edit=True)
+    try:
+        result = editing_proxy.clear_cache(state.database, settings, version_id, profile, principal.get("user_id"))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _audit(principal, "asset.editing_proxy.clear", "asset_version", str(version_id), {"profile": profile})
+    return result
 
 
 @app.post("/api/asset-versions/{version_id}/look-preview", status_code=202)

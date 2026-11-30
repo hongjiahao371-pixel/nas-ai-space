@@ -1,0 +1,20 @@
+[
+  {
+    "name": "occt-import-js",
+    "repo": "kovacsv/occt-import-js",
+    "commit": "c2148e54b456b571238d35cac037d304053d64b2",
+    "sha256": "2bd3799b2ac56cbf3f0df6300a51c8890e137bd001462702b356f621e33ff192"
+  },
+  {
+    "name": "OCCT",
+    "repo": "Open-Cascade-SAS/OCCT",
+    "commit": "d2abb6d844231cb8f29be6894440874a4700e4a5",
+    "sha256": "2715d89a1bc44dfd34dab88f729c445ea93f6b57d6539b0c89614a80ae144a6c"
+  },
+  {
+    "name": "web-ifc",
+    "repo": "ThatOpen/engine_web-ifc",
+    "commit": "43189a7d65cd6e471d3fb674939dd1844ee46ac6",
+    "sha256": "225eee1b6c0f8e1a3502f1f7db06ba8a94e7aeb42da0704da5f028dfeb7750d6"
+  }
+]

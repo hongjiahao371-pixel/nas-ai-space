@@ -1,0 +1,30 @@
+{
+  "occt-import-js": {
+    "version": "0.0.23",
+    "integrity": "sha512-RFfYQXYFX5C1mB1Aywm0ShcUKzXOr/VzTnlzhBSDJOR6YCAPt1HYCzeXWg1vwwjn/cUxwqRNhhtf1dlewoZYCQ==",
+    "gitHead": "c2148e54b456b571238d35cac037d304053d64b2",
+    "license": "LGPL-2.1",
+    "tarball": "https://registry.npmjs.org/occt-import-js/-/occt-import-js-0.0.23.tgz"
+  },
+  "web-ifc": {
+    "version": "0.0.81",
+    "integrity": "sha512-1RV6EGpny6im7USgSXMn0HYavy4VCNZCp9UV+zfy1xffku3OBLL5DxQR475HMgs1CCfMvxG41dqGtQYAkGS5lw==",
+    "gitHead": "43189a7d65cd6e471d3fb674939dd1844ee46ac6",
+    "license": "MPL-2.0",
+    "tarball": "https://registry.npmjs.org/web-ifc/-/web-ifc-0.0.81.tgz"
+  },
+  "rhino3dm": {
+    "version": "8.4.0",
+    "integrity": "sha512-jKkwoeA49nBkC27CNLpdP5kZ6QkY+WZv3I44bHSnYIzuPaszexyRukXUDc8QTnkeJR/oTJjH4QygyaKlKtHa8Q==",
+    "gitHead": null,
+    "license": "MIT",
+    "tarball": "https://registry.npmjs.org/rhino3dm/-/rhino3dm-8.4.0.tgz"
+  },
+  "dxf-parser": {
+    "version": "1.1.2",
+    "integrity": "sha512-GPTumUvRkounlIazLIyJMmTWt+nlg+ksS0Hdm8jWvejmZKBTz6gvHTam76wRm4PQMma5sgKLThblQyeIJcH79Q==",
+    "gitHead": "4a164a1dcdbc7dbaae714fae9c2997157c1b5c13",
+    "license": "MIT",
+    "tarball": "https://registry.npmjs.org/dxf-parser/-/dxf-parser-1.1.2.tgz"
+  }
+}

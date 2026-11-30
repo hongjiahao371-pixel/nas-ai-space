@@ -251,6 +251,7 @@ function closeModal(modal) {
   if (modal.id === 'integrationKeyModal') $('#integrationKeyValue').value = '';
   // 各弹窗的关闭清理：暂停并移除可能仍在播放的媒体
   if (modal.id === 'fileModal') {
+    if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
     fileViewerRequest += 1;
     videoMomentRequest += 1;
     state.currentFile = null;
@@ -2248,6 +2249,7 @@ function renderDocumentPreview(preview, url) {
 }
 
 async function openFileViewer(fileId, matchTime = null) {
+  if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
   currentMomentRevision = ''; $('#confirmedMomentTime').value = '';
   const request = ++fileViewerRequest;
   videoMomentRequest += 1;
@@ -2314,6 +2316,14 @@ async function openFileViewer(fileId, matchTime = null) {
       }, 2500);
     } else if (ticket.document_preview) {
       $('#filePreview').innerHTML = renderDocumentPreview(ticket.document_preview, ticket.url);
+    } else if (MODEL_PREVIEW_PATTERN.test(details.name||'')) {
+      $('#filePreview').innerHTML=modelPreviewMarkup();
+      const canvas=$('#filePreview canvas');
+      const loader=/\.obj$/i.test(details.name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=6')).mountGltfViewer;
+      try {
+        const dispose=await loader(canvas,ticket.url,details.name);
+        if(request===fileViewerRequest&&canvas.isConnected)fileModelDispose=dispose;else dispose();
+      } catch(error) {if(request===fileViewerRequest&&canvas.isConnected)$('#filePreview').innerHTML=`<div class="empty-state"><b>模型暂时无法预览</b><p>${esc(error.message)}</p></div>`;}
     } else if (details.kind === 'image') {
       $('#filePreview').innerHTML = ticket.preview_unavailable
         ? '<div class="empty-state">当前文件无法生成图片预览。</div>'
@@ -3371,6 +3381,7 @@ function updateReviewActions(version) {
     : version.proxy_status === 'ready'
       ? '重新生成代理'
       : version.proxy_status === 'error' ? '重试生成代理' : '生成代理';
+  $('#openEditingProxy').hidden = !canEdit || version.kind !== 'video';
   const lookButton = $('#applyLook');
   lookButton.hidden = !canEdit || !['image', 'video'].includes(version.kind);
   lookButton.disabled = version.look_status === 'processing';
@@ -3378,6 +3389,33 @@ function updateReviewActions(version) {
   $('#compareVersions').hidden = (state.currentAsset?.versions?.length || 0) < 2;
   $('#compareVersions').textContent = state.versionCompare ? '退出对比' : '版本对比';
 }
+
+let editingProxyVersion = null;
+let editingProxySequence = 0;
+async function refreshEditingProxy(sequence = ++editingProxySequence) {
+  const versionId = editingProxyVersion;
+  const profile = $('#editingProxyProfile').value;
+  try {
+    const info = await api(`/api/asset-versions/${versionId}/editing-proxy?profile=${profile}`);
+    if (sequence !== editingProxySequence || !$('#editingProxyModal').classList.contains('open')) return;
+    const active = ['pending','running'].includes(info.task?.status);
+    $('#generateEditingProxy').disabled = active;
+    $('#generateEditingProxy').hidden = info.ready;
+    $('#downloadEditingProxy').hidden = !info.ready;
+    $('#clearEditingProxy').hidden = !info.ready;
+    $('#publishEditingProxy').hidden = !info.ready || !info.can_write_sidecar;
+    const m = info.manifest;
+    const rate=m?.original.fps.split('/').map(Number);
+    const fps=rate?Number((rate[0]/(rate[1]||1)).toFixed(2)):0;
+    $('#editingProxyStatus').textContent = m
+      ? `已校验 · ${fps} fps${m.original.timecode?.includes(';')?'（丢帧时间码）':''} · ${m.original.frames} 帧 · ${m.original.timecode || '原片无时间码'} · ${m.original.audio.map(a=>a.channels+' 声道').join(' / ') || '无音轨'} · ${fmtBytes(m.proxy_bytes)}`
+      : active ? (info.task.message || '正在排队准备') : info.task?.status === 'failed' ? (info.task.error || '生成失败，可重试') : '尚未生成此分辨率的剪辑代理';
+    if (active) setTimeout(()=>refreshEditingProxy(sequence), 2000);
+  } catch (error) {
+    if (sequence === editingProxySequence) $('#editingProxyStatus').textContent = error.message;
+  }
+}
+$('#editingProxyProfile').addEventListener('change',()=>refreshEditingProxy());
 
 async function toggleVersionCompare() {
   if (!state.currentAsset || !state.currentVersionId) return;
@@ -3474,8 +3512,8 @@ async function loadReviewVersion(versionId, seekTime = null) {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>预览生成失败</b><p>请到任务中心查看原因并重试。</p></div>');
     } else if (ticket.variant === 'office') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<iframe src="${esc(ticket.url)}" title="${esc(version.file_name)}"></iframe>`);
-    } else if (/\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz)$/i.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
-      const isGltf = /\.(ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz)$/i.test(version.file_name || '');
+    } else if (/\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf)$/i.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
+      const isGltf = /\.(ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf)$/i.test(version.file_name || '');
       const help = isGltf ? '拖动旋转 · 右键平移 · 滚轮缩放 · 本地 WebGL 渲染' : '拖动旋转 · 滚轮缩放 · 本地 WebGL 渲染';
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden>
         <button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button>
@@ -3484,7 +3522,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
       </div>`);
       const modelCanvas = $('.model-review-canvas', $('#reviewCanvas'));
       const mountViewer = isGltf
-        ? (await import('/assets/gltf-viewer.js?v=5')).mountGltfViewer
+        ? (await import('/assets/gltf-viewer.js?v=6')).mountGltfViewer
         : (await import('/assets/model-viewer.js?v=3')).mountModelViewer;
       if (!modelCanvas.isConnected) return;
       const disposeViewer = await mountViewer(modelCanvas, ticket.url, version.file_name);
@@ -3927,6 +3965,27 @@ async function loadProjectCaptureKeys() {
     <button class="secondary" data-revoke-capture-key="${key.id}">撤销</button></div>`).join('');
 }
 
+const MODEL_PREVIEW_PATTERN = /\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf)$/i;
+let publicModelDispose = null;
+let fileModelDispose = null;
+function modelPreviewMarkup() {
+  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">拖动旋转 · 滚轮缩放 · 右键或 Shift 拖动平移</span><div class="model-preview-controls" hidden><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
+}
+async function openPublicModel(button) {
+  const card = button.closest('[data-public-asset]'), asset=currentPublicAsset(card);
+  const version=asset?.versions.find(v=>v.id===state.publicVersionIds[asset.id]);
+  if(!version?.media_url || !MODEL_PREVIEW_PATTERN.test(version.file_name||''))return;
+  if(publicModelDispose){publicModelDispose();publicModelDispose=null;}
+  const stage=$('.public-asset-stage',card);stage.insertAdjacentHTML('afterbegin',modelPreviewMarkup());button.remove();
+  const canvas=$('canvas',stage);let dispose=null;
+  publicModelDispose=()=>{dispose?.();if(canvas.isConnected)stage.innerHTML=publicStageContent(version,state.publicShareData.share);};
+  try {
+    const loader=/\.obj$/i.test(version.file_name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=6')).mountGltfViewer;
+    dispose=await loader(canvas,version.media_url,version.file_name);
+    if(!canvas.isConnected){dispose();return;}
+  }catch(error){if(canvas.isConnected)stage.innerHTML=`<div class="empty-state"><b>模型暂时无法预览</b><p>${esc(error.message)}</p></div>`;}
+}
+
 function publicStage(version) {
   if (version?.preview_status === 'processing') return '<div class="empty-state"><b>正在准备预览</b><button class="secondary" type="button" data-refresh-watermark data-auto-preview>刷新预览</button></div>';
   if (version?.preview_status === 'error') return '<div class="empty-state"><b>预览生成失败，请联系项目负责人</b></div>';
@@ -3934,6 +3993,7 @@ function publicStage(version) {
   if (version?.watermark_status === 'error') return '<div class="empty-state"><b>水印生成失败，请联系项目负责人</b></div>';
   if (version?.watermark_status === 'unavailable') return '<div class="empty-state"><b>此素材暂无带水印的预览</b></div>';
   if (!version?.media_url) return '<div class="empty-state"><b>媒体暂时离线</b></div>';
+  if (MODEL_PREVIEW_PATTERN.test(version.file_name||'')) return '<button type="button" class="secondary" data-open-public-model>打开交互式模型预览</button>';
   if (version.kind === 'image') return `<img src="${esc(version.media_url)}" alt="">`;
   if (version.kind === 'video') {
     const cloud = version.cloud_quality && version.qualities?.[version.cloud_quality];
@@ -4048,11 +4108,14 @@ function publicStageContent(version, share) {
 }
 
 function updatePublicVersion(card, asset, version, share) {
+  if(publicModelDispose){publicModelDispose();publicModelDispose=null;}
   state.publicVersionIds[asset.id] = Number(version.id);
   const stage = $('.public-asset-stage', card);
   stage.innerHTML = publicStageContent(version, share);
   $('.public-comment-list', card).innerHTML = publicComments(asset, version.id, share);
   resetPublicCommentContext(card);
+  const model = MODEL_PREVIEW_PATTERN.test(version.file_name || '');
+  for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = model;
   renderPublicPins(card);
   $('.public-download', card).innerHTML = publicDownload(version, share);
   $('.public-quality-slot', card).innerHTML = publicQuality(version);
@@ -4080,6 +4143,7 @@ async function refreshPublicWatermark(button) {
 }
 
 function renderPublicShare(data, append = false) {
+  if(!append&&publicModelDispose){publicModelDispose();publicModelDispose=null;}
   const brand = $('#publicBrand');
   brand.textContent = data.share.brand_name || 'NAS AI Space';
   const header = brand.closest('.public-share-head');
@@ -4097,7 +4161,7 @@ function renderPublicShare(data, append = false) {
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-anchor aria-pressed="false">标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false">画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="视频时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-anchor aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="视频时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
     </article>`;
   }).join('');
   if (append) $('#publicAssets').insertAdjacentHTML('beforeend', markup);
@@ -5120,6 +5184,33 @@ document.addEventListener('click', async event => {
       button.classList.toggle('secondary', button !== lookFile);
       button.textContent = button === lookFile ? '已选择' : '选择';
     });
+    return;
+  }
+  if (event.target.closest('#openEditingProxy') && state.currentVersionId) {
+    editingProxyVersion = state.currentVersionId;
+    $('#editingProxyStatus').textContent = '正在检查…';
+    $('#generateEditingProxy').disabled = true;
+    $('#downloadEditingProxy').hidden = $('#publishEditingProxy').hidden = $('#clearEditingProxy').hidden = true;
+    openModal($('#editingProxyModal')); refreshEditingProxy(); return;
+  }
+  const publicModel = event.target.closest('[data-open-public-model]');
+  if(publicModel){openPublicModel(publicModel);return;}
+  const editingAction = event.target.closest('#generateEditingProxy, #downloadEditingProxy, #publishEditingProxy, #clearEditingProxy');
+  if (editingAction && editingProxyVersion) {
+    const id = editingProxyVersion, profile = $('#editingProxyProfile').value;
+    const action = editingAction.id;
+    editingAction.disabled = true;
+    try {
+      const suffix = action === 'downloadEditingProxy' ? '/download' : action === 'publishEditingProxy' ? '/sidecar' : '';
+      const result = action === 'clearEditingProxy'
+        ? await api(`/api/asset-versions/${id}/editing-proxy?profile=${profile}`,{method:'DELETE'})
+        : await api(`/api/asset-versions/${id}/editing-proxy${suffix}`, {method:'POST',body:JSON.stringify({profile})});
+      if (result.url) { const a=document.createElement('a');a.href=result.url;a.download='';a.click(); }
+      else if (result.relative_path) toast('已写入原片旁：'+result.relative_path);
+      else toast(action === 'clearEditingProxy' ? '已清理此规格缓存，原片旁的代理仍保留' : result.existing ? '剪辑代理任务已经在队列中' : '剪辑代理任务已加入队列');
+      if (id === editingProxyVersion) refreshEditingProxy();
+    } catch (error) { toast(error.message,true); }
+    finally { editingAction.disabled = false; }
     return;
   }
   if (event.target.closest('#requestProxy') && state.currentVersionId) {

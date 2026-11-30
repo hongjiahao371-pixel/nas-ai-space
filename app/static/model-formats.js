@@ -30,8 +30,27 @@ function geometryObject(geometry, points = false) {
   }));
 }
 
-export async function parseExtendedModel(payload, format, manager) {
+export async function parseExtendedModel(payload, format, manager, signal) {
   const text = () => new TextDecoder().decode(payload);
+  if (['step','stp','iges','igs','brep','brp','ifc','dxf'].includes(format)) {
+    const {parseCad} = await import('./cad-models.js?v=1');
+    return parseCad(payload,format,signal);
+  }
+  if (format === '3dm') {
+    if(payload.byteLength>40*1024*1024)throw new Error('3DM 交互预览限制为 40 MB，请先简化');
+    const {Rhino3dmLoader} = await import('./vendor/three/3DMLoader.js');
+    const loader = new Rhino3dmLoader(manager).setLibraryPath('/assets/vendor/cad/rhino3dm/').setWorkerLimit(1);
+    let timer, abort;
+    try {
+      return await new Promise((resolve,reject)=>{
+        abort=()=>{loader.dispose();reject(new Error('预览已关闭'))};
+        if(signal?.aborted){abort();return;}
+        signal?.addEventListener('abort',abort,{once:true});
+        timer=setTimeout(()=>{loader.dispose();reject(new Error('3DM 解析超过 60 秒，请先简化'))},60000);
+        loader.parse(payload,model=>{if(loader.warnings.length)model.userData.previewWarnings=['部分 3DM 内容无法显示：'+loader.warnings.map(w=>w.message||String(w)).slice(0,3).join('；')];resolve(model)},reject);
+      });
+    } finally {clearTimeout(timer);signal?.removeEventListener('abort',abort);loader.dispose();}
+  }
   if (format === 'ply') {
     const {PLYLoader} = await import('./vendor/three/PLYLoader.js');
     const header = new TextDecoder().decode(new Uint8Array(payload, 0, Math.min(payload.byteLength, 65536))).split('end_header')[0];

@@ -162,6 +162,8 @@ class TaskManager:
             return task_type, identifier, payload.get("source_revision", "")
         if task_type == "generate_proxy":
             return task_type, payload.get("version_id")
+        if task_type == "editing_proxy":
+            return task_type, payload.get("version_id"), payload.get("profile"), payload.get("revision")
         if task_type == "share_cloud_cache":
             return task_type, payload.get("share_id"), payload.get("revision", "")
         if task_type == "project_nas_sync":
@@ -317,6 +319,15 @@ class TaskManager:
                     await asyncio.to_thread(render_office_pdf, self.settings, Path(file["path"]),
                                             lambda: self.database.is_task_cancelled(task_id))
                     message = "Office 排版预览已生成"
+                elif task["type"] == "editing_proxy":
+                    from app.services.editing_proxy import generate
+                    result = await asyncio.to_thread(
+                        generate, self.database, self.settings, int(task["payload"]["version_id"]),
+                        task["payload"]["profile"], task["payload"]["revision"], task.get("user_id"),
+                        lambda value, text: self.database.update_task(task_id, value, text),
+                        lambda: self.database.is_task_cancelled(task_id),
+                    )
+                    message = "剪辑代理已生成并完成媒体属性校验"
                 elif task["type"] == "generate_proxy":
                     result = await asyncio.to_thread(
                         generate_proxy,
