@@ -6,6 +6,6 @@
 
 新增 STEP／STP、IGES／IGS、BREP／BRP、IFC、3DM、DXF 预览。模型可在项目、素材库及客户链接旋转、缩放和查看线框；客户页同时只打开一个模型。解码器随应用提供，无需访问外部 CDN。CAD／3DM 单文件限制 40 MB、200 万顶点；具体几何范围见 [Seek 对照](SEEK-ALIGNMENT.md)。
 
-JPEG XL 图片可经本机 FFmpeg 生成浏览器兼容预览，原件保留。
+JPEG XL 图片可经本机 FFmpeg 生成浏览器兼容首帧预览，原件保留。
 
 本次实测与部署状态见 [验收记录](ACCEPTANCE-v1.10.0.md)。本轮实际使用 Resolve 验证了 25 fps、29.97 丢帧时间码代理关联和播放；Premiere 与 Final Cut Pro 没有桌面实测环境。Safari 按用户要求跳过。没有宣称 DWG、CDR、INDD、授权相机原片或所有 Seek 功能都已对齐。

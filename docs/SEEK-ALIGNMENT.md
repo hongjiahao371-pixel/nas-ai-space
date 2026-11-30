@@ -16,7 +16,7 @@
 | 项目协作与交付 | 自定义状态、版本管理、回复和解决、指定交付版本、二维码、品牌、水印、权限与链接失效 | 已有；新链接仍与客户分享分开，不扩大外部权限 |
 | 本地 AI 与搜索 | 文本／相似图片／视频画面搜索、语音、索引、排除目录 | 已有；准确率不能直接与 Seek 等同。本轮生产 24 次搜索／视频定位和完整文件下载已通过 |
 | 视频代理与云缓存 | 原有浏览器代理／云缓存外，新增 720p／1080p ProRes Proxy、ZIP、可写媒体库原片旁副本及缓存清理 | Seek 官方流程同样需要在剪辑软件手动关联。已核对帧率、帧数、时间码、音轨／声道；Resolve 两组实际关联和播放通过。只读媒体库用 ZIP／SMB；Premiere、Final Cut Pro 桌面未测 |
-| CAD／新增设计软件格式 | 新增 STEP／STP、IGES／IGS、BREP／BRP、3DM、IFC、DXF，JPEG XL 接入兼容预览 | CAD 两种浏览器实测；JPEG XL 在 NAS 原生运行时另验。**尚未对齐** DWG、CDR、IDML、INDD、原生 BLEND、USDC。USDC 明确提示转换，不显示空白成功页 |
+| CAD／新增设计软件格式 | 新增 STEP／STP、IGES／IGS、BREP／BRP、3DM、IFC、DXF，JPEG XL 接入兼容预览 | CAD 两种浏览器实测；JPEG XL 在 NAS 原生运行时实际转换、项目／客户预览及链接撤销均通过。**尚未对齐** DWG、CDR、IDML、INDD、原生 BLEND、USDC。USDC 明确提示转换，不显示空白成功页 |
 | 相机原生视频 | FFmpeg 可解码的专业格式及外部解码入口已有 | BRAW 原生画面、X-OCN、部分 RED、CRM、NEV 尚无完整原片验收，不能声称全对齐 |
 | 剪辑软件交换 | EDL、Premiere 标记等已有 | Resolve 25 fps／29.97 DF 的既有验收保留；Premiere 桌面环境仍缺少。本轮另完成两组 ProRes Proxy 的 Resolve 桌面关联／播放，不能据此推定 Premiere 或 Final Cut Pro 通过 |
 | 网页采集 | Chromium／Firefox 的图片、链接、批量、区域与拖图已有 | 本轮未改采集扩展。实体快捷键、所有社媒真实下载、正式签名分发仍有边界；Safari 按用户要求跳过 |
