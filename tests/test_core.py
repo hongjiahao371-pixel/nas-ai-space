@@ -3022,7 +3022,10 @@ class APITests(unittest.TestCase):
     def test_project_timed_review_exports_use_version_fps_and_start(self) -> None:
         from xml.etree import ElementTree
         project_id = state.workspaces.create_project("剪辑导出", "", "#7c8cff", None)["id"]
-        upload = self.client.post("/api/uploads", content=b"marker fixture", headers={"X-Filename": "version-A.mp4"})
+        # This synthetic file receives explicit timing metadata below. Do not
+        # let its asynchronous indexer overwrite that fixture while exporting.
+        with patch.object(state.tasks, "_enqueue", new=AsyncMock()):
+            upload = self.client.post("/api/uploads", content=b"marker fixture", headers={"X-Filename": "version-A.mp4"})
         file = upload.json()["file"]
         state.database.execute(
             """UPDATE files SET duration = 10, metadata_json = '{"frame_rate":29.97}' WHERE id = ?""",
