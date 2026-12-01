@@ -65,7 +65,7 @@
 - Firefox 提供 XPI 测试包，可从 `about:debugging` 的「此 Firefox」临时加载。浏览器重启后需要重新加载。长期安装需要 Mozilla 签名。 [Mozilla 临时安装指南](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 - Safari 提供 Web Extension 源码 ZIP。用 Xcode 的 Safari Web Extension Packager 生成 macOS 宿主应用。宿主与扩展的标识应一致，例如应用为 `org.nasaispace.NAS-AI-Space-Clipper`、扩展为 `org.nasaispace.NAS-AI-Space-Clipper.Extension`。正式分发使用 Apple 的签名流程。 [Apple 打包指南](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)
 
-扩展 0.6.0 默认保存到这台电脑，不需要连接 NAS。图片、可直接读取的视频和 SVG 原件保存在浏览器下载目录的 `NAS AI Space` 文件夹；可同时保存来源、标签和提示词的 JSON 说明文件。下载完成后会显示结果，失败项保留勾选，方便重试。
+扩展 0.6.1 默认保存到这台电脑，不需要连接 NAS。图片、可直接读取的视频和 SVG 原件保存在浏览器下载目录的 `NAS AI Space` 文件夹；可同时保存来源、标签和提示词的 JSON 说明文件。下载完成后会显示结果，失败项保留勾选，方便重试。升级服务后，请重新下载并加载扩展包，浏览器中已经加载的旧目录不会自动更新。
 
 需要入库时，在项目里创建有效期为 7 天的采集密钥，填入扩展并授权访问 NAS 地址，再选择该项目中的文件夹。密钥仅可查看本项目文件夹、提交素材和调用图片提示词分析，可随时撤销；不能浏览其他项目。选择“这台电脑”后，本地采集不依赖 NAS 在线。
 
@@ -76,6 +76,8 @@
 选择一张图片，可使用「生成提示词」。在「模型设置」中选择已连接 NAS 的看图模型，或自己的兼容 OpenAI 图片模型服务，并填写图生文偏好。只有点击生成才发送所选图片；自己的模型密钥只保留在当前采集页面，关闭后需重新填写。外部服务可能计费。检查或修改结果后再保存，它只关联所选图片；生成分析不会自动创建 NAS 素材。结果是画面描述，不保证还原作者的原始提示词。
 
 针对抖音、小红书、Pinterest、微博、X 和 Instagram 的公开作品页，扩展会查找可读取的封面、图片和 MP4，并保留来源与可见作者。站点登录要求、签名链接、分段播放与访问限制仍可能阻止原件采集；不会绕过限制。截图保存的是浏览器画面，不是原视频。NAS 接收的 SVG 必须是静态、自包含图片，不支持脚本、动画或外部资源。
+
+X 页面必须加载出当前正文，才能收集属于该帖的图片或可直接读取的视频；引用和推荐内容不会作为该帖的原件。提示正文未找到时，等待页面加载后重新扫描，或使用网页右键选择具体图片。重新扫描失败会清空旧候选，避免将上次结果当作当前页面。
 
 快捷键为 Alt／Option + Shift + 1 开启拖图、2 框选截图、4 批量收集。快捷键冲突时，可在浏览器的扩展快捷键设置中调整。Safari 本轮继续跳过，不能以源码包可下载当作浏览器内采集验收。
 

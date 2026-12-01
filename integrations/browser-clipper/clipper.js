@@ -185,9 +185,18 @@ function renderCandidates() {
   updateSelection();
 }
 async function collect(tab,merge=false) {
+  if(!merge) {
+    pageMaterials=null;selected.clear();lastSelected=null;$('#promptOption').hidden=true;renderCandidates();
+  }
   const current=await extension.tabs.get(tab.id);if(current.url!==tab.url) throw new Error('网页已切换，请重新扫描');
   const [{result}]=await extension.scripting.executeScript({target:{tabId:tab.id},func:readPageMaterials});
   if(result?.invalid) throw new Error(`请打开${result.site}的具体作品后再采集`);
+  if(result?.unavailable) {
+    if(!merge||pageMaterials?.url!==result.url) {
+      pageMaterials=result;selected.clear();lastSelected=null;$('#promptOption').hidden=true;renderCandidates();
+    }
+    throw new Error(result.reason || '当前作品尚未加载，请稍后重新扫描');
+  }
   if (!result||result.url!==tab.url) throw new Error('网页已切换，请重新扫描');
   if (merge&&pageMaterials?.url===result.url) {
     const unique=new Map(pageMaterials.items.map(item=>[item.url,item]));

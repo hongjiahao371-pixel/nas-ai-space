@@ -5,20 +5,49 @@ function readPageMaterials() {
     { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
     { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/[\w-]+/, root: '[data-test-id="pin-closeup"], main', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
     { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)(?:\/|$)/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
-    { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/[\w]+\/status\/\d+/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
+    { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/[\w]+\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
     { hosts: ['instagram.com'], name: 'Instagram', path: /^\/(p|reel|tv)\/[\w-]+/, root: 'main article, article', images: 'img[srcset], img[alt]' },
   ];
   const platform = platforms.find(item => item.hosts.some(host => location.hostname === host || location.hostname.endsWith('.' + host)));
   if (platform && !platform.path.test(location.pathname)) return { site: platform.name, invalid: true };
   const roots = platform ? [...document.querySelectorAll(platform.root)] : [];
-  const post = platform?.name === 'X' ? roots.find(root => [...root.querySelectorAll('a[href*="/status/"]')].some(link =>
-    new URL(link.href).pathname.replace(/\/$/, '') === location.pathname.replace(/\/$/, ''))) || roots[0] : roots[0];
+  const isX = platform?.name === 'X';
+  const statusId = value => {
+    try {
+      const url = new URL(value, document.baseURI);
+      return /^(?:www\.)?(?:x\.com|twitter\.com)$/.test(url.hostname) && /^\/[\w]+\/status\/(\d+)(?:\/|$)/.exec(url.pathname)?.[1] || '';
+    } catch { return ''; }
+  };
+  const targetId = isX ? statusId(location.href) : '';
+  const inQuotedCard = (node, root) => {
+    if (node.closest('[data-testid="quoteTweet"], [data-testid="card.wrapper"], blockquote')) return true;
+    for (let parent = node.parentElement; parent && parent !== root; parent = parent.parentElement) {
+      if (parent.matches('[role="link"]') && parent.querySelector('[data-testid="User-Name"]')) return true;
+    }
+    return false;
+  };
+  // A quoted/recommended post may link to the target. Only the article's own
+  // timestamp identifies its post; never fall back to the first article.
+  const ownPermalink = root => [...root.querySelectorAll('a[href*="/status/"]')].find(link =>
+    link.querySelector('time') && link.closest('article[data-testid="tweet"]') === root &&
+    !inQuotedCard(link, root));
+  const post = isX ? roots.find(root => statusId(ownPermalink(root)?.href) === targetId && targetId) : roots[0];
+  if (isX && !post) return { url: location.href, site: platform.name, unavailable: true,
+    reason: '尚未找到当前作品的正文，请等待加载完成后重新扫描；不会采集推荐或引用的其他作品。', items: [] };
+  const belongsToPost = node => {
+    if (!isX) return true;
+    if (node.closest('article[data-testid="tweet"]') !== post || inQuotedCard(node, post)) return false;
+    for (let parent = node.parentElement; parent && parent !== post; parent = parent.parentElement) {
+      if (parent.matches('a[href*="/status/"]') && statusId(parent.href) !== targetId) return false;
+    }
+    return true;
+  };
   const meta = selector => document.querySelector(selector)?.content || '';
   const cover = meta('meta[property="og:image"],meta[name="twitter:image"]');
-  const title = meta('meta[property="og:title"]') || document.title || '网页素材';
-  const author = platform ? meta('meta[name="author"],meta[property="article:author"],meta[name="twitter:creator"]') ||
-    (platform.name === 'X' ? '@' + location.pathname.split('/')[1] : '') : '';
-  const images = platform ? (post ? [...post.querySelectorAll(platform.images)] : []) : [...document.images];
+  const title = (isX ? post.querySelector('[data-testid="tweetText"]')?.textContent : meta('meta[property="og:title"]') || document.title) || '网页素材';
+  const author = isX ? '@' + new URL(ownPermalink(post).href).pathname.split('/')[1] :
+    platform ? meta('meta[name="author"],meta[property="article:author"],meta[name="twitter:creator"]') : '';
+  const images = platform ? (post ? [...post.querySelectorAll(platform.images)].filter(belongsToPost) : []) : [...document.images];
   const candidates = new Map();
   function addCandidate(value, name, kind, poster = '') {
     if (!value || candidates.size >= 500) return;
@@ -31,18 +60,19 @@ function readPageMaterials() {
       candidates.set(url.href, { url: url.href, poster: safePoster, kind: kind === 'image' && /\.svg$/i.test(url.pathname) ? 'svg' : kind, name: String(name || url.pathname.split('/').pop() || '网页图片').slice(0, 100) });
     } catch {}
   }
-  addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');
+  if (!isX) addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');
   for (const image of images) addCandidate(image.currentSrc || image.src, image.alt || image.title, 'image');
   {
     const ogVideo = meta('meta[property="og:video:secure_url"],meta[property="og:video:url"],meta[property="og:video"]');
     const ogType = meta('meta[property="og:video:type"]');
-    if (ogType === 'video/mp4' || /\.mp4(?:$|\?)/i.test(ogVideo)) addCandidate(ogVideo, title, 'video');
+    if (!isX && (ogType === 'video/mp4' || /\.mp4(?:$|\?)/i.test(ogVideo))) addCandidate(ogVideo, title, 'video');
     for (const video of (platform ? post : document)?.querySelectorAll('video') || []) {
+      if (!belongsToPost(video)) continue;
       addCandidate(video.poster, title + ' · 封面', 'image');
       addCandidate(video.currentSrc || video.src, title, 'video', video.poster);
       for (const source of video.querySelectorAll('source[type="video/mp4"]')) addCandidate(source.src, title, 'video');
     }
-    for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8)) {
+    for (const script of (isX ? [] : [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8))) {
       if (script.textContent.length > 200000) continue;
       try {
         const data = JSON.parse(script.textContent);
@@ -55,7 +85,7 @@ function readPageMaterials() {
     }
   }
   const promptElement = document.querySelector('meta[name="prompt"],meta[property="ai:prompt"],[data-prompt]');
-  const prompt = promptElement?.content || promptElement?.dataset?.prompt || '';
+  const prompt = isX ? '' : promptElement?.content || promptElement?.dataset?.prompt || '';
   return { url: location.href, site: platform?.name || '', author: author.trim().slice(0, 120),
     prompt: String(prompt).trim().slice(0, 400), items: [...candidates.values()] };
 }

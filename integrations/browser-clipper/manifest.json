@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NAS AI Space 素材采集",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "收集网页图片、视频、链接和整页截图，保存到电脑或 NAS AI Space 项目。",
   "icons": {"16":"icon-16.png", "48":"icon-48.png", "128":"icon-128.png", "512":"icon-512.png"},
   "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
