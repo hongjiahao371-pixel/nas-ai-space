@@ -10,4 +10,6 @@ CDR、IDML 和 INDD 文档限 64 MB、200 页。IDML／INDD 使用兼容排版�
 
 修复实际样本中发现的 USD double3 位移解码错误、IDML 页面偏移、无界面转换时的缺失字体等待。新的本地解码器、许可、固定版本源码和替换说明随应用分发。
 
-验证、部署及公开发布状态见 [验收记录](ACCEPTANCE-v1.11.1.md)。BRAW 等授权原片、Premiere／Final Cut Pro 桌面环境、托管远程访问服务及所有真实社媒下载仍有独立边界；Safari 按用户要求跳过。
+本版已部署至实际 Intel NAS；发布镜像在原生 amd64／arm64 环境各通过 389 项回归，并完成实际 Office、视频、设计文档页和 AI 模型检查。Chromium／Firefox 的三组采集系统快捷键均已实际触发，批量原图和框选截图像素核对通过。修复手机模型关闭按钮被遮挡，以及文档审阅显示无效播放控件的问题。
+
+完整验证与保留范围见 [验收记录](https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/docs/ACCEPTANCE-v1.11.1.md)。BRAW 等授权原片、Premiere／Final Cut Pro 桌面环境、托管远程访问服务及所有真实社媒下载仍有独立边界；Safari 按用户要求跳过。
