@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-核对日期：2026-12-01，当前 NAS 正式版 v1.12.1，公开发行验证完成。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
+核对日期：2026-12-01，当前 NAS 正式版 v1.13.0，公开发行验证进行中。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
@@ -63,3 +63,7 @@
 ## v1.12.1 新增范围
 
 客户地址区分本机／私有网络／HTTP，提供无需登录的检查页和配置说明。HTTPS 隔离环境、原生容器和正式入口分别实测；没有变更正式网络或默认地址，不提供托管中继。具体结果见 [v1.12.1 验收](ACCEPTANCE-v1.12.1.md)。
+
+## v1.13.0 新增范围
+
+增加按筛选复制／下载修改提示词，并修复 FCPXML 的真实原片时间线与时间码。本地、原生及正式 NAS 验收已完成。Resolve 的 FCPXML 媒体导入通过但评论标记未导入；Resolve 标记请使用 EDL，Final Cut Pro 桌面验收仍未完成。详见 [导出说明](REVIEW-EXPORT.md) 与 [v1.13.0 验收](ACCEPTANCE-v1.13.0.md)。
