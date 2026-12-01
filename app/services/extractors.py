@@ -448,6 +448,10 @@ def _render_svg_preview(path: Path, destination: Path, size: int) -> None:
 
 def _convert_image(path: Path, destination: Path, size: int = 2048) -> str:
     extension = path.suffix.lower()
+    if extension == ".eip":
+        from app.services.eip_preview import render_eip
+        render_eip(path, destination, size)
+        return "eip-libraw"
     if extension in PSD_EXTENSIONS:
         _render_psd_preview(path, destination, size)
         return "psd-tools"

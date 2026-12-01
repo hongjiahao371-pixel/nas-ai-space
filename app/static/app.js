@@ -2263,6 +2263,7 @@ async function openFileViewer(fileId, matchTime = null) {
   $('#filePreview').innerHTML = '<div class="viewer-loading">正在安全读取原文件…</div>';
   $('#fileName').textContent = '正在载入';
   $('#filePath').textContent = '';
+  $('#filePreviewNote').hidden = true;
   $('#fileFacts').innerHTML = '';
   $('#fileCaption').innerHTML = '';
   $('#fileTimeline').innerHTML = '';
@@ -2281,6 +2282,8 @@ async function openFileViewer(fileId, matchTime = null) {
     $('#fileKind').textContent = details.kind === 'image' ? '照片详情' : details.kind === 'video' ? '视频详情' : '文件详情';
     $('#fileName').textContent = details.name;
     $('#filePath').textContent = details.relative_path;
+    $('#filePreviewNote').hidden = !/\.eip$/i.test(details.name || '');
+    $('#filePreviewNote').textContent = EIP_PREVIEW_NOTE;
     $('#fileFacts').innerHTML = [
       ['大小', fmtBytes(details.size)],
       ['时间', fmtDate(details.captured_at || new Date(Number(details.mtime_ns) / 1e6).toISOString())],
@@ -3453,7 +3456,7 @@ async function renderVersionComparison(leftId, rightId) {
   disposeReviewViewer();
   $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
   $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在准备版本对比…</div>';
-  $('#reviewFilmstrip').innerHTML = '';
+  $('#reviewFilmstrip').innerHTML = eipPreviewNote([current.file_name, other.file_name].find(name => /\.eip$/i.test(name || '')));
   $('#compareVersions').textContent = '退出对比';
   try {
     const [left, right] = await Promise.all([
@@ -3519,6 +3522,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
   $('#toggleDraw').setAttribute('aria-pressed', 'false');
   $('#clearReviewAnchor').hidden = true;
   $('#reviewVersionSelect').value = String(version.id);
+  $('#reviewFilmstrip').innerHTML = eipPreviewNote(version.file_name);
   // 切换版本 / 素材前先释放上一个 3D 查看器的 WebGL 上下文
   disposeReviewViewer();
   $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在安全读取素材…</div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg><div class="comment-pin-layer" hidden></div><span class="review-watermark" id="reviewWatermark" hidden></span>';
@@ -3601,7 +3605,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
       } catch {}
     }
     if (!current()) return;
-    $('#reviewFilmstrip').innerHTML = artifactUrl ? `<img src="${esc(artifactUrl)}" alt="媒体概览">` : '';
+    $('#reviewFilmstrip').innerHTML = eipPreviewNote(version.file_name) + (artifactUrl ? `<img src="${esc(artifactUrl)}" alt="媒体概览">` : '');
   } catch (error) {
     if (!current()) return;
     disposeReviewViewer();
@@ -4011,6 +4015,11 @@ async function openPublicModel(button) {
   }catch(error){if(canvas.isConnected)stage.innerHTML=`<div class="empty-state"><b>模型暂时无法预览</b><p>${esc(error.message)}</p></div>`;}
 }
 
+const EIP_PREVIEW_NOTE = 'EIP 原片预览；未应用 Capture One 的调色、裁剪与图层。最终效果请使用原软件导出的 JPEG / TIFF。';
+function eipPreviewNote(name) {
+  return /\.eip$/i.test(name || '') ? `<p class="preview-format-note" role="note">${EIP_PREVIEW_NOTE}</p>` : '';
+}
+
 function layoutPreviewMarkup(url, name) {
   const extension=String(name||'').split('.').pop().toLowerCase();
   const notes={
@@ -4197,7 +4206,7 @@ function renderPublicShare(data, append = false) {
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-anchor aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="视频时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-anchor aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="视频时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
     </article>`;
   }).join('');
   if (append) $('#publicAssets').insertAdjacentHTML('beforeend', markup);

@@ -2,7 +2,7 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
-v1.13.0 增加审阅修改提示词复制与下载，并修正 FCPXML 的原片时间码和独立时间线，见 [审阅导出说明](docs/REVIEW-EXPORT.md)。
+v1.13.1 增加审阅修改提示词复制与下载，并修正 FCPXML 的原片时间码和独立时间线，见 [审阅导出说明](docs/REVIEW-EXPORT.md)。
 
 v1.12.0 新增独立网页采集、本地保存、整页截图、标签与项目文件夹选择，以及图片生成提示词，见 [更新说明](docs/RELEASE-NOTES-v1.12.0.md) 与 [Seek 功能对照](docs/SEEK-ALIGNMENT.md)。
 
@@ -36,7 +36,7 @@ CPU 兼容性：v1.8.1 已在三台同型号 Xeon 运行器完成 AMX 旧版失�
 下载正式版安装入口并运行一次（不要在正在使用的安装目录执行新安装）：
 
 ```bash
-curl -fL https://raw.githubusercontent.com/hongjiahao371-pixel/nas-ai-space/v1.13.0/install.sh -o install-ai-space.sh
+curl -fL https://raw.githubusercontent.com/hongjiahao371-pixel/nas-ai-space/v1.13.1/install.sh -o install-ai-space.sh
 bash install-ai-space.sh
 ```
 
@@ -52,7 +52,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.13.0
+VERSION=v1.13.1
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```

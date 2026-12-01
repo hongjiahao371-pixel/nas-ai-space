@@ -67,3 +67,7 @@
 ## v1.13.0 新增范围
 
 增加按筛选复制／下载修改提示词，并修复 FCPXML 的真实原片时间线与时间码。本地、原生及正式 NAS 验收已完成。Resolve 的 FCPXML 媒体导入通过但评论标记未导入；Resolve 标记请使用 EDL，Final Cut Pro 桌面验收仍未完成。详见 [导出说明](REVIEW-EXPORT.md) 与 [v1.13.0 验收](ACCEPTANCE-v1.13.0.md)。
+
+## v1.13.1 候选范围
+
+EIP 新增包内原始 RAW 的有界预览，原下载不变。实际 NEF 构造的受控包在 Chromium／Firefox 的三个入口通过，并验证水印及撤销；不还原 Capture One 调整，不称全部真实 EIP 变体通过。当前仅本地候选完成，NAS 原生与部署验收尚待进行。见 [EIP 说明](EIP-PREVIEW.md)。

@@ -3,6 +3,11 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.13.1] - 2026-12-01
+
+- 修复 EIP 被识别为图片却无法预览的问题：在有界隔离进程中读取包内唯一 RAW，原件和 Capture One 调整文件保持不变。
+- 媒体库、审阅及客户页注明原片预览未应用 Capture One 调整；损坏、多原片、加密及超过限制的包明确失败。
+
 ## [1.13.0] - 2026-12-01
 
 - 可按版本、可见范围、处理状态和排序复制或下载修改提示词，保留回复、画面位置、画笔与附件引用。
