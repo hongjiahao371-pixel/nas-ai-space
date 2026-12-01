@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-核对日期：2026-12-01，当前 NAS 正式版 v1.13.0，公开发行验证完成。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
+核对日期：2026-12-01，当前 NAS 正式版 v1.13.1，公开发行待验证；v1.13.0 的公开发行已验证。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
@@ -68,6 +68,6 @@
 
 增加按筛选复制／下载修改提示词，并修复 FCPXML 的真实原片时间线与时间码。本地、原生及正式 NAS 验收已完成。Resolve 的 FCPXML 媒体导入通过但评论标记未导入；Resolve 标记请使用 EDL，Final Cut Pro 桌面验收仍未完成。详见 [导出说明](REVIEW-EXPORT.md) 与 [v1.13.0 验收](ACCEPTANCE-v1.13.0.md)。
 
-## v1.13.1 候选范围
+## v1.13.1 新增范围
 
-EIP 新增包内原始 RAW 的有界预览，原下载不变。实际 NEF 构造的受控包在 Chromium／Firefox 的三个入口通过，并验证水印及撤销；不还原 Capture One 调整，不称全部真实 EIP 变体通过。当前仅本地候选完成，NAS 原生与部署验收尚待进行。见 [EIP 说明](EIP-PREVIEW.md)。
+EIP 新增包内原始 RAW 的有界预览，原下载不变。实际 NEF 构造的受控包在 Chromium／Firefox 的三个入口通过，并验证水印及撤销；不还原 Capture One 调整，不称全部真实 EIP 变体通过。NAS 原生 410 项及独立功能 8 项通过，正式部署和 24 次查询／11 项页面验收完成。见 [EIP 说明](EIP-PREVIEW.md) 和 [验收记录](ACCEPTANCE-v1.13.1.md)。BRAW 按用户最新要求保留待办，继续其他对齐；Safari 跳过。
