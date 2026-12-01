@@ -3,7 +3,7 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
-## [1.12.0] - Unreleased
+## [1.12.0] - 2026-12-01
 
 - 采集扩展 0.6.0 可独立保存原图、直接视频和 SVG 到电脑，附带可选的来源、标签和提示词说明文件。
 - 新增缩略图工作台、类型筛选、尺寸调整、Shift 连选、有界自动滚动和整页截图；完成或取消后恢复页面，失败项保留供重试。
