@@ -53,6 +53,8 @@ class MultimodalTests(unittest.TestCase):
                            cache_dir=self.root / "cache", scan_root=self.library_path,
                            scan_roots=(self.library_path,), upload_root=self.root / "uploads",
                            vector_backup_dir=self.root / 'snapshots',
+                           # These tests use tiny fixtures and stubbed inference, not host capacity.
+                           multimodal_memory_floor_mb=0, min_free_swap_bytes=0,
                            embedding_base_url="", embedding_model="", multimodal_enabled=True,
                            multimodal_base_url="http://127.0.0.1:8080")
         path = self.library_path / "IMG_001.jpg"
@@ -179,6 +181,18 @@ class MultimodalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_embedding(bad)
         self.assertAlmostEqual(sum(x*x for x in validate_embedding([1.] * DIMENSION)), 1)
+
+    def test_indexing_yields_under_low_memory_and_swap(self):
+        service = MultimodalService(replace(self.cfg, multimodal_memory_floor_mb=2048,
+                                           min_free_swap_bytes=512 * 1024**2))
+        with patch('app.services.hardware.memory_runtime') as memory:
+            memory.return_value = {'available_bytes':1024**3}
+            self.assertEqual(service.wait_reason(), 'low_memory')
+            memory.return_value = {'available_bytes':8 * 1024**3,
+                                   'swap_total_bytes':1024**3, 'swap_used_bytes':900 * 1024**2}
+            self.assertEqual(service.wait_reason(), 'low_swap')
+            memory.return_value['swap_used_bytes'] = 0
+            self.assertEqual(service.wait_reason(), '')
 
     def test_index_writes_only_new_collection_and_preserves_source(self):
         service = MultimodalService(self.cfg)
