@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-核对日期：2026-12-01，当前 NAS 正式版 v1.13.0，公开发行验证进行中。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
+核对日期：2026-12-01，当前 NAS 正式版 v1.13.0，公开发行验证完成。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
