@@ -1,0 +1,41 @@
+--- a/src/model/story.rs
++++ b/src/model/story.rs
+@@ -637,28 +637,24 @@
+         };
+         let mut runs = Vec::new();
+         for run in all {
+-            match owner_at(run.start) {
+-                Some((owner, _))
+-                    if let Some(f) = footnotes.values_mut().find(|f| f.uid == owner) =>
+-                {
++            if let Some((owner, cell)) = owner_at(run.start) {
++                if let Some(f) = footnotes.values_mut().find(|f| f.uid == owner) {
+                     f.runs.push(run);
+-                }
+-                Some((owner, _)) if let Some(n) = notes.values_mut().find(|n| n.uid == owner) => {
++                } else if let Some(n) = notes.values_mut().find(|n| n.uid == owner) {
+                     n.runs.push(run);
+-                }
+-                Some((owner, _))
+-                    if let Some(d) = deletions.values_mut().flatten().find(|d| d.uid == owner) =>
+-                {
++                } else if let Some(d) = deletions.values_mut().flatten().find(|d| d.uid == owner) {
+                     d.runs.push(run);
+-                }
+-                Some((owner, cell)) if owner != uid => {
++                } else if owner != uid {
+                     if let Some(t) = tables.values_mut().find(|t| t.uid == owner)
+                         && let Some(c) = t.cells.iter_mut().find(|c| c.id == cell)
+                     {
+                         c.runs.push(run);
+                     }
+-                }
+-                _ => runs.push(run),
++                } else {
++                    runs.push(run);
++                }
++            } else {
++                runs.push(run);
+             }
+         }
+         // The range tree of the endnote story also holds the endnotes'

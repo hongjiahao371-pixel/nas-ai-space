@@ -1,0 +1,11 @@
+{
+  "package": "three",
+  "version": "0.187.0",
+  "commit": "7e89746a687bb88271253698fa108b1dd59825d0",
+  "modifications": "Local three.js import in USDComposer; USDCParser handles inline Vec2d/Vec3d/Vec4d packed integer tuples. Original file hashes below. Bounded counts and aggregate typed-array allocations before decoding untrusted buffers.",
+  "files": {
+    "USDAParser.js": "3e5e8064b51b6ba46572dff547c167174bb18fcfa4530e3183239ec4f0a544ef",
+    "USDComposer.js": "0c8a742cd6f9d4152f7a0bdd1643d1b8f55e1a9feeb72c9c9ecd69222ff8865c",
+    "USDCParser.js": "636747f63b4e118d67f0b6336cb0986cee616e87951e368b1c14948018d5df8e"
+  }
+}

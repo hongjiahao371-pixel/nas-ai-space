@@ -318,7 +318,7 @@ class TaskManager:
                         raise ValueError("原文件已离线")
                     await asyncio.to_thread(render_office_pdf, self.settings, Path(file["path"]),
                                             lambda: self.database.is_task_cancelled(task_id))
-                    message = "Office 排版预览已生成"
+                    message = "文档排版预览已生成"
                 elif task["type"] == "editing_proxy":
                     from app.services.editing_proxy import generate
                     result = await asyncio.to_thread(

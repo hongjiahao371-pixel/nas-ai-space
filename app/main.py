@@ -37,7 +37,7 @@ from app.config import settings
 from app.database import Database, configure_database
 from app.security import hash_password, session_token, token_digest, verify_password
 from app.services.document_preview import DOCUMENT_PREVIEW_EXTENSIONS, document_preview
-from app.services.document_preview import OFFICE_EXTENSIONS
+from app.services.document_preview import LAYOUT_EXTENSIONS
 from app.services.office_preview import office_pdf_path
 from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, create_thumbnail
 from app.services.hardware import detect_hardware, memory_runtime, runtime_metrics
@@ -576,7 +576,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.10.0",
+    version="1.11.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -1097,7 +1097,7 @@ async def _prepare_asset_preview(version: dict, user_id: int | None) -> dict:
     if not file or not Path(file["path"]).is_file():
         return {}
     source = Path(file["path"])
-    if source.suffix.lower() in OFFICE_EXTENSIONS:
+    if source.suffix.lower() in LAYOUT_EXTENSIONS:
         pdf = office_pdf_path(settings, source)
         if pdf.is_file():
             return {"office_pdf": str(pdf)}
@@ -1194,7 +1194,7 @@ def _public_asset_payload(
                         media_type = "image/jpeg"
                     except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError):
                         media_path = ""
-                elif Path(file["path"]).suffix.lower() in OFFICE_EXTENSIONS:
+                elif Path(file["path"]).suffix.lower() in LAYOUT_EXTENSIONS:
                     pdf = office_pdf_path(settings, Path(file["path"]))
                     media_path = str(pdf) if pdf.is_file() else ""
                     media_type = "application/pdf"
@@ -3118,7 +3118,7 @@ async def asset_version_ticket(
     preparation = await _prepare_asset_preview(version, principal.get("user_id")) if auto_prepare and variant == "best" else {}
     selected = variant
     if variant == "best":
-        if file and Path(file["path"]).suffix.lower() in OFFICE_EXTENSIONS:
+        if file and Path(file["path"]).suffix.lower() in LAYOUT_EXTENSIONS:
             pdf = office_pdf_path(settings, Path(file["path"]))
             if pdf.is_file():
                 return {"url": _workspace_ticket(str(pdf), "application/pdf", Path(file["name"]).stem + ".pdf"),
@@ -5068,7 +5068,7 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
             result["preview_unavailable"] = True
     elif include_document_preview and Path(row["path"]).suffix.lower() in DOCUMENT_PREVIEW_EXTENSIONS:
         result["document_preview"] = document_preview(Path(row["path"]))
-        if Path(row["path"]).suffix.lower() in OFFICE_EXTENSIONS:
+        if Path(row["path"]).suffix.lower() in LAYOUT_EXTENSIONS:
             preparation = await _prepare_asset_preview({"id": None, "file_id": file_id, "kind": row["kind"]},
                                                        principal.get("user_id"))
             if preparation.get("office_pdf"):

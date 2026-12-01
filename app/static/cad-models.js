@@ -2,18 +2,18 @@ import * as THREE from './vendor/three/three.module.js';
 import {NURBSCurve} from './vendor/three/NURBSCurve.js';
 
 export function decodeCad(buffer,format,signal) {
-  if(buffer.byteLength>40*1024*1024) throw new Error('CAD 交互预览限制为 40 MB，请先简化');
+  if(buffer.byteLength>40*1024*1024) throw new Error('模型交互预览限制为 40 MB，请先简化');
   return new Promise((resolve,reject)=>{
-    const worker=new Worker('/assets/cad-worker.js?v=1');
+    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=2');
     let timer;
     const finish=(error,result)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);worker.terminate();error?reject(error):resolve(result)};
     const abort=()=>finish(new Error('预览已关闭'));
     if(signal?.aborted) {abort();return;}
     signal?.addEventListener('abort',abort,{once:true});
-    timer=setTimeout(()=>finish(new Error('CAD 解析超过 60 秒，请先简化文件')),60000);
-    worker.onerror=()=>finish(new Error('CAD 解码器启动失败'));
+    timer=setTimeout(()=>finish(new Error('模型解析超过 60 秒，请先简化文件')),60000);
+    worker.onerror=()=>finish(new Error('模型解码器启动失败'));
     worker.onmessage=({data})=>finish(data.error?new Error(data.error):null,data.result);
-    worker.postMessage({buffer,format},[buffer]);
+    worker.postMessage(format==='blend'?buffer:{buffer,format},[buffer]);
   });
 }
 
@@ -21,6 +21,7 @@ export async function parseCad(buffer,format,signal) {
   const result=await decodeCad(buffer,format,signal);
   if(result.dxf)return dxfModel(result.dxf);
   const group=new THREE.Group();
+  if(format==='blend')group.userData.previewWarnings=['BLEND 基础网格预览；不执行脚本、修改器、动画和外部链接'];
   for(const item of result.meshes){
     const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(item.positions,3));
     if(item.normals)geometry.setAttribute('normal',new THREE.BufferAttribute(item.normals,3));

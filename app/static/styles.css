@@ -2132,3 +2132,7 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 .public-asset-stage:has(.model-review-canvas){height:min(65vh,650px);min-height:320px}.model-format-notice{position:absolute;top:40px;left:12px;right:12px;max-height:70px;overflow:auto;color:#f2c36b;font-size:12px;pointer-events:none}
 
 #filePreview:has(.model-review-canvas){position:relative;min-height:420px}.public-asset-stage .model-review-canvas{width:100%;height:100%}
+
+.design-layout-preview {display:flex;flex-direction:column;width:100%;height:100%;min-height:0;align-self:stretch;}
+.design-layout-preview>p {margin:0;padding:10px 16px;background:#edf3ff;color:#344967;font-size:13px;line-height:1.5;flex-shrink:0;}
+.design-layout-preview>iframe {flex:1;min-height:0;width:100%;border:0;}

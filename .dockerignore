@@ -20,6 +20,8 @@ tests
 __pycache__
 *.pyc
 *.tar.gz
+!app/static/vendor/**/*.tar.gz
+!third_party/indd-utils/source.tar.gz
 .DS_Store
 
 .nas-ai-releases

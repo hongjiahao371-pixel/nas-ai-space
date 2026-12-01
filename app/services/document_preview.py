@@ -19,7 +19,9 @@ MAX_COLUMNS = 20
 MAX_CELL_CHARS = 400
 
 OFFICE_EXTENSIONS = {".docx", ".pptx", ".xlsx"}
-DOCUMENT_PREVIEW_EXTENSIONS = OFFICE_EXTENSIONS | TEXT_DOCUMENT_EXTENSIONS
+DESIGN_DOCUMENT_EXTENSIONS = {".cdr", ".idml", ".indd"}
+LAYOUT_EXTENSIONS = OFFICE_EXTENSIONS | DESIGN_DOCUMENT_EXTENSIONS
+DOCUMENT_PREVIEW_EXTENSIONS = LAYOUT_EXTENSIONS | TEXT_DOCUMENT_EXTENSIONS
 
 
 def _xml(archive: ZipFile, name: str, budget: list[int]):
@@ -174,6 +176,8 @@ def _office_preview(path: Path, extension: str) -> dict:
 
 def document_preview(path: Path) -> dict:
     extension = path.suffix.lower()
+    if extension in DESIGN_DOCUMENT_EXTENSIONS:
+        return {"state": "unavailable"}
     if extension in OFFICE_EXTENSIONS:
         return _office_preview(path, extension)
     try:

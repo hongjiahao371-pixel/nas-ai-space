@@ -32,8 +32,8 @@ function geometryObject(geometry, points = false) {
 
 export async function parseExtendedModel(payload, format, manager, signal) {
   const text = () => new TextDecoder().decode(payload);
-  if (['step','stp','iges','igs','brep','brp','ifc','dxf'].includes(format)) {
-    const {parseCad} = await import('./cad-models.js?v=1');
+  if (['step','stp','iges','igs','brep','brp','ifc','dxf','dwg','blend'].includes(format)) {
+    const {parseCad} = await import('./cad-models.js?v=2');
     return parseCad(payload,format,signal);
   }
   if (format === '3dm') {
@@ -94,11 +94,9 @@ export async function parseExtendedModel(payload, format, manager, signal) {
     }
     return group;
   }
-  if (['usd', 'usda', 'usdz'].includes(format)) {
-    const {USDLoader} = await import('./vendor/three/USDLoader.js');
-    const prefix = new TextDecoder().decode(new Uint8Array(payload, 0, Math.min(16, payload.byteLength)));
-    if (prefix.startsWith('PXR-USDC')) throw new Error('此 USD 使用二进制 USDC，请先导出为 GLB 或 USDA');
-    return new USDLoader(manager).parse(prefix.startsWith('#usda') ? text() : payload);
+  if (['usd', 'usda', 'usdc', 'usdz'].includes(format)) {
+    const {parseUsd} = await import('./usd-models.js?v=1');
+    return parseUsd(payload,manager,signal);
   }
   return null;
 }

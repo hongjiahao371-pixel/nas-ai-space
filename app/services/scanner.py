@@ -29,10 +29,10 @@ TEXT_DOCUMENT_EXTENSIONS = {
     ".log", ".toml", ".ini", ".css", ".js", ".jsx", ".tsx", ".vue", ".py", ".java", ".cpp", ".c",
     ".go", ".rs", ".php", ".sh", ".sql", ".srt", ".ass", ".vtt",
 }
-DOCUMENT_EXTENSIONS = TEXT_DOCUMENT_EXTENSIONS | {".pdf", ".docx", ".pptx", ".xlsx", ".epub"}
+DOCUMENT_EXTENSIONS = TEXT_DOCUMENT_EXTENSIONS | {".pdf", ".docx", ".pptx", ".xlsx", ".epub", ".cdr", ".idml", ".indd"}
 ARCHIVE_EXTENSIONS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"}
 # 3D 模型归 other：不生成缩略图、不抽取文本，预览由前端审阅页按扩展名处理
-MODEL_EXTENSIONS = {".obj", ".ply", ".glb", ".gltf", ".stl", ".3ds", ".3mf", ".fbx", ".pcd", ".xyz", ".vtk", ".vtp", ".amf", ".dae", ".mtl", ".usd", ".usda", ".usdz", ".step", ".stp", ".iges", ".igs", ".brep", ".brp", ".3dm", ".ifc", ".dxf"}
+MODEL_EXTENSIONS = {".obj", ".ply", ".glb", ".gltf", ".stl", ".3ds", ".3mf", ".fbx", ".pcd", ".xyz", ".vtk", ".vtp", ".amf", ".dae", ".mtl", ".usd", ".usda", ".usdc", ".usdz", ".step", ".stp", ".iges", ".igs", ".brep", ".brp", ".3dm", ".ifc", ".dxf", ".dwg", ".blend"}
 IGNORED_NAMES = {"@eaDir", ".snapshot", ".recycle", "#recycle", "$RECYCLE.BIN", ".Trash", ".Trashes", ".AppleDouble", ".nasAIProxy", ".seekProxy"}
 
 

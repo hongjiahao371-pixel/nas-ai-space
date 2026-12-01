@@ -1,9 +1,19 @@
+FROM rust:1.92-slim-bookworm@sha256:f1f73538ebe623fd3673a35aff3df358ae1084c64c55646516e5b17b321b6c9b AS indd-build
+COPY third_party/indd-utils /indd-vendor
+RUN echo "1bcf722a3a28dd7d1a7b0bd592d76a7ba4131f01757503b60ce07c26aaf90093  /indd-vendor/source.tar.gz" | sha256sum -c - \
+    && mkdir /indd-src && tar -xzf /indd-vendor/source.tar.gz -C /indd-src --strip-components=1 \
+    && cp /indd-vendor/story.rs /indd-src/src/model/story.rs
+WORKDIR /indd-src
+RUN cargo build --release --locked --offline
+
 FROM python:3.12-slim-bookworm AS sqlite-build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
 COPY scripts/build-sqlite.py /tmp/build-sqlite.py
 RUN python /tmp/build-sqlite.py /sqlite
 
 FROM python:3.12-slim-bookworm
+COPY --from=indd-build /indd-src/target/release/indd /usr/local/bin/nas-ai-indd
+COPY third_party/indd-utils /usr/local/share/nas-ai-space/indd-utils
 COPY --from=sqlite-build /sqlite/libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0
 # ARM multiarch system directories can precede /usr/local/lib in ldconfig.
 # Explicitly resolve the pinned WAL-fix library on both supported architectures.
@@ -15,7 +25,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ghostscript libreoffice-writer libreoffice-calc libreoffice-impress ffmpeg poppler-utils libgl1 libglib2.0-0 pciutils fonts-wqy-zenhei \
+    && apt-get install -y --no-install-recommends ghostscript libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw libcdr-tools scribus ffmpeg poppler-utils libgl1 libglib2.0-0 pciutils fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

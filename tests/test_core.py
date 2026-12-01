@@ -2240,6 +2240,41 @@ class APITests(unittest.TestCase):
             state.database.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (enqueue.await_args.args[2],))
         state.workspaces.delete_project(project["id"])
 
+    def test_design_layouts_share_one_queue_and_revocable_pdf_across_all_entries(self) -> None:
+        from app.services.office_preview import office_pdf_path
+        from reportlab.pdfgen.canvas import Canvas
+        folder = SCAN_ROOT / f"design-layouts-{time.time_ns()}"
+        folder.mkdir()
+        for ext in ['cdr', 'idml', 'indd']:
+            (folder / ('design.'+ext)).write_bytes(b'synthetic queue-only fixture')
+        library = state.database.create_library("设计排版入口", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        project = state.workspaces.create_project("设计排版", "", "#7c8cff", None)
+        for file in state.database.fetchall("SELECT * FROM files WHERE library_id=?", (library['id'],)):
+            asset = state.workspaces.create_asset(project['id'], file, None, file['name'], None)
+            share, token = state.workspaces.create_share(project['id'], asset['id'], '预览', '', None, False, False, False, '', '', None)
+            library_url = f"/api/files/{file['id']}/ticket?include_document_preview=true"
+            project_url = f"/api/asset-versions/{asset['cover_version_id']}/ticket?auto_prepare=true"
+            public_url = f"/api/public/shares/{token}"
+            with patch.object(state.tasks, '_enqueue', new=AsyncMock()) as enqueue:
+                self.assertEqual(self.client.post(library_url).json()['preview_status'], 'processing')
+                self.assertEqual(self.client.post(project_url).json()['preview_status'], 'processing')
+                self.assertEqual(self.client.post(public_url,json={}).json()['assets'][0]['versions'][0]['preview_status'],'processing')
+                self.assertEqual(enqueue.await_count,1)
+                state.database.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (enqueue.await_args.args[2],))
+            target = office_pdf_path(settings, Path(file['path'])); target.parent.mkdir(parents=True,exist_ok=True)
+            pdf = Canvas(str(target)); pdf.drawString(20,20,'API test fixture'); pdf.save()
+            lib = self.client.post(library_url).json(); team = self.client.post(project_url).json()
+            customer = self.client.post(public_url,json={}).json()['assets'][0]['versions'][0]
+            self.assertFalse(customer.get('download_url'))
+            for url in [lib['preview_url'],team['url'],customer['media_url']]:
+                response = self.client.get(url)
+                self.assertEqual(response.status_code,200)
+                self.assertTrue(response.content.startswith(b'%PDF-'))
+            self.client.put(f"/api/shares/{share['id']}/enabled?enabled=false")
+            self.assertEqual(self.client.get(customer['media_url']).status_code,403)
+        state.workspaces.delete_project(project['id'])
+
     def test_office_preview_is_shared_across_library_project_and_customer(self) -> None:
         folder = SCAN_ROOT / f"shared-office-{time.time_ns()}"
         folder.mkdir()

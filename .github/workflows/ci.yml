@@ -33,6 +33,7 @@ jobs:
         run: |
           node --check app/static/app.js
           node scripts/test-workspace-links.mjs
+          node scripts/test-design-models.mjs
           bash -n scripts/nas-ai scripts/nas-ai-multimodal scripts/*.sh
           git diff --check
           scripts/release-check.sh

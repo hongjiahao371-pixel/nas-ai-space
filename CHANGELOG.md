@@ -3,6 +3,14 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.11.0] - 2026-12-01
+
+- 新增 DWG 常见图元、Blender 基础网格与二进制 USDC／USDZ 静态场景预览，覆盖媒体库、项目审阅与客户链接。
+- 新增 CDR 页面、IDML 及 INDD 兼容排版预览；自动转换为独立 PDF，同一源文件跨入口复用。保留原件，阻止外部文件和远程图片读取。
+- 修复二进制 USD 内联 double3 位移、IDML 非居中页面偏移和缺失字体导致的后台等待；增加解码大小、进程期限、取消及损坏文档检查。
+- 新增解码器许可、固定版本源码与公开镜像中的源码分发。保留严格页面安全策略，浏览器无需外部解码 CDN。
+- 具体格式边界与验证状态见 `docs/SEEK-ALIGNMENT.md` 和 `docs/ACCEPTANCE-v1.11.0.md`。Safari 仍跳过，专有相机格式和复杂排版没有宣称完全等同原软件。
+
 ## [1.10.0] - 2026-11-30
 
 - 新增 720p／1080p ProRes Proxy 剪辑代理，逐帧核对恒定帧率、时间码与音频结构；支持任务取消、ZIP 下载、授权可写目录的原片旁导出和缓存清理。

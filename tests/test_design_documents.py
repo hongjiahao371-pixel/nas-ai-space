@@ -1,0 +1,103 @@
+"""Design previews: package isolation, coordinates, cancellation and source safety."""
+import hashlib
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+from lxml import etree
+from pypdf import PdfReader
+from app.services.design_documents import sanitize_idml, safe_xml, render_design_pdf, _run
+from app.services.scanner import file_kind, MODEL_EXTENSIONS
+
+
+def package(path, extra=None):
+    content = {
+        "designmap.xml": '<Document xmlns:p="urn:pack"><p:Preferences src="Resources/Preferences.xml"/><p:Spread src="Spreads/p.xml"/></Document>',
+        "Resources/Preferences.xml": '<Preferences/>',
+        "Resources/Fonts.xml": '<Fonts><FontFamily><Font FontStyleName="Regular" PostScriptName="Missing-Font"/></FontFamily></Fonts>',
+        "Spreads/p.xml": '<Root><Spread><Page GeometricBounds="0 0 800 600" ItemTransform="1 0 0 1 0 0"/><Rectangle ItemTransform="1 0 0 1 80 100"><Link LinkResourceURI="file:///etc/passwd"/><Script>danger()</Script></Rectangle></Spread></Root>',
+    }
+    content.update(extra or {})
+    with ZipFile(path, "w") as z:
+        for name, value in content.items(): z.writestr(name, value)
+
+
+class DesignDocumentTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+    def tearDown(self): self.temp.cleanup()
+
+    def test_formats_are_classified_for_actual_preview_paths(self):
+        for ext in ['.cdr', '.idml', '.indd']: self.assertEqual(file_kind(ext), 'document')
+        for ext in ['.dwg', '.blend', '.usdc']:
+            self.assertIn(ext, MODEL_EXTENSIONS)
+            self.assertEqual(file_kind(ext), 'other')
+
+    def test_idml_removes_external_content_preserves_font_map_and_centers_page(self):
+        source, target = self.root/'a.idml', self.root/'b.idml'; package(source)
+        before = source.read_bytes()
+        sanitize_idml(source, target, {'WenQuanYiZenHei'})
+        with ZipFile(target) as z:
+            root = etree.fromstring(z.read('Spreads/p.xml'))
+            self.assertEqual(root.find('.//Rectangle').get('ItemTransform'), '1.0 0.0 0.0 1.0 -220.0 -300.0')
+            self.assertIsNone(root.find('.//Link')); self.assertIsNone(root.find('.//Script'))
+            self.assertEqual(etree.fromstring(z.read('Resources/Fonts.xml')).find('.//Font').get('PostScriptName'), 'WenQuanYiZenHei')
+            prefs = etree.fromstring(z.read('Resources/Preferences.xml')).find('DocumentPreference')
+            self.assertEqual((float(prefs.get('PageWidth')), float(prefs.get('PageHeight'))), (600,800))
+        self.assertEqual(source.read_bytes(), before)
+
+    def test_idml_package_rejects_escape_remote_sources_duplicates_and_dtd(self):
+        for extra in [{'../secret.xml':'<x/>'}, {'designmap.xml':'<Document src="https://example.test/a.xml"/>'}, {'Spreads/p.xml':'<!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><x>&e;</x>'}]:
+            package(self.root/'a.idml', extra)
+            with self.assertRaises(ValueError): sanitize_idml(self.root/'a.idml',self.root/'b.idml')
+        package(self.root/'a.idml')
+        import warnings
+        with warnings.catch_warnings(), ZipFile(self.root/'a.idml','a') as z:
+            warnings.simplefilter('ignore'); z.writestr('designmap.xml','<x/>')
+        with self.assertRaises(ValueError): sanitize_idml(self.root/'a.idml',self.root/'b.idml')
+
+    def test_invalid_page_bounds_and_xml_are_rejected(self):
+        package(self.root/'a.idml',{'Spreads/p.xml':'<Root><Spread><Page GeometricBounds="0 0 nan 600"/></Spread></Root>'})
+        with self.assertRaises(ValueError): sanitize_idml(self.root/'a.idml',self.root/'b.idml')
+        with self.assertRaises(ValueError): safe_xml(b'x'*(8*1024*1024+1))
+
+    def test_cdr_physical_size_is_bounded_and_original_is_unchanged(self):
+        source = self.root/'drawing.cdr'; source.write_bytes(b'fixture')
+        svg=b'<html xmlns="http://www.w3.org/1999/xhtml"><svg xmlns="http://www.w3.org/2000/svg" width="8in" height="12in" viewBox="0 0 600 900"><rect x="20" y="20" width="100" height="100" fill="red"/></svg></html>'
+        def invoke(command, stage, cancelled, stdout=None, **kw): stdout.write(svg)
+        with patch('app.services.design_documents.shutil.which',return_value='/fake/cdr2xhtml'),patch('app.services.design_documents._run',side_effect=invoke):
+            out=render_design_pdf(source,self.root/'result.pdf')
+        page=PdfReader(out).pages[0]; self.assertEqual(len(PdfReader(out).pages),1)
+        self.assertLessEqual(float(page.mediabox.height),2000)
+        self.assertAlmostEqual(float(page.mediabox.width)/float(page.mediabox.height),2/3,places=2)
+        self.assertEqual(source.read_bytes(),b'fixture')
+
+    def test_cdr_external_image_is_rejected(self):
+        source=self.root/'a.cdr';source.write_bytes(b'fixture')
+        def invoke(command,stage,cancelled,stdout=None,**kw): stdout.write(b'<x><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><image href="file:///etc/passwd"/></svg></x>')
+        with patch('app.services.design_documents.shutil.which',return_value='/fake'),patch('app.services.design_documents._run',side_effect=invoke),self.assertRaises(ValueError):
+            render_design_pdf(source,self.root/'result.pdf')
+        self.assertFalse((self.root/'result.pdf').exists())
+
+    def test_cancelled_preview_does_not_publish_a_pdf(self):
+        source=self.root/'a.indd';source.write_bytes(b'fixture')
+        with self.assertRaises(InterruptedError): render_design_pdf(source,self.root/'result.pdf',lambda:True)
+        self.assertFalse((self.root/'result.pdf').exists())
+        self.assertEqual(source.read_bytes(),b'fixture')
+
+    def test_child_environment_is_private_and_cancel_terminates_process(self):
+        output=self.root/'environment.txt'
+        with patch.dict(os.environ,{'NAS_AI_TEST_SECRET':'synthetic-only'}):
+            _run([sys.executable,'-c','import os,pathlib;pathlib.Path("environment.txt").write_text(str(os.environ.get("NAS_AI_TEST_SECRET")))'],self.root,lambda:False)
+        self.assertEqual(output.read_text(),'None')
+        started=time.monotonic()
+        with self.assertRaises(InterruptedError):
+            _run([sys.executable,'-c','import time;time.sleep(30)'],self.root,lambda:True)
+        self.assertLess(time.monotonic()-started,5)
+
+if __name__=='__main__':unittest.main()

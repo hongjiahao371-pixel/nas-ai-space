@@ -11,22 +11,26 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from app.config import Settings
-from app.services.document_preview import MAX_ARCHIVE_BYTES, OFFICE_EXTENSIONS
+from app.services.document_preview import MAX_ARCHIVE_BYTES, OFFICE_EXTENSIONS, LAYOUT_EXTENSIONS
 
 
 def office_pdf_path(settings: Settings, source: Path) -> Path:
     info = source.stat()
-    identity = f"office-pdf-v1:{source.resolve()}:{info.st_size}:{info.st_mtime_ns}"
+    renderer = "office-pdf-v1" if source.suffix.lower() in OFFICE_EXTENSIONS else "design-pdf-v1"
+    identity = f"{renderer}:{source.resolve()}:{info.st_size}:{info.st_mtime_ns}"
     digest = hashlib.sha256(identity.encode()).hexdigest()
     return settings.cache_dir / "office-previews" / digest[:2] / (digest + ".pdf")
 
 
 def render_office_pdf(settings: Settings, source: Path, cancelled=lambda: False) -> Path:
-    if source.suffix.lower() not in OFFICE_EXTENSIONS or source.stat().st_size > MAX_ARCHIVE_BYTES:
+    if source.suffix.lower() not in LAYOUT_EXTENSIONS or source.stat().st_size > MAX_ARCHIVE_BYTES:
         raise ValueError("此文件不适合在线转换")
     target = office_pdf_path(settings, source)
     if target.is_file():
         return target
+    if source.suffix.lower() not in OFFICE_EXTENSIONS:
+        from app.services.design_documents import render_design_pdf
+        return render_design_pdf(source, target, cancelled)
     executable = shutil.which("libreoffice") or shutil.which("soffice")
     if not executable:
         raise RuntimeError("Office 排版预览组件未安装")

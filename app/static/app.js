@@ -203,7 +203,7 @@ const taskTitle = task => ({
   analyze_events: '整理事件相册',
   repair_index: '修复部分 AI 索引',
   generate_proxy: '生成审阅代理媒体',
-  office_preview: '生成 Office 排版预览',
+  office_preview: '生成文档排版预览',
   share_cloud_cache: '准备交付视频云缓存',
   project_nas_sync: '同步项目 NAS 目录',
   generate_look_preview: '生成 LUT 审阅预览',
@@ -2308,7 +2308,7 @@ async function openFileViewer(fileId, matchTime = null) {
       sourced.length ? `<h3>文档来源</h3>${sourced.slice(0, 40).map(chunk => `<div class="source-chunk"><span>${esc(chunk.source_label)}</span><p>${esc(chunk.content)}</p></div>`).join('')}` : '',
     ].join('');
     if (ticket.preview_format === 'pdf') {
-      $('#filePreview').innerHTML = `<iframe src="${esc(ticket.preview_url)}" title="${esc(details.name)}"></iframe>`;
+      $('#filePreview').innerHTML = layoutPreviewMarkup(ticket.preview_url, details.name);
     } else if (ticket.preview_status === 'processing') {
       $('#filePreview').innerHTML = '<div class="empty-state"><b>正在准备排版预览</b></div>';
       setTimeout(() => {
@@ -2319,7 +2319,7 @@ async function openFileViewer(fileId, matchTime = null) {
     } else if (MODEL_PREVIEW_PATTERN.test(details.name||'')) {
       $('#filePreview').innerHTML=modelPreviewMarkup();
       const canvas=$('#filePreview canvas');
-      const loader=/\.obj$/i.test(details.name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=6')).mountGltfViewer;
+      const loader=/\.obj$/i.test(details.name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer;
       try {
         const dispose=await loader(canvas,ticket.url,details.name);
         if(request===fileViewerRequest&&canvas.isConnected)fileModelDispose=dispose;else dispose();
@@ -3519,9 +3519,9 @@ async function loadReviewVersion(versionId, seekTime = null) {
     } else if (ticket.preview_status === 'error') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>预览生成失败</b><p>请到任务中心查看原因并重试。</p></div>');
     } else if (ticket.variant === 'office') {
-      $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<iframe src="${esc(ticket.url)}" title="${esc(version.file_name)}"></iframe>`);
-    } else if (/\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf)$/i.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
-      const isGltf = /\.(ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf)$/i.test(version.file_name || '');
+      $('#reviewCanvas').insertAdjacentHTML('afterbegin', layoutPreviewMarkup(ticket.url, version.file_name));
+    } else if (/\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
+      const isGltf = /\.(ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i.test(version.file_name || '');
       const help = isGltf ? '拖动旋转 · 右键平移 · 滚轮缩放 · 本地 WebGL 渲染' : '拖动旋转 · 滚轮缩放 · 本地 WebGL 渲染';
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden>
         <button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button>
@@ -3530,7 +3530,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
       </div>`);
       const modelCanvas = $('.model-review-canvas', $('#reviewCanvas'));
       const mountViewer = isGltf
-        ? (await import('/assets/gltf-viewer.js?v=6')).mountGltfViewer
+        ? (await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer
         : (await import('/assets/model-viewer.js?v=3')).mountModelViewer;
       if (!current() || !modelCanvas.isConnected) return;
       const disposeViewer = await mountViewer(modelCanvas, ticket.url, version.file_name);
@@ -3547,7 +3547,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     } else if (version.kind === 'audio') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<audio controls src="${esc(ticket.url)}"></audio>`);
     } else if (version.mime_type === 'application/pdf') {
-      $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<iframe src="${esc(ticket.url)}" title="${esc(version.file_name)}"></iframe>`);
+      $('#reviewCanvas').insertAdjacentHTML('afterbegin', layoutPreviewMarkup(ticket.url, version.file_name));
     } else {
       const linkLine = version.kind === 'document' && version.mime_type === 'text/plain' &&
         (state.currentAsset.description || '').startsWith('网页链接：');
@@ -3976,7 +3976,7 @@ async function loadProjectCaptureKeys() {
     <button class="secondary" data-revoke-capture-key="${key.id}">撤销</button></div>`).join('');
 }
 
-const MODEL_PREVIEW_PATTERN = /\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf)$/i;
+const MODEL_PREVIEW_PATTERN = /\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i;
 let publicModelDispose = null;
 let fileModelDispose = null;
 function modelPreviewMarkup() {
@@ -3991,10 +3991,21 @@ async function openPublicModel(button) {
   const canvas=$('canvas',stage);let dispose=null;
   publicModelDispose=()=>{dispose?.();if(canvas.isConnected)stage.innerHTML=publicStageContent(version,state.publicShareData.share);};
   try {
-    const loader=/\.obj$/i.test(version.file_name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=6')).mountGltfViewer;
+    const loader=/\.obj$/i.test(version.file_name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer;
     dispose=await loader(canvas,version.media_url,version.file_name);
     if(!canvas.isConnected){dispose();return;}
   }catch(error){if(canvas.isConnected)stage.innerHTML=`<div class="empty-state"><b>模型暂时无法预览</b><p>${esc(error.message)}</p></div>`;}
+}
+
+function layoutPreviewMarkup(url, name) {
+  const extension=String(name||'').split('.').pop().toLowerCase();
+  const notes={
+    cdr:'CorelDRAW 页面预览；缺失字体可能使用替代字体。',
+    idml:'IDML 排版预览；字体可能替换，外部链接图片不读取，请以导出的 PDF 核对最终效果。',
+    indd:'INDD 兼容排版预览；字体、外部图片和复杂排版可能有差异，请以原软件导出的 PDF 核对最终效果。',
+  };
+  const frame=`<iframe src="${esc(url)}" title="${esc(name)}"></iframe>`;
+  return notes[extension]?`<div class="design-layout-preview"><p role="note">${esc(notes[extension])}</p>${frame}</div>`:frame;
 }
 
 function publicStage(version) {
@@ -4011,7 +4022,7 @@ function publicStage(version) {
     return `<video controls playsinline preload="metadata" src="${esc(cloud || version.media_url)}"${cloud ? ' data-cloud-playback' : ''}></video>`;
   }
   if (version.kind === 'audio') return `<audio controls src="${esc(version.media_url)}"></audio>`;
-  if (version.mime_type === 'application/pdf') return `<iframe src="${esc(version.media_url)}" title="${esc(version.file_name)}"></iframe>`;
+  if (version.mime_type === 'application/pdf') return layoutPreviewMarkup(version.media_url, version.file_name);
   return `<a class="secondary" href="${esc(version.media_url)}" target="_blank" rel="noopener">打开 ${esc(version.file_name)}</a>`;
 }
 

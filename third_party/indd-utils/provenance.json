@@ -1,0 +1,7 @@
+{
+  "project": "storytold/indd-utils",
+  "commit": "368a72e486749bf9689857d6fdc85292ebe017aa",
+  "source_sha256": "1bcf722a3a28dd7d1a7b0bd592d76a7ba4131f01757503b60ce07c26aaf90093",
+  "license": "MIT OR Apache-2.0",
+  "modification": "Equivalent stable-Rust if/else branches replace three experimental if-let match guards; full patch and replacement source included."
+}

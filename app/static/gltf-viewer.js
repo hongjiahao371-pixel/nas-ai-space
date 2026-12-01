@@ -3,7 +3,7 @@ import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
-import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=2';
+import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=3';
 import { bindPreviewControls } from './model-preview-controls.js?v=1';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;

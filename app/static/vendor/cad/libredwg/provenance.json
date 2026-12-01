@@ -1,0 +1,8 @@
+{
+  "name": "@mlightcad/libredwg-web",
+  "version": "0.9.6",
+  "commit": "1f3e2632942effa15231118a4807eb03e4c4946d",
+  "source_sha256": "deb6d63828243f62d1e208bd637d0f1eeb4c05e3ea80a217b5b90cac7e649541",
+  "wasm_sha256": "8818e41bde5b3e2ae1df93f4a56aaf4c8d02a9bccc63cbe85cc429b9b9fe8eeb",
+  "modifications": "Closure-only Embind adapters in csp-adapter.js; WASM matches upstream tag byte-for-byte."
+}

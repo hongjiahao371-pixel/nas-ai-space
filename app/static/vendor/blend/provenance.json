@@ -1,0 +1,6 @@
+{
+  "jsblender": "0.0.4",
+  "commit": "aa69054247e646bc81966f28531b5632f9607b3b",
+  "fzstd": "0.1.1",
+  "modifications": "Local imports; bounded DNA counts/block lengths; fzstd 160 MB frame/window cap. No script, driver, modifier or external library execution."
+}
