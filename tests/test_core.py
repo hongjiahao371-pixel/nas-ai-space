@@ -2152,6 +2152,19 @@ class APITests(unittest.TestCase):
         # 匿名 owner 兜底只在 users 表为空时生效，每个用例结束后清掉测试账号避免相互影响
         state.database.execute("DELETE FROM users")
 
+    def test_access_check_is_anonymous_and_preserves_security_headers(self) -> None:
+        with patch('app.main.settings', replace(settings, api_token='private-test-token')):
+            response = self.client.get('/access-check')
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('检查客户访问地址', response.text)
+            self.assertNotIn('private-test-token', response.text)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            self.assertEqual(response.headers['Referrer-Policy'], 'no-referrer')
+            self.assertIn("connect-src 'self'", response.headers['Content-Security-Policy'])
+            self.assertEqual(self.client.get('/api/branding/workspace').status_code, 401)
+            self.assertEqual(self.client.get('/api/health').status_code, 200)
+            self.assertEqual(self.client.get('/assets/access-check.js').status_code, 200)
+
     def test_customer_brush_coordinates_and_permission_boundaries(self) -> None:
         folder = SCAN_ROOT / f"drawing-contract-{time.time_ns()}"
         folder.mkdir()

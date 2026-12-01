@@ -3,6 +3,11 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.12.1] - Unreleased
+
+- 客户地址增加本机／私有网络／HTTP 提示与匿名访问检查页；显示当前连接、品牌和版本，支持重试。
+- 品牌设置和分享入口提供直接检查；补充 HTTPS／VPN／反向代理上手指南，严格验证地址格式。
+
 ## [1.12.0] - 2026-12-01
 
 - 采集扩展 0.6.0 可独立保存原图、直接视频和 SVG 到电脑，附带可选的来源、标签和提示词说明文件。

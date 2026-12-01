@@ -2138,3 +2138,5 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 .design-layout-preview>iframe {flex:1;min-height:0;width:100%;border:0;}
 
 @media(max-width:820px){#filePreview .model-preview-controls{top:56px;left:12px;right:12px;justify-content:center}#filePreview .design-layout-preview>p{padding-right:62px}}
+
+.access-address-help{margin:8px 0 18px;padding:14px 16px;background:var(--bg);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}.access-address-help p{margin:0 0 8px}.access-address-help a{font-size:13px;color:var(--accent-ink)}.access-address-help details{margin-top:12px;font-size:13px}.access-address-help summary{cursor:pointer}.access-address-help details p{margin:8px 0 0}

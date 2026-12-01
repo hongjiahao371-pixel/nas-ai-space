@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+import ipaddress
+import re
 from urllib.parse import urlsplit
 
 import cv2
@@ -46,12 +48,18 @@ def normalize_share_origin(value: str) -> str:
             or origin.path not in {"", "/"}
             or origin.query
             or origin.fragment
+            or any(char in value for char in "?#")
             or any(char.isspace() or char == "\\" for char in value)
         ):
             raise ValueError
         host = origin.hostname.encode("idna").decode("ascii")
         if ":" in host:
+            ipaddress.IPv6Address(host)
             host = f"[{host}]"
+        elif not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", part) for part in host.split(".")):
+            raise ValueError
+        if origin.port == 0:
+            raise ValueError
         port = f":{origin.port}" if origin.port is not None else ""
         return f"{origin.scheme}://{host}{port}"
     except ValueError as exc:

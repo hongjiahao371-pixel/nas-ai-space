@@ -1742,6 +1742,7 @@ async function openWorkspaceBranding() {
     const form = $('#workspaceBrandingForm');
     form.reset();
     for (const key of ['name', 'color', 'share_origin', 'internal_watermark']) form.elements[key].value = brand[key];
+    updateBrandingAccessAddress();
     for (const key of ['logo', 'poster']) {
       showBrandImage($(`[data-brand-preview="${key}"]`), brand[key]);
       form.elements[`remove_${key}`].disabled = !brand[key];
@@ -1761,6 +1762,8 @@ async function readBrandFile(file) {
   });
 }
 
+const updateBrandingAccessAddress = window.NASAccessAddress.bind($('#workspaceBrandingForm'));
+const updateShareAccessAddress = window.NASAccessAddress.bind($('#shareForm'));
 $('#openWorkspaceBranding').addEventListener('click', openWorkspaceBranding);
 $('#workspaceBrandingForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -3910,6 +3913,7 @@ async function openShareCreator(assetId = '', scope = '') {
     fields.scope.querySelector('[value=smart]').disabled = !state.projectDetails.smart_folders.length;
     fields.scope.value = scope || (assetId ? 'asset' : state.projectSmartFolderId ? 'smart' : state.projectFolderId ? 'folder' : 'project');
     fields.share_origin.value = state.branding?.share_origin || location.origin;
+    updateShareAccessAddress();
     fields.brand_name.value = state.branding?.name || 'NAS AI Space';
     fields.brand_color.value = state.branding?.color || '#7c8cff';
     $('#useWorkspaceShareLogo').hidden = !state.branding?.logo;

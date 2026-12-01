@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>访问检查 · NAS AI Space</title>
+  <link rel="stylesheet" href="/assets/access-check.css?v=1">
+  <script src="/assets/access-address.js?v=1" defer></script>
+  <script src="/assets/access-check.js?v=1" defer></script>
+</head>
+<body>
+  <main>
+    <span class="eyebrow">NAS AI SPACE</span>
+    <h1>检查客户访问地址</h1>
+    <p class="intro">在客户使用的设备和网络上打开此页，确认应用入口能否访问。</p>
+    <section class="result" aria-live="polite" aria-busy="true" id="accessResult">
+      <span class="badge" id="accessBadge">检查中</span>
+      <h2 id="accessStatus">正在连接应用…</h2>
+      <p id="accessDetail">无需登录，不读取项目或素材。</p>
+      <dl><dt>访问地址</dt><dd id="accessOrigin"></dd><dt>品牌与版本</dt><dd id="accessVersion">等待响应</dd></dl>
+      <p class="hint" id="addressHint"></p>
+    </section>
+    <div class="actions"><button id="retryAccess" type="button">重新检查</button><a href="/" rel="noreferrer" class="secondary">打开工作台</a><button id="copyAccess" type="button" class="secondary">复制检查地址</button></div>
+    <p id="copyStatus" role="status"></p>
+    <section class="steps">
+      <h2>发给客户前，再确认两步</h2>
+      <ol>
+        <li>核对这里显示的品牌和版本与你的工作台一致；入口可达不代表一定连接了正确的 NAS。</li>
+        <li>用手机移动网络或客户实际网络打开此页，再打开需要交付的客户分享，检查访问码、预览和下载。</li>
+      </ol>
+      <p>本页仅检查当前浏览器到应用入口的连接，不代表所有网络均可访问，也不验证某个分享的权限、视频播放或云缓存。</p>
+      <details><summary>无法打开或连接失败时</summary><p>域名需解析到已配置的访问入口；HTTPS 证书应与域名匹配；反向代理应转发整个站点到 NAS AI Space。使用 VPN 的客户需先接入同一私有网络。域名和端口设置通常在 NAS 或路由器中完成。</p></details>
+    </section>
+  </main>
+</body>
+</html>

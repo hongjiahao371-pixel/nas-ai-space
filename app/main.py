@@ -577,7 +577,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.12.0",
+    version="1.12.1",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -6422,6 +6422,11 @@ def audit_log(principal: Auth, limit: int = Query(default=100, ge=1, le=500)) ->
 
 STATIC_DIR = Path(__file__).parent / "static"
 app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
+
+
+@app.get("/access-check", include_in_schema=False)
+def access_check() -> FileResponse:
+    return FileResponse(STATIC_DIR / "access-check.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/{path:path}", include_in_schema=False)
