@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-核对日期：2026-12-01，当前 NAS 正式版 v1.13.1，公开发行验证完成。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
+核对日期：2026-12-01，当前 NAS 正式版 v1.13.2，公开发行待验证；v1.13.1 公开发行已验证。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
@@ -71,3 +71,9 @@
 ## v1.13.1 新增范围
 
 EIP 新增包内原始 RAW 的有界预览，原下载不变。实际 NEF 构造的受控包在 Chromium／Firefox 的三个入口通过，并验证水印及撤销；不还原 Capture One 调整，不称全部真实 EIP 变体通过。NAS 原生 410 项及独立功能 8 项通过，正式部署和 24 次查询／11 项页面验收完成。见 [EIP 说明](EIP-PREVIEW.md) 和 [验收记录](ACCEPTANCE-v1.13.1.md)。BRAW 按用户最新要求保留待办，继续其他对齐；Safari 跳过。
+
+## v1.13.2 新增范围
+
+X 作品采集按正文自身时间链接匹配，排除引用／推荐媒体，缺少正文时明确提示；失败重新扫描清空旧候选。两种浏览器各 20 组受控 DOM、工作台 4 项及 NAS 包与入库检查通过。正式 0.6.1 扩展包已更新，需重新下载加载。X 具体作品本次仍访问失败，不计实站通过，见 [验收](ACCEPTANCE-v1.13.2.md)。
+
+复核官方帮助时确认两项剩余差异：管理员尚缺少按用户集中查看可访问项目的页面；微信小程序分享属于 FN Connect 配套平台流程，当前提供网页二维码，没有独立已发布的小程序。前者继续补齐，后者需要独立小程序账号、域名及审核环境，不冒充已实现。
