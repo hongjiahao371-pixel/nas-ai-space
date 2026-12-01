@@ -25,6 +25,7 @@ class CaptureValidationTests(unittest.TestCase):
                          '<rect onload="alert(1)"/>', '<style>rect{fill:url(https://example.com/x)}</style>',
                          '<foreignObject><div>page</div></foreignObject>', '<animate attributeName="href" to="https://example.com"/>',
                          '<?xml-stylesheet href="https://example.com/style.xsl"?>',
-                         '<image href="data:image/png;base64,PHN2Zy8+"/>']:
+                         '<image href="data:image/png;base64,PHN2Zy8+"/>',
+                         '<image href="DATA:image/png;base64,PHN2Zy8+"/>']:
                 path.write_text('<svg xmlns="http://www.w3.org/2000/svg">'+body+'</svg>')
                 with self.subTest(body=body), self.assertRaises(ValueError):validate_capture_svg(path)

@@ -56,7 +56,7 @@ def validate_capture_svg(path: Path) -> None:
                     raise ValueError('SVG 不允许执行脚本或读取外部资源')
                 if attribute == 'href' and not (value.strip().startswith('#') or re.match(r'^data:image/(png|jpeg|gif|webp);base64,', value, re.I)):
                     raise ValueError('SVG 只能引用内部元素或内嵌图片')
-                if attribute == 'href' and value.startswith('data:'):
+                if attribute == 'href' and value.lower().startswith('data:'):
                     from PIL import Image
                     try:
                         content = base64.b64decode(value.split(',', 1)[1], validate=True)
