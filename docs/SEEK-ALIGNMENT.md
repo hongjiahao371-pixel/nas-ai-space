@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-核对日期：2026-12-01，当前正式版 v1.12.0。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
+核对日期：2026-12-01，当前 NAS 正式版 v1.12.1，公开发行验证进行中。对照公开功能，不把相同扩展名、代码入口或构建成功当成相同的格式覆盖率。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
@@ -20,7 +20,7 @@
 | 相机原生视频 | FFmpeg 可解码的专业格式及外部解码入口已有 | BRAW 原生画面、X-OCN、部分 RED、CRM、NEV 尚无完整原片验收，不能声称全对齐 |
 | 剪辑软件交换 | EDL、Premiere 标记等已有 | Resolve 25 fps／29.97 DF 的既有验收保留；Premiere 桌面环境仍缺少。本轮另完成两组 ProRes Proxy 的 Resolve 桌面关联／播放，不能据此推定 Premiere 或 Final Cut Pro 通过 |
 | 网页采集 | Chromium／Firefox 图片、视频、SVG、本地保存、批量、区域／整页截图、滚动、标签与文件夹、图片生成提示词已有 | Chromium／Firefox 三组实体快捷键及批量原图、框选截图入库已实测；所有社媒真实下载和正式签名分发仍有边界；Safari 按用户要求跳过 |
-| 平台远程访问 | 支持自行配置 HTTPS／反代／VPN | 飞牛账号与 FN Connect 属于平台服务；没有实现等价的托管远程网络服务 |
+| 平台远程访问 | 支持自行配置 HTTPS／反代／VPN；v1.12.1 增加地址提示及独立检查页 | 飞牛账号与 FN Connect 属于平台服务；没有实现等价的托管远程网络服务 |
 
 ## 新格式的具体范围
 
@@ -59,3 +59,7 @@
 - 采集扩展 0.6.0 的本地保存无需 NAS。Chrome／Firefox 实际原件下载、Shift 连选、滚动和整页截图通过；NASA 公开图片采集通过，不能推广为所有社媒站点覆盖。
 - 连接项目后可选择文件夹和标签，SVG 静态自包含验证、原件、权限和撤销实测通过。图片生成提示词使用 NAS 或自选兼容服务，结果逐图编辑保存；真实 NAS 模型已验证，外部云模型服务尚未验证。
 - 正式 NAS 部署、数据保留与具体失败轮次见 [v1.12.0 验收](ACCEPTANCE-v1.12.0.md)。Safari、平台正式签名、专有相机原片、未安装的剪辑软件和托管远程服务仍保留边界。
+
+## v1.12.1 新增范围
+
+客户地址区分本机／私有网络／HTTP，提供无需登录的检查页和配置说明。HTTPS 隔离环境、原生容器和正式入口分别实测；没有变更正式网络或默认地址，不提供托管中继。具体结果见 [v1.12.1 验收](ACCEPTANCE-v1.12.1.md)。
