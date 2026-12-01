@@ -577,7 +577,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.13.2",
+    version="1.14.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -1811,6 +1811,24 @@ def logout(
 def list_users(principal: Auth) -> list[dict[str, Any]]:
     _require_admin(principal)
     return state.database.list_users()
+
+
+@app.get("/api/users/{user_id}/projects")
+def user_projects(
+    user_id: int, principal: Auth, q: str = Query(default="", max_length=200),
+    limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    _require_admin(principal)
+    user = state.database.get_user(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    result = state.workspaces.user_project_access(
+        user_id, admin=user["role"] in {"owner", "admin"}, query=q.strip(), limit=limit, offset=offset,
+    )
+    result["user"] = {key: user[key] for key in ("id", "username", "display_name", "role", "enabled")}
+    # Disabled accounts keep their grants, but cannot use them until re-enabled.
+    result["access_enabled"] = bool(user["enabled"])
+    return result
 
 
 @app.post("/api/users", status_code=201)

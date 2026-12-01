@@ -100,6 +100,29 @@ class WorkspaceService:
         )
         return rows
 
+    def user_project_access(
+        self, user_id: int, *, admin: bool, query: str = "", limit: int = 50, offset: int = 0,
+    ) -> dict[str, Any]:
+        # Keep this overview independent of asset/comment joins: permissions do not
+        # require reading the project's contents, even for very large projects.
+        source = """FROM projects p
+            LEFT JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=?
+            LEFT JOIN project_nas_settings ns ON ns.project_id=p.id
+            WHERE (? OR p.owner_id=? OR pm.user_id IS NOT NULL OR ns.all_members=1)
+              AND instr(lower(p.name), lower(?)) > 0"""
+        params = (user_id, int(admin), user_id, query)
+        total = self.database.fetchone("SELECT COUNT(*) AS total " + source, params)["total"]
+        rows = self.database.fetchall(
+            """SELECT p.id, p.name,
+                CASE WHEN ? OR p.owner_id=? THEN 'owner'
+                     ELSE COALESCE(pm.role, 'viewer') END AS access_role,
+                CASE WHEN ? THEN 'system_admin' WHEN p.owner_id=? THEN 'project_owner'
+                     WHEN pm.user_id IS NOT NULL THEN 'membership' ELSE 'all_members' END AS access_source
+            """ + source + " ORDER BY p.updated_at DESC, p.id DESC LIMIT ? OFFSET ?",
+            (int(admin), user_id, int(admin), user_id, *params, limit, offset),
+        )
+        return {"items": rows, "total": total, "limit": limit, "offset": offset}
+
     def nas_settings(self, project_id: int) -> dict[str, Any]:
         return self.database.fetchone(
             "SELECT all_members, exclude_ai, library_id, directory FROM project_nas_settings WHERE project_id=?",

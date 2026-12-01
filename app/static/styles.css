@@ -2143,3 +2143,29 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 
 .preview-format-note {margin:0;padding:10px 16px;color:var(--muted);font-size:12px;line-height:1.6;}
 .public-asset-info .preview-format-note, #filePreviewNote {padding:0;}
+
+/* Per-user project access overview. */
+.user-card-main { min-width: 0; overflow-wrap: anywhere; }
+.user-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.user-projects-modal { width: min(720px, calc(100vw - 32px)); }
+.user-projects-modal h2, .user-project-row h3 { overflow-wrap: anywhere; }
+#userProjectsSummary { color: var(--muted); line-height: 1.6; }
+.user-project-search, .user-project-pages { display: flex; gap: 10px; align-items: center; margin: 18px 0; }
+.user-project-search input { flex: 1; min-width: 0; }
+.user-project-pages { justify-content: space-between; }
+.user-project-pages[hidden] { display: none; }
+.user-project-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line-soft); }
+.user-project-row > div { min-width: 0; }
+.user-project-row h3 { margin: 0 0 7px; font-size: var(--fs-md); }
+.user-project-row p { margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+.user-project-row button { flex-shrink: 0; }
+@media (max-width: 600px) {
+  #userList .user-card { grid-template-columns: 36px minmax(0, 1fr); }
+  #userList .user-card-actions { grid-column: 1 / -1; justify-content: flex-end; }
+  .user-project-row { gap: 10px; }
+}
+
+#userProjectsSearchForm label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.modal-card .user-project-search { flex-direction: row; }
+.modal-card .user-project-search button { width: auto; flex-shrink: 0; }
+#userProjectsList { max-height: min(50vh, 520px); overflow-y: auto; overscroll-behavior: contain; }

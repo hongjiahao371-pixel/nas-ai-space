@@ -2,6 +2,8 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
+v1.14.0 增加管理员按用户查看项目权限，支持项目搜索、分页、授权来源及停用账号提示。入口：用户与权限 → 项目权限。见 [使用说明](docs/USER-PROJECT-ACCESS.md)。
+
 v1.13.2 修复 X 作品页采集归属，正文未加载时提示重试，避免误收推荐或引用内容；重新扫描失败会清空旧候选。扩展更新为 0.6.1，具体实测范围见 [验收记录](docs/ACCEPTANCE-v1.13.2.md)。
 
 v1.13.1 新增 EIP 包内 RAW 原片预览，覆盖媒体库、项目审阅和客户外链；不应用 Capture One 的调色与裁剪，见 [EIP 说明](docs/EIP-PREVIEW.md)。v1.13.0 增加审阅修改提示词复制与下载，并修正 FCPXML 的原片时间码和独立时间线，见 [审阅导出说明](docs/REVIEW-EXPORT.md)。
@@ -54,7 +56,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.13.2
+VERSION=v1.14.0
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```

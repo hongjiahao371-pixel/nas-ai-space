@@ -1967,7 +1967,46 @@ function userCard(user) {
     : user.library_ids.map(id => state.libraries.find(item => item.id === id)?.name).filter(Boolean).join('、') || '未授权媒体库';
   const roleLabel = user.role === 'owner' ? '系统所有者' : user.role === 'admin' ? '管理员' : '普通成员';
   const initial = (user.display_name || user.username || '?').trim().charAt(0).toUpperCase() || '?';
-  return `<article class="user-card"><span class="user-avatar role-${esc(user.role)}">${esc(initial)}</span><div class="user-card-main"><h3>${esc(user.display_name)}<small>@${esc(user.username)}</small></h3><p><span class="role-badge role-${esc(user.role)}">${roleLabel}</span><span class="user-state ${user.enabled ? 'enabled' : ''}"><i></i>${user.enabled ? '已启用' : '已停用'}</span></p><small class="user-libs">${esc(libraries)}</small></div>${canEdit ? `<button class="secondary" data-edit-user="${user.id}">编辑</button>` : '<span class="project-state">受保护</span>'}</article>`;
+  return `<article class="user-card"><span class="user-avatar role-${esc(user.role)}">${esc(initial)}</span><div class="user-card-main"><h3>${esc(user.display_name)}<small>@${esc(user.username)}</small></h3><p><span class="role-badge role-${esc(user.role)}">${roleLabel}</span><span class="user-state ${user.enabled ? 'enabled' : ''}"><i></i>${user.enabled ? '已启用' : '已停用'}</span></p><small class="user-libs">${esc(libraries)}</small></div><div class="user-card-actions"><button class="secondary" data-user-projects="${user.id}">项目权限</button>${canEdit ? `<button class="secondary" data-edit-user="${user.id}">编辑</button>` : '<span class="project-state">受保护</span>'}</div></article>`;
+}
+
+let userProjectsRequest = 0;
+async function loadUserProjects(offset = 0) {
+  const modal = $('#userProjectsModal');
+  const request = ++userProjectsRequest;
+  const userId = modal.dataset.userId;
+  const query = $('#userProjectsSearch').value.trim();
+  $('#userProjectsList').innerHTML = '<p class="muted">正在读取项目权限…</p>';
+  $('#userProjectsSummary').textContent = '';
+  $('#userProjectsPages').hidden = true;
+  try {
+    const data = await api(`/api/users/${userId}/projects?${new URLSearchParams({q:query, offset, limit:50})}`);
+    if (request !== userProjectsRequest || !modal.classList.contains('open')) return;
+    $('#userProjectsTitle').textContent = `${data.user.display_name || data.user.username}的项目权限`;
+    $('#userProjectsSummary').textContent = data.access_enabled
+      ? `${query ? '匹配' : '可访问'} ${fmtCount(data.total)} 个项目 · 修改权限请进入项目的成员管理。`
+      : `账号已停用，当前不能访问任何项目。下方保留 ${fmtCount(data.total)} 个${query ? '匹配的' : ''}项目的授权配置。`;
+    const sources = {system_admin:'系统管理员权限', project_owner:'项目所有者', membership:'单独授权', all_members:'全员可见'};
+    $('#userProjectsList').innerHTML = data.items.length ? data.items.map(item => `<article class="user-project-row"><div><h3>${esc(item.name)}</h3><p>${esc(sources[item.access_source] || '')} · ${esc(projectRoleLabel(item.access_role))}${data.access_enabled ? '' : ' · 暂不生效'}</p></div><button class="secondary" data-user-project-open="${item.id}">查看项目</button></article>`).join('')
+      : `<div class="empty-state"><b>${query ? '没有匹配的项目' : '尚未配置项目权限'}</b><p>${query ? '尝试其他项目名称。' : '可在项目的成员管理中添加该用户。'}</p></div>`;
+    modal.dataset.offset = data.offset;
+    $('#userProjectsPageLabel').textContent = `第 ${Math.floor(data.offset / data.limit) + 1} / ${Math.max(1, Math.ceil(data.total / data.limit))} 页`;
+    $('#userProjectsPrevious').disabled = data.offset === 0;
+    $('#userProjectsNext').disabled = data.offset + data.items.length >= data.total;
+    $('#userProjectsPages').hidden = data.total <= data.limit;
+  } catch (error) {
+    if (request !== userProjectsRequest || !modal.classList.contains('open')) return;
+    $('#userProjectsList').innerHTML = `<div class="empty-state"><b>项目权限读取失败</b><p>${esc(error.message)}</p><button class="secondary" id="userProjectsRetry">重试</button></div>`;
+  }
+}
+
+function openUserProjects(userId) {
+  const modal = $('#userProjectsModal');
+  modal.dataset.userId = userId;
+  $('#userProjectsTitle').textContent = '项目权限';
+  $('#userProjectsSearch').value = '';
+  openModal(modal);
+  loadUserProjects();
 }
 
 async function loadUsers() {
@@ -4620,6 +4659,16 @@ document.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('#addUser')) return openUserModal();
+  const userProjects = event.target.closest('[data-user-projects]');
+  if (userProjects) return openUserProjects(userProjects.dataset.userProjects);
+  if (event.target.closest('#userProjectsRetry')) return loadUserProjects();
+  if (event.target.closest('#userProjectsPrevious')) return loadUserProjects(Math.max(0, Number($('#userProjectsModal').dataset.offset) - 50));
+  if (event.target.closest('#userProjectsNext')) return loadUserProjects(Number($('#userProjectsModal').dataset.offset) + 50);
+  const userProject = event.target.closest('[data-user-project-open]');
+  if (userProject) {
+    closeModal($('#userProjectsModal'));
+    return openProject(userProject.dataset.userProjectOpen);
+  }
   const editUser = event.target.closest('[data-edit-user]');
   if (editUser) return openUserModal(state.users.find(user => user.id === Number(editUser.dataset.editUser)));
   if (event.target.closest('#createBackup')) {
@@ -7188,3 +7237,5 @@ document.addEventListener('click', async event => {
     catch { $('#integrationKeyValue').select(); toast('请手动复制选中的密钥'); }
   }
 });
+
+$("#userProjectsSearchForm").addEventListener("submit", event => { event.preventDefault(); loadUserProjects(); });
