@@ -3370,6 +3370,9 @@ function openReviewExport(filtered = false) {
   fields.status.value = filtered ? $('#reviewCommentStatus').value : 'all';
   fields.sort.value = filtered ? $('#reviewCommentSort').value : 'time';
   $('#reviewExportContext').hidden = !filtered;
+  $('#reviewPromptText').hidden = true;
+  $('#reviewPromptText').value = '';
+  $('#reviewPromptStatus').textContent = '';
   openModal($('#reviewExportModal'));
 }
 
@@ -6678,31 +6681,47 @@ $('#publicAssets').addEventListener('submit', async event => {
 
 const reviewExportForm = $('#reviewExportForm');
 reviewExportForm.elements.format.addEventListener('change', () => {
-  $('#reviewExportTiming').hidden = !['premiere', 'edl'].includes(reviewExportForm.elements.format.value);
+  $('#reviewExportTiming').hidden = !['premiere', 'edl', 'fcpxml'].includes(reviewExportForm.elements.format.value);
 });
-reviewExportForm.addEventListener('submit', async event => {
-  event.preventDefault();
+async function exportReview(copyPrompt = false) {
   const fields = reviewExportForm.elements;
   const project = state.reviewExportTarget?.project || state.currentProjectId;
   if (!project) return;
-  const params = new URLSearchParams({format: fields.format.value, scope: fields.scope.value,
+  const format = copyPrompt ? 'prompt' : fields.format.value;
+  const params = new URLSearchParams({format, scope: fields.scope.value,
     status: fields.status.value, sort: fields.sort.value});
   if (state.reviewExportTarget) {
     params.set('asset_id', state.reviewExportTarget.asset);
     if (state.reviewExportTarget.version) params.set('version_id', state.reviewExportTarget.version);
   }
-  if (['premiere', 'edl'].includes(fields.format.value)) {
+  if (['premiere', 'edl', 'fcpxml'].includes(format)) {
     params.set('timeline_start', fields.timeline_start.value.trim());
     params.set('drop_frame', String(fields.drop_frame.checked));
   }
-  const button = $('button.primary', reviewExportForm);
-  button.disabled = true;
+  const buttons = [$('button.primary', reviewExportForm), $('#copyReviewPrompt')];
+  buttons.forEach(button => button.disabled = true);
+  if (copyPrompt) {
+    $('#reviewPromptText').value = '';$('#reviewPromptText').hidden = true;
+    $('#reviewPromptStatus').textContent = '正在生成当前筛选的修改提示词…';
+  }
   try {
     const headers = state.token ? {Authorization: `Bearer ${state.token}`} : {};
     const response = await fetch(`/api/projects/${project}/review-export?${params}`, {headers});
     if (!response.ok) {
       const body = await response.json();
       throw new Error(typeof body.detail === 'string' ? body.detail : '审阅导出失败');
+    }
+    if (copyPrompt) {
+      const input = $('#reviewPromptText');
+      input.value = await response.text();input.hidden = false;
+      let copied = false;
+      try { await navigator.clipboard.writeText(input.value);copied = true; }
+      catch {
+        input.focus();input.select();
+        try { copied = document.execCommand('copy'); } catch { copied = false; }
+      }
+      $('#reviewPromptStatus').textContent = copied ? '已复制当前筛选的修改提示词。发送前可在下方核对。' : '请选中下方内容，按复制快捷键复制。';
+      return;
     }
     const encoded = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') || '');
     const url = URL.createObjectURL(await response.blob());
@@ -6712,9 +6731,16 @@ reviewExportForm.addEventListener('submit', async event => {
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     closeModal($('#reviewExportModal'));
-  } catch (error) { toast(error.message, true); }
-  finally { button.disabled = false; }
+  } catch (error) {
+    if (copyPrompt) $('#reviewPromptStatus').textContent = error.message;
+    toast(error.message, true);
+  }
+  finally { buttons.forEach(button => button.disabled = false); }
+}
+reviewExportForm.addEventListener('submit', event => {
+  event.preventDefault();exportReview();
 });
+$('#copyReviewPrompt').addEventListener('click', () => exportReview(true));
 
 $('#publicAccessForm').addEventListener('submit', event => {
   event.preventDefault();

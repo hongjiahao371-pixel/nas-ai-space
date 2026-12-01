@@ -131,24 +131,83 @@ def _edl(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     return ("\r\n".join(lines) + "\r\n").encode("utf-8")
 
 
+def _fcpxml(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
+    first = rows[0]
+    fps, base, ntsc = _rate(first.get("frame_rate"))
+    dropped = base // 15 if drop_frame and ntsc and base in {30, 60} else 0
+    timeline_start = _start_frame(timecode, base, dropped)
+    if first.get("timecode_conflict"):
+        raise ValueError("原片包含互相冲突的时间码，请先在剪辑软件核对")
+    source_tc = first.get("source_timecode") or "00:00:00:00"
+    source_start = _start_frame(source_tc, base, base // 15 if ";" in source_tc and ntsc and base in {30, 60} else 0)
+
+    def seconds(frames: int) -> str:
+        value = Fraction(frames, 1) / fps
+        return f"{value.numerator}/{value.denominator}s" if value.denominator != 1 else f"{value.numerator}s"
+
+    video = first.get("kind") == "video" and bool(first.get("file_name"))
+    duration = round(float(first.get("duration") or 0) * fps)
+    if video:
+        if duration <= 0:
+            raise ValueError("缺少原片时长，请先核对素材索引")
+        for row in rows:
+            start = round(float(row.get("time_start") or 0) * fps)
+            end = round(float(row.get("time_end") or row.get("time_start") or 0) * fps)
+            if start < 0 or start >= duration or end < start or end > duration:
+                raise ValueError("审阅时间点超出原片范围，请先核对评论时间")
+    else:
+        end_frame = max(round(float(row.get("time_end") or row.get("time_start") or 0) * fps) + 1 for row in rows)
+        duration = max(1, duration, end_frame)
+    root = ET.Element("fcpxml", version="1.10")
+    resources = ET.SubElement(root, "resources")
+    ET.SubElement(resources, "format", id="r1", frameDuration=seconds(1),
+                  width=str(first.get("width") or 1920), height=str(first.get("height") or 1080))
+    if video:
+        filename = Path(first["file_name"]).name
+        asset = ET.SubElement(resources, "asset", id="r2", name=_xml_text(filename),
+                              start=seconds(source_start), duration=seconds(duration), hasVideo="1", format="r1")
+        if first.get("audio_codec"):
+            asset.set("hasAudio", "1")
+        ET.SubElement(asset, "media-rep", kind="original-media", src=f"file://localhost/{quote(filename)}")
+    event = ET.SubElement(ET.SubElement(root, "library"), "event", name="NAS AI Space 审阅")
+    project = ET.SubElement(event, "project", name=_xml_text(f"{first['title']} V{first.get('version_number') or 0} 审阅"))
+    sequence = ET.SubElement(project, "sequence", format="r1", duration=seconds(duration),
+                             tcStart=seconds(timeline_start), tcFormat="DF" if dropped else "NDF")
+    spine = ET.SubElement(sequence, "spine")
+    clip = ET.SubElement(spine, "asset-clip" if video else "gap", name=_xml_text(first["title"]),
+                         offset=seconds(timeline_start), start=seconds(source_start), duration=seconds(duration))
+    if video:
+        clip.set("ref", "r2")
+    for row in rows:
+        prefix = "" if row.get("visibility") == "external" else "【团队内部】"
+        note = str(row["body"])
+        if row.get("time_end") is not None:
+            note += f"\n审阅范围：{row.get('time_start') or 0:g}–{row['time_end']:g} 秒"
+        # Apple defines a marker as one frame. Preserve range ends in its note.
+        ET.SubElement(clip, "marker", start=seconds(source_start + round(float(row.get("time_start") or 0) * fps)),
+                      duration=seconds(1), value=_xml_text(f"{prefix}{row['author']}：{row['body']}"), note=_xml_text(note))
+    ET.indent(root)
+    return b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + ET.tostring(root, encoding="utf-8")
+
+
 def export_review_markers(
     rows: list[dict], format: str, timecode: str, drop_frame: bool,
 ) -> tuple[bytes, str, str]:
     groups = defaultdict(list)
     for row in rows:
-        if row["time_start"] is not None and row["kind"] == "video":
-            groups[row["version_id"]].append(row)
+        if format == "fcpxml" or row["time_start"] is not None and row["kind"] == "video":
+            groups[(row.get("version_id"), row.get("asset_id"))].append(row)
     if not groups:
         raise ValueError("没有可导出的带时间点的视频审阅意见")
-    build = _premiere if format == "premiere" else _edl
-    suffix = ".xml" if format == "premiere" else ".edl"
+    build = {"premiere": _premiere, "edl": _edl, "fcpxml": _fcpxml}[format]
+    suffix = {"premiere": ".xml", "edl": ".edl", "fcpxml": ".fcpxml"}[format]
     files = {}
-    for version_id, group in groups.items():
+    for (version_id, asset_id), group in groups.items():
         title = re.sub(r"[^\w-]+", "-", group[0]["title"]).strip("-")[:100] or "review"
-        files[f"{title}-v{group[0]['version_number']}-{version_id}{suffix}"] = build(group, timecode, drop_frame)
+        files[f"{title}-v{group[0]['version_number'] or 0}-{version_id or 'asset-' + str(asset_id)}{suffix}"] = build(group, timecode, drop_frame)
     if len(files) == 1:
         name, data = next(iter(files.items()))
-        return data, name, "application/xml" if format == "premiere" else "text/plain; charset=utf-8"
+        return data, name, "text/plain; charset=utf-8" if format == "edl" else "application/xml"
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, data in files.items():

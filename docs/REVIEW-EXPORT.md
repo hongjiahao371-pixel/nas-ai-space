@@ -1,0 +1,22 @@
+# 导出审阅与修改提示词
+
+在项目中打开“导出审阅”；只处理一份素材时，从素材审阅侧栏打开“导出当前筛选”。后者沿用当前版本、处理状态和排序，再选择全部、对外可见或团队内部意见。
+
+“复制修改提示词”会生成可核对的文本，同时复制到剪贴板；如果浏览器不允许复制，可从下方文本框手动复制。选择“修改提示词 · 文本”可下载同样的内容。内容包括意见、同可见范围的回复、作者、时间点和范围、画面位置、画笔数据及附件名称。附件内容不会嵌入，不会自动发送给外部 AI，也不会自动修改原素材。
+
+剪辑导出请选择软件对应格式：
+
+| 使用位置 | 格式与操作 |
+| --- | --- |
+| DaVinci Resolve | EDL；在目标时间线使用“从 EDL 导入时间线标记”，并核对帧率和起始时间码 |
+| Premiere Pro | XML；导入新的审阅时间线并关联同一版本原片，桌面端仍需验证 |
+| Final Cut Pro | FCPXML；导入新的事件与审阅时间线并关联同一版本原片，桌面端仍需验证 |
+| 归档与沟通 | PDF、Excel、CSV 或修改提示词文本 |
+
+FCPXML 使用原片帧率、起始时间码与帧对齐的位置，不会合并到已有工程。多个素材版本分别导出，打包为 ZIP；解压后逐个导入。Apple 将普通标记定义为一帧，范围结束点保留在标记备注中。非视频意见使用有时长的空白片段，不会伪造媒体。
+
+旧索引没有完整时间码时，导出会限时读取原片元数据，不改写数据库；原片离线、帧率无法读取、时间码冲突或评论超出原片范围会报错。大量旧素材导致超时，可按单个素材导出或先重建索引。
+
+本轮 Resolve 21.2 实测可导入两组 FCPXML 的视频与时间线，但没有导入其中的审阅标记，因此 Resolve 审阅请选择 EDL。FCPXML 通过 Apple 1.10 DTD 校验不等于已经通过 Final Cut Pro 桌面验收；当前环境没有 Final Cut Pro 或 Premiere Pro。
+
+格式依据：[Seek 评论导出说明](https://help.fnnas.com/articles/v1/seek/seek-comment-import)、[Apple FCPXML DTD](https://developer.apple.com/documentation/professional-video-applications/document-type-definition)、[Apple 标记说明](https://developer.apple.com/documentation/professional-video-applications/associating-ratings-keywords-markers-and-metadata-with-media)。

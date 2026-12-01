@@ -3207,6 +3207,22 @@ class APITests(unittest.TestCase):
         self.assertEqual(edl.status_code, 200)
         self.assertIn("01:00:02;00 01:00:03;00", edl.text)
         self.assertIn("|D:30", edl.text)
+        probed = {"duration": 10, "width": 640, "height": 360, "metadata": {
+            "frame_rate": 29.97, "timecode": "01:00:00;00", "timecode_conflict": False}}
+        with patch("app.services.extractors._probe_media", return_value=probed) as probe:
+            fcpxml = self.client.get(path, params=options | {"format": "fcpxml"})
+            probe.assert_called_once()
+        self.assertEqual(fcpxml.status_code, 200, fcpxml.text)
+        fcp = ElementTree.fromstring(fcpxml.content)
+        self.assertEqual(fcp.find(".//sequence").get("tcFormat"), "DF")
+        self.assertEqual(fcp.find(".//marker").get("duration"), "1001/30000s")
+        self.assertIn("在 2 秒处", fcp.find(".//marker").get("note"))
+        self.assertNotEqual(fcp.find(".//asset-clip").get("start"), "0s")
+        with patch("app.services.extractors._probe_media", return_value={}):
+            rejected = self.client.get(path, params={"format": "fcpxml"})
+            self.assertEqual(rejected.status_code, 400)
+            self.assertIn("原片帧率", rejected.text)
+        self.assertNotIn("timecode", state.database.get_file(file["id"])["metadata_json"])
         second = state.workspaces.add_version(asset["id"], state.database.get_file(file["id"]), "重剪", "", None)
         state.workspaces.add_comment(asset["id"], second["id"], "新版", "point", 5, None, None, None, [], "team", None)
         package = self.client.get(path, params={"format": "edl"})
@@ -3244,6 +3260,25 @@ class APITests(unittest.TestCase):
         self.assertIn("对外的主意见", exported.text)
         self.assertIn("客户已补充", exported.text)
         self.assertNotIn("仅内部的意见", exported.text)
+        state.database.execute(
+            "INSERT INTO comment_attachments(comment_id,name,original_name,mime,size_bytes,created_at) VALUES(?,?,?,?,?,?)",
+            (posted.json()["id"], "private-storage-name", "客户参考.png", "image/png", 123, "2026-12-01"),
+        )
+        prompt = self.client.get(f"/api/projects/{project_id}/review-export", params={
+            "format": "prompt", "asset_id": asset_id, "version_id": version_id,
+            "status": "resolved", "scope": "external",
+        })
+        self.assertEqual(prompt.status_code, 200, prompt.text)
+        self.assertEqual(prompt.headers["cache-control"], "no-store")
+        self.assertIn("客户已补充", prompt.text)
+        self.assertIn("客户参考.png", prompt.text)
+        self.assertIn('"x": 0.4', prompt.text)
+        self.assertNotIn("private-storage-name", prompt.text)
+        self.assertNotIn("仅内部的意见", prompt.text)
+        self.assertNotIn(share["token"], prompt.text)
+        with patch("app.main.settings", replace(settings, api_token="private-review-token")):
+            self.assertEqual(self.client.get(f"/api/projects/{project_id}/review-export?format=prompt",
+                                            headers={"Authorization": "Bearer invalid"}).status_code, 401)
 
     def test_project_status_removal_requires_explicit_migration(self) -> None:
         project_id = state.workspaces.create_project("状态配置验收", "", "#7c8cff", None)["id"]

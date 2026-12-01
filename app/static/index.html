@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=76">
+  <link rel="stylesheet" href="/assets/styles.css?v=77">
 </head>
 <body>
   <div class="app-shell">
@@ -769,14 +769,17 @@
   <div class="modal" role="dialog" aria-modal="true" id="reviewExportModal"><div class="modal-card">
     <button class="modal-close" data-close aria-label="关闭">×</button><h2>导出审阅</h2>
     <form id="reviewExportForm">
-      <label>格式<select name="format"><option value="csv">审阅清单 · CSV</option><option value="pdf">审阅清单 · PDF</option><option value="xlsx">审阅清单 · Excel</option><option value="premiere">Premiere Pro · XML</option><option value="edl">DaVinci Resolve · EDL</option><option value="fcpxml">Final Cut Pro · FCPXML</option></select></label>
+      <label>格式<select name="format"><option value="csv">审阅清单 · CSV</option><option value="pdf">审阅清单 · PDF</option><option value="xlsx">审阅清单 · Excel</option><option value="premiere">Premiere Pro · XML</option><option value="edl">DaVinci Resolve · EDL</option><option value="fcpxml">Final Cut Pro · FCPXML</option><option value="prompt">修改提示词 · 文本</option></select></label>
       <label>意见范围<select name="scope"><option value="all">全部意见</option><option value="external">对外可见</option><option value="team">团队内部</option></select></label>
       <label>处理状态<select name="status"><option value="all">全部状态</option><option value="open">待处理</option><option value="resolved">已解决</option></select></label>
       <label>排序<select name="sort"><option value="time">按时间点</option><option value="oldest">先发表的在前</option><option value="newest">最新发表在前</option></select></label>
       <p class="hint" id="reviewExportContext" hidden>仅导出当前素材版本的筛选结果。</p>
       <div id="reviewExportTiming" hidden><label>剪辑时间线起始时间码<input name="timeline_start" value="00:00:00:00" maxlength="12"></label><label class="check-row"><input name="drop_frame" type="checkbox">使用丢帧时间码（29.97 / 59.94 fps）</label>
-      <p class="muted">按素材版本导出带时间点的意见。多个版本会打包成 ZIP。</p></div>
+      <p class="muted">按素材版本生成独立时间线，多个版本打包为 ZIP。导入后需关联同版原片并核对时间码；不会自动修改已有工程。FCPXML 用于 Final Cut Pro，范围结束时间保存在标记备注中；Resolve 审阅标记请选择 EDL。</p></div>
       <button class="primary">导出</button>
+      <button class="secondary" type="button" id="copyReviewPrompt">复制修改提示词</button>
+      <p class="hint" id="reviewPromptStatus" role="status"></p>
+      <textarea id="reviewPromptText" rows="8" readonly aria-label="当前筛选的修改提示词" hidden></textarea>
     </form>
   </div></div>
   <div class="modal" role="dialog" aria-modal="true" id="notificationModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">协作动态</span><h2>通知</h2><div class="notification-list" id="notificationList"></div><button class="secondary" id="readAllNotifications">全部标为已读</button></div></div>
@@ -797,6 +800,6 @@
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
 <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=76"></script>
+  <script src="/assets/app.js?v=77"></script>
 </body>
 </html>

@@ -206,7 +206,7 @@ def _extract_pdf_sections(
     return sections, errors, ocr_pages
 
 
-def _probe_media(path: Path) -> dict[str, Any]:
+def _probe_media(path: Path, *, timeout: float = 30) -> dict[str, Any]:
     if not shutil.which("ffprobe"):
         return {}
     try:
@@ -215,7 +215,7 @@ def _probe_media(path: Path) -> dict[str, Any]:
             check=False,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=timeout,
         )
         payload = json.loads(result.stdout or "{}")
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
@@ -224,6 +224,10 @@ def _probe_media(path: Path) -> dict[str, Any]:
     audio = next((stream for stream in payload.get("streams", []) if stream.get("codec_type") == "audio"), {})
     format_data = payload.get("format", {})
     tags = format_data.get("tags", {})
+    timecodes = {str(value) for stream in payload.get("streams", [])
+                 if (value := stream.get("tags", {}).get("timecode"))}
+    if tags.get("timecode"):
+        timecodes.add(str(tags["timecode"]))
     frame_rate = 0.0
     rate = str(video.get("avg_frame_rate") or video.get("r_frame_rate") or "")
     try:
@@ -243,6 +247,8 @@ def _probe_media(path: Path) -> dict[str, Any]:
             "codec_tag": video.get("codec_tag_string"),
             "video_profile": video.get("profile"),
             "frame_rate": round(frame_rate, 6) if frame_rate else None,
+            "timecode": next(iter(timecodes)) if len(timecodes) == 1 else None,
+            "timecode_conflict": len(timecodes) > 1,
             "audio_codec": audio.get("codec_name"),
             "bit_rate": int(format_data.get("bit_rate", 0) or 0),
             "format": format_data.get("format_name"),

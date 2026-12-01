@@ -3,6 +3,12 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.13.0] - 2026-12-01
+
+- 可按版本、可见范围、处理状态和排序复制或下载修改提示词，保留回复、画面位置、画笔与附件引用。
+- FCPXML 采用独立原片时间线和有理数帧时长，读取原片起始时间码；冲突时间码、越界评论和无法核对的旧索引明确报错。
+- 多个版本打包下载；FCPXML 面向 Final Cut Pro，Resolve 审阅标记继续使用 EDL。桌面实测与未验证边界见对应验收记录。
+
 ## [1.12.1] - 2026-12-01
 
 - 客户地址增加本机／私有网络／HTTP 提示与匿名访问检查页；显示当前连接、品牌和版本，支持重试。

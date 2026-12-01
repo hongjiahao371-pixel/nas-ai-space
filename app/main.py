@@ -48,7 +48,7 @@ from app.services.productivity import ARTIFACT_TYPES, ProductivityService
 from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path, needs_browser_proxy, needs_browser_audio_proxy
 from app.services.recycle import RecycleBin
 from app.services.review_interchange import export_review_markers
-from app.services.review_reports import REVIEW_COLUMNS, review_pdf, review_report_row, review_workbook
+from app.services.review_reports import REVIEW_COLUMNS, review_pdf, review_prompt, review_report_row, review_workbook
 from app.services.search import SearchService
 from app.services.multimodal import MultimodalService
 from app.services.video_moments import VideoMoments
@@ -577,7 +577,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.12.1",
+    version="1.13.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -3399,7 +3399,7 @@ def asset_review_brief(asset_id: int, principal: Auth) -> dict[str, Any]:
 def export_project_review(
     project_id: int,
     principal: Auth,
-    format: str = Query(default="csv", pattern=r"^(csv|pdf|xlsx|fcpxml|premiere|edl)$"),
+    format: str = Query(default="csv", pattern=r"^(csv|pdf|xlsx|fcpxml|premiere|edl|prompt)$"),
     scope: str = Query(default="all", pattern=r"^(all|external|team)$"),
     status: Literal["all", "open", "resolved"] = "all",
     sort: Literal["time", "oldest", "newest"] = "time",
@@ -3426,10 +3426,19 @@ def export_project_review(
     order = {"time": "a.id, rc.time_start, rc.id", "oldest": "rc.created_at, rc.id",
              "newest": "rc.created_at DESC, rc.id DESC"}[sort]
     rows = state.database.fetchall(
-        f"""SELECT a.title, av.file_name, av.version_number, av.kind, av.id AS version_id,
+        f"""SELECT a.id AS asset_id, a.title, av.file_name, av.version_number, av.kind, av.id AS version_id,
+           f.id AS source_file_id,
            COALESCE(NULLIF(av.duration, 0), f.duration) AS duration,
            COALESCE(NULLIF(av.width, 0), f.width) AS width, COALESCE(NULLIF(av.height, 0), f.height) AS height,
            json_extract(f.metadata_json, '$.frame_rate') AS frame_rate,
+           COALESCE(json_extract(f.metadata_json, '$.timecode'), json_extract(f.metadata_json, '$.tags.timecode')) AS source_timecode,
+           json_extract(f.metadata_json, '$.timecode_conflict') AS timecode_conflict,
+           json_extract(f.metadata_json, '$.audio_codec') AS audio_codec,
+           rc.id AS comment_id, rc.x, rc.y, rc.drawing_json,
+           (SELECT json_group_array(json_object('评论编号', ca.comment_id, '文件名', ca.original_name,
+                   '类型', ca.mime, '字节数', ca.size_bytes))
+            FROM comment_attachments ca JOIN review_comments ac ON ac.id = ca.comment_id
+            WHERE (ac.id = rc.id OR ac.parent_id = rc.id) AND ac.visibility = rc.visibility) AS attachments_json,
            rc.body || COALESCE((
                SELECT char(10) || GROUP_CONCAT(reply, char(10)) FROM (
                    SELECT '↳ ' || COALESCE(ru.display_name, NULLIF(r.guest_name, ''), '访客')
@@ -3443,21 +3452,55 @@ def export_project_review(
            LEFT JOIN asset_versions av ON av.id = rc.version_id
            LEFT JOIN files f ON f.id = av.file_id
            LEFT JOIN users u ON u.id = rc.user_id
-           WHERE {" AND ".join(clauses)} ORDER BY {order}""",
+           WHERE {" AND ".join(clauses)} ORDER BY {order} LIMIT 10001""",
         params,
     )
+    if len(rows) > 10000:
+        raise HTTPException(status_code=400, detail="单次导出最多支持 10,000 条意见，请缩小导出范围")
     safe_name = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(project["name"])).strip("-") or "project"
-    if format in {"premiere", "edl"}:
+    if format in {"premiere", "edl", "fcpxml"}:
         try:
+            if format == "fcpxml":
+                # Older indexes did not inspect stream timecodes. Read only the
+                # missing metadata rather than silently assuming a zero start.
+                from app.services.extractors import _probe_media
+                probed = {}
+                deadline = time.monotonic() + 15
+                for row in rows:
+                    if row["kind"] != "video" or row["timecode_conflict"] is not None:
+                        continue
+                    file_id = row["source_file_id"]
+                    if file_id not in probed:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise ValueError("原片核对超时，请按单个素材导出，或先重建素材索引")
+                        source_file = state.database.get_file(file_id) if file_id else None
+                        if not source_file:
+                            raise ValueError("原片已离线，无法核对 FCPXML 时间码")
+                        try:
+                            source = MultimodalService(settings).source_path(source_file)
+                            info = _probe_media(source, timeout=min(5, remaining))
+                        except (OSError, ValueError) as exc:
+                            raise ValueError("原片不可用，无法核对 FCPXML 时间码") from exc
+                        metadata = info.get("metadata", {})
+                        if not metadata.get("frame_rate"):
+                            raise ValueError("无法读取原片帧率，请检查文件或先重建素材索引")
+                        probed[file_id] = {**metadata, **{key: info.get(key) for key in ("duration", "width", "height")}}
+                    info = probed[file_id]
+                    row.update({key: info.get(key) for key in ("frame_rate", "timecode_conflict", "audio_codec", "duration", "width", "height")})
+                    row["source_timecode"] = info.get("timecode")
             data, filename, mime = export_review_markers(rows, format, timeline_start, drop_frame)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return Response(data, media_type=mime, headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
         })
+    if format == "prompt":
+        return Response(review_prompt(str(project["name"]), rows), media_type="text/plain; charset=utf-8", headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'{safe_name}-review-prompt.txt')}",
+            "Cache-Control": "no-store",
+        })
     if format in {"pdf", "xlsx"}:
-        if len(rows) > 10000:
-            raise HTTPException(status_code=400, detail="单次归档最多支持 10,000 条意见，请缩小导出范围")
         if format == "pdf":
             data, mime = review_pdf(str(project["name"]), rows), "application/pdf"
         else:
@@ -3481,31 +3524,6 @@ def export_project_review(
                 )
             },
         )
-    markers = []
-    for row in rows:
-        start = max(0.0, float(row["time_start"] or 0))
-        duration = max(0.04, float(row["time_end"] or start) - start)
-        prefix = "" if row["visibility"] == "external" else "【团队内部】"
-        value = html.escape(f"{prefix}{row['title']} · {row['author']}：{row['body']}", quote=True)
-        markers.append(f'<marker start="{start:.3f}s" duration="{duration:.3f}s" value="{value}"/>')
-    xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<fcpxml version="1.10"><resources/>'
-        f'<library><event name="{html.escape(str(project["name"]), quote=True)}">'
-        f'<project name="{html.escape(str(project["name"]), quote=True)}"><sequence duration="0s"><spine>'
-        f'<gap name="Review Markers" offset="0s" start="0s" duration="0s">{"".join(markers)}</gap>'
-        '</spine></sequence></project></event></library></fcpxml>'
-    )
-    return Response(
-        xml,
-        media_type="application/xml",
-        headers={
-            "Content-Disposition": (
-                f"attachment; filename=project-review.fcpxml; "
-                f"filename*=UTF-8''{quote(f'{safe_name}-review.fcpxml')}"
-            )
-        },
-    )
 
 
 def _validate_share_cache_config(share: dict[str, Any]) -> None:
