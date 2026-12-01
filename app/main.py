@@ -577,7 +577,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.14.0",
+    version="1.14.1",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -2611,6 +2611,15 @@ def delete_project(project_id: int, principal: Auth) -> dict[str, bool]:
     _remove_comment_attachment_files(attachment_names)
     _audit(principal, "project.delete", "project", str(project_id))
     return {"ok": True}
+
+
+@app.get("/api/projects/{project_id}/members")
+def project_member_management(
+    project_id: int, principal: Auth, q: str = Query(default="", max_length=200),
+    limit: int = Query(default=100, ge=1, le=100), offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    _project_context(project_id, principal, MANAGE_ROLES)
+    return state.workspaces.member_management(project_id, q.strip(), limit, offset)
 
 
 @app.put("/api/projects/{project_id}/members")

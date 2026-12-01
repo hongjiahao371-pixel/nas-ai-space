@@ -2169,3 +2169,8 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 .modal-card .user-project-search { flex-direction: row; }
 .modal-card .user-project-search button { width: auto; flex-shrink: 0; }
 #userProjectsList { max-height: min(50vh, 520px); overflow-y: auto; overscroll-behavior: contain; }
+
+#projectMemberList { max-height: min(38vh, 400px); overflow-y: auto; overscroll-behavior: contain; }
+.project-member-row > div { min-width: 0; overflow-wrap: anywhere; }
+.project-member-row > .member-fixed { width: auto; height: auto; border-radius: 5px; padding: 4px 7px; white-space: nowrap; }
+@media (max-width: 600px) { .project-member-row { grid-template-columns: 28px minmax(0, 1fr); } .project-member-row > button, .project-member-row > .member-fixed { grid-column: 2; justify-self: end; } }

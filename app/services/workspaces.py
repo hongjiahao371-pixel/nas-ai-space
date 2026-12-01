@@ -289,6 +289,34 @@ class WorkspaceService:
             (project_id,),
         )
 
+    def member_management(
+        self, project_id: int, query: str = "", limit: int = 100, offset: int = 0,
+    ) -> dict[str, Any]:
+        members = self.database.fetchall(
+            """SELECT u.id, u.username, u.display_name, u.enabled,
+                CASE WHEN u.role IN ('owner', 'admin') OR p.owner_id=u.id THEN 'owner'
+                     ELSE pm.role END AS role,
+                CASE WHEN u.role IN ('owner', 'admin') THEN 'system_admin'
+                     WHEN p.owner_id=u.id THEN 'project_owner' ELSE 'membership' END AS access_source
+                FROM projects p JOIN users u
+                LEFT JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=u.id
+                WHERE p.id=? AND (u.role IN ('owner', 'admin') OR p.owner_id=u.id OR pm.user_id IS NOT NULL)
+                ORDER BY CASE WHEN p.owner_id=u.id THEN 0 WHEN u.role IN ('owner', 'admin') THEN 1 ELSE 2 END,
+                         u.display_name COLLATE NOCASE, u.id""",
+            (project_id,),
+        )
+        source = """FROM users u JOIN projects p ON p.id=?
+            WHERE u.enabled=1 AND u.role='member' AND (p.owner_id IS NULL OR u.id<>p.owner_id)
+              AND (instr(lower(u.username), lower(?))>0 OR instr(lower(u.display_name), lower(?))>0)"""
+        params = (project_id, query, query)
+        total = self.database.fetchone("SELECT COUNT(*) AS total " + source, params)["total"]
+        candidates = self.database.fetchall(
+            "SELECT u.id, u.username, u.display_name " + source
+            + " ORDER BY u.display_name COLLATE NOCASE, u.id LIMIT ? OFFSET ?", (*params, limit, offset),
+        )
+        return {"members": members, "candidates": candidates, "total": total, "limit": limit, "offset": offset,
+                "all_members": bool(self.nas_settings(project_id)["all_members"])}
+
     def set_member(self, project_id: int, user_id: int, role: str) -> None:
         if role not in PROJECT_ROLES:
             raise ValueError("不支持的项目角色")

@@ -2466,6 +2466,49 @@ const projectRoleLabel = role => ({
   reviewer: '审阅者', viewer: '查看者',
 }[role] || role);
 
+let projectMembersRequest = 0;
+async function loadProjectMemberManagement(offset = 0) {
+  const modal = $('#projectMemberModal');
+  const projectId = modal.dataset.projectId;
+  const request = ++projectMembersRequest;
+  const form = $('#projectMemberForm');
+  const previous = form.elements.user_id.value;
+  form.hidden = true;
+  $('#projectMemberPages').hidden = true;
+  $('#projectMemberHint').hidden = false;
+  $('#projectMemberHint').textContent = '正在读取成员…';
+  $('#projectMemberList').innerHTML = '';
+  $('#projectMemberAccessNote').textContent = '';
+  try {
+    const data = await api(`/api/projects/${projectId}/members?${new URLSearchParams({q:$('#projectMemberSearch').value.trim(), offset, limit:100})}`);
+    if (request !== projectMembersRequest || !modal.classList.contains('open') || String(state.currentProjectId) !== projectId) return;
+    modal.dataset.offset = data.offset;
+    modal.dataset.allMembers = data.all_members;
+    $('#projectMemberAccessNote').textContent = '系统管理员拥有全部项目的管理权限，在用户管理中调整。' + (data.all_members ? '本项目全员可见；移除单独授权后仍可查看。' : '本项目仅向已授权账号开放。');
+    form.elements.user_id.innerHTML = data.candidates.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(item.username)}</option>`).join('');
+    if (data.candidates.some(item => String(item.id) === previous)) form.elements.user_id.value = previous;
+    form.hidden = !data.candidates.length;
+    $('#projectMemberHint').textContent = data.total
+      ? `可添加或调整 ${fmtCount(data.total)} 个匹配账号的角色。`
+      : $('#projectMemberSearch').value.trim() ? '没有匹配的可授权账号，请尝试其他名称。' : '暂无其他可授权账号。可请系统管理员创建协作者账号。';
+    $('#projectMemberList').innerHTML = data.members.map(item => {
+      const fixed = item.access_source !== 'membership';
+      const source = item.access_source === 'system_admin' ? '系统管理员' : item.access_source === 'project_owner' ? '项目所有者' : '单独授权';
+      return `<article class="project-member-row" data-managed-member="${item.id}"><span>${esc((item.display_name || item.username).slice(0, 1))}</span><div><b>${esc(item.display_name)}</b><small>${esc(item.username)} · ${esc(projectRoleLabel(item.role))} · ${source}${item.enabled ? '' : ' · 已停用，授权暂不生效'}</small></div>${fixed ? `<span class="project-state member-fixed">${source}</span>` : `<button class="danger" data-remove-project-member="${item.id}">移除</button>`}</article>`;
+    }).join('');
+    $('#projectMemberPages').hidden = data.total <= data.limit;
+    $('#projectMemberPrevious').disabled = data.offset === 0;
+    $('#projectMemberNext').disabled = data.offset + data.candidates.length >= data.total;
+    $('#projectMemberPageLabel').textContent = `第 ${Math.floor(data.offset / data.limit) + 1} / ${Math.max(1, Math.ceil(data.total / data.limit))} 页`;
+  } catch (error) {
+    if (request !== projectMembersRequest || !modal.classList.contains('open')) return;
+    $('#projectMemberHint').textContent = error.message;
+    $('#projectMemberList').innerHTML = '<button class="secondary" type="button" id="projectMemberRetry">重新读取成员</button>';
+  }
+}
+
+$('#projectMemberSearchForm').addEventListener('submit', event => { event.preventDefault(); loadProjectMemberManagement(); });
+
 const assetStatusName = key => {
   const status = state.projectDetails?.statuses?.find(item => item.key === key);
   return status?.name || key || '待整理';
@@ -5121,7 +5164,7 @@ document.addEventListener('click', async event => {
       version:comment.version_id || state.currentVersionId, comment:comment.id, time:anchor?.time_start});
   }
   if (event.target.closest('#createProject')) return openModal($('#projectModal'));
-  const project = event.target.closest('[data-project]');
+  const project = event.target.closest('.project-card[data-project]');
   if (project) return openProject(project.dataset.project);
   if (event.target.closest('#backToProjects')) return showView('projects');
   const folder = event.target.closest('[data-project-folder]');
@@ -5173,29 +5216,23 @@ document.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('#projectMembersButton')) {
-    const users = state.users.length ? state.users : await api('/api/users');
-    state.users = users;
-    const ownerId = Number(state.projectDetails?.project.owner_id || 0);
-    const candidates = users.filter(item => item.enabled && Number(item.id) !== ownerId);
-    const memberForm = $('#projectMemberForm');
-    memberForm.hidden = !candidates.length;
-    $('#projectMemberHint').hidden = Boolean(candidates.length);
-    memberForm.elements.user_id.innerHTML = candidates.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(item.username)}</option>`).join('');
-    $('#projectMemberList').innerHTML = (state.projectDetails?.members || []).map(item => {
-      const owner = Number(item.id) === ownerId;
-      const role = owner ? 'owner' : item.role;
-      return `<article class="project-member-row"><span>${esc(item.display_name.slice(0, 1))}</span><div><b>${esc(item.display_name)}</b><small>${esc(item.username)} · ${esc(projectRoleLabel(role))}</small></div>${owner ? '<span class="project-state">所有者</span>' : `<button class="danger" data-remove-project-member="${item.id}">移除</button>`}</article>`;
-    }).join('');
-    return openModal($('#projectMemberModal'));
+    const modal = $('#projectMemberModal');
+    modal.dataset.projectId = state.currentProjectId;
+    $('#projectMemberSearch').value = '';
+    openModal(modal);
+    return loadProjectMemberManagement();
   }
+  if (event.target.closest('#projectMemberRetry')) return loadProjectMemberManagement();
+  if (event.target.closest('#projectMemberPrevious')) return loadProjectMemberManagement(Math.max(0, Number($('#projectMemberModal').dataset.offset) - 100));
+  if (event.target.closest('#projectMemberNext')) return loadProjectMemberManagement(Number($('#projectMemberModal').dataset.offset) + 100);
   const removeMember = event.target.closest('[data-remove-project-member]');
   if (removeMember) {
-    if (!(await confirmDialog({ title: '移除项目成员', body: '从当前项目移除该成员？', danger: true, confirmText: '移除' }))) return;
+    if (!(await confirmDialog({ title: '移除项目成员', body: $('#projectMemberModal').dataset.allMembers === 'true' ? '移除该用户的单独授权？项目仍为全员可见，该用户仍可查看。' : '从当前项目移除该成员？', danger: true, confirmText: '移除' }))) return;
     try {
       await api(`/api/projects/${state.currentProjectId}/members/${removeMember.dataset.removeProjectMember}`, { method: 'DELETE' });
       await loadProjectWorkspace(state.currentProjectId);
       closeModal($('#projectMemberModal'));
-      toast('项目成员已移除');
+      toast('项目单独授权已移除');
     } catch (error) { toast(error.message, true); }
     return;
   }

@@ -18,6 +18,7 @@
 | 剪辑软件／格式细节 | Resolve 已有标记及代理实测；其他环境和复杂格式有限 | 继续检查开放交换格式与现有环境能覆盖的缺口 |
 | 远程访问便利性 | v1.12.1 地址提示、匿名检查和配置说明已实现并在 NAS 验收 | 完成公开交付；实际公网域名和托管服务不计完成 |
 | 用户的项目权限总览 | v1.14.0 已实现，NAS 原生和正式部署验收通过 | 完成公开发行核验 |
+| 项目成员权限来源与普通经理管理 | 已复现并修复旧版弹窗 403，固定展示系统管理员，本地浏览器流程已通过 | 继续 NAS 原生与部署验收 |
 
 官方对照：[插件](https://help.fnnas.com/articles/v1/seek/seek-browser-extension)、[格式](https://help.fnnas.com/articles/v1/seek/seek-format)、[交付](https://help.fnnas.com/articles/v1/seek/seek-share)。当前实现及既有验收见 [总对照](SEEK-ALIGNMENT.md)。
 
