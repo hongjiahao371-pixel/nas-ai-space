@@ -3269,6 +3269,78 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.client.delete(f"{path}/{key['id']}", headers=auth).status_code, 200)
         self.assertEqual(self.client.post("/api/capture/images", headers=capture, content=png.getvalue()).status_code, 401)
 
+    def test_capture_context_folder_tags_svg_and_revocation(self) -> None:
+        from app.security import hash_password, token_digest
+        from urllib.parse import quote
+        user = state.database.create_user("clipper-rich", "采集账号", hash_password("test-password-only"), "member", [])
+        project = state.workspaces.create_project("采集项目", "", "#7c8cff", user["id"])
+        other = state.workspaces.create_project("其他项目", "", "#7c8cff", None)
+        folder = state.workspaces.create_folder(project["id"], "参考", None)
+        foreign = state.workspaces.create_folder(other["id"], "保密", None)
+        session = "clipper-rich-session"
+        state.database.create_session(user["id"], token_digest(session), (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        auth = {"Authorization": f"Bearer {session}"}
+        key_path = f"/api/projects/{project['id']}/capture-keys"
+        key = self.client.post(key_path, headers=auth, json={}).json()
+        capture = {"Authorization": f"Bearer {key['token']}"}
+        context = self.client.get("/api/capture/context", headers=capture)
+        self.assertEqual(context.status_code, 200, context.text)
+        self.assertEqual(context.json()["project"]["id"], project["id"])
+        self.assertEqual([row["id"] for row in context.json()["folders"]], [folder["id"]])
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="red"/></svg>'
+        headers = capture | {"X-Filename":"reference.svg", "X-Capture-Folder":str(folder["id"]),
+                             "X-Capture-Tags":quote(json.dumps(["产品摄影", "Warm", "warm"]))}
+        result = self.client.post("/api/capture/images", headers=headers, content=svg)
+        self.assertEqual(result.status_code, 201, result.text)
+        row = state.database.fetchone("SELECT folder_id FROM assets WHERE id=?", (result.json()["asset_id"],))
+        self.assertEqual(row["folder_id"], folder["id"])
+        tags = state.database.fetchall("SELECT name FROM project_asset_tags WHERE asset_id=?", (result.json()["asset_id"],))
+        self.assertEqual({row["name"] for row in tags}, {"产品摄影", "Warm", "网页采集"})
+        stored = state.database.fetchone("SELECT f.path FROM files f JOIN asset_versions av ON av.file_id=f.id WHERE av.asset_id=?", (result.json()["asset_id"],))
+        self.assertEqual(Path(stored["path"]).read_bytes(), svg)
+        for changes, content in [({"X-Capture-Folder":str(foreign["id"])},svg),
+                                 ({"X-Capture-Tags":"[42]"},svg),
+                                 ({}, b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>')]:
+            response = self.client.post("/api/capture/images", headers=headers | changes, content=content)
+            self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(state.workspaces.list_assets(project["id"])["total"], 1)
+        self.assertEqual(state.workspaces.list_assets(other["id"])["total"], 0)
+        self.assertEqual(self.client.delete(f"{key_path}/{key['id']}", headers=auth).status_code, 200)
+        self.assertEqual(self.client.get("/api/capture/context", headers=capture).status_code, 401)
+
+    def test_capture_prompt_is_scoped_bounded_and_does_not_store_material(self) -> None:
+        from app.main import CAPTURE_PROMPT_ATTEMPTS, _integration_vision_slot
+        from app.security import hash_password, token_digest
+        user = state.database.create_user("prompt-capture", "提示词", hash_password("test-password-only"), "member", [])
+        project = state.workspaces.create_project("提示词测试", "", "#7c8cff", user["id"])
+        state.database.create_session(user["id"], token_digest("prompt-session"), (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        auth = {"Authorization": "Bearer prompt-session"}
+        path = f"/api/projects/{project['id']}/capture-keys"
+        key = self.client.post(path, headers=auth, json={}).json()
+        capture = {"Authorization": f"Bearer {key['token']}"}
+        png = io.BytesIO();Image.new("RGB", (32, 24), "blue").save(png, "PNG")
+        try:
+            with patch.object(state.ai, "analyze_image", return_value="蓝色背景，简洁构图。") as model:
+                self.assertEqual(self.client.post("/api/capture/prompt", content=png.getvalue()).status_code, 401)
+                self.assertEqual(self.client.post("/api/capture/prompt", headers=capture, params={"preference":"x" * 601}, content=png.getvalue()).status_code, 422)
+                self.assertEqual(self.client.post("/api/capture/prompt", headers=capture, content=b"x" * (8*1024*1024+1)).status_code, 413)
+                model.assert_not_called()
+                result = self.client.post("/api/capture/prompt", headers=capture, params={"preference":"重点描述配色"}, content=png.getvalue())
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["prompt"], "蓝色背景，简洁构图。")
+                self.assertFalse(result.json()["stored"])
+                self.assertIn("重点描述配色", model.call_args.args[1])
+                self.assertEqual(state.workspaces.list_assets(project["id"])["total"], 0)
+                _integration_vision_slot.acquire()
+                try:self.assertEqual(self.client.post("/api/capture/prompt", headers=capture, content=png.getvalue()).status_code, 503)
+                finally:_integration_vision_slot.release()
+                while len(CAPTURE_PROMPT_ATTEMPTS.get(str(user["id"]), [])) < 10:
+                    self.assertEqual(self.client.post("/api/capture/prompt", headers=capture, content=png.getvalue()).status_code, 200)
+                self.assertEqual(self.client.post("/api/capture/prompt", headers=capture, content=png.getvalue()).status_code, 429)
+                self.client.delete(f"{path}/{key['id']}", headers=auth)
+                self.assertEqual(self.client.post("/api/capture/prompt", headers=capture, content=png.getvalue()).status_code, 401)
+        finally:CAPTURE_PROMPT_ATTEMPTS.pop(str(user["id"]), None)
+
     def test_project_watermarked_share_exposes_only_derived_file(self) -> None:
         project = state.workspaces.create_project("样片水印", "", "#7c8cff", None)
         png = io.BytesIO()

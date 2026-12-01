@@ -1,0 +1,85 @@
+globalThis.NASCollector = (() => {
+function readPageMaterials() {
+  const platforms = [
+    { hosts: ['douyin.com'], name: '抖音', path: /^\/(video|note)\/\d+/, root: '[data-e2e="video-player"], [data-e2e="feed-active-video"], main', images: 'img' },
+    { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
+    { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/[\w-]+/, root: '[data-test-id="pin-closeup"], main', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
+    { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)(?:\/|$)/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
+    { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/[\w]+\/status\/\d+/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
+    { hosts: ['instagram.com'], name: 'Instagram', path: /^\/(p|reel|tv)\/[\w-]+/, root: 'main article, article', images: 'img[srcset], img[alt]' },
+  ];
+  const platform = platforms.find(item => item.hosts.some(host => location.hostname === host || location.hostname.endsWith('.' + host)));
+  if (platform && !platform.path.test(location.pathname)) return { site: platform.name, invalid: true };
+  const roots = platform ? [...document.querySelectorAll(platform.root)] : [];
+  const post = platform?.name === 'X' ? roots.find(root => [...root.querySelectorAll('a[href*="/status/"]')].some(link =>
+    new URL(link.href).pathname.replace(/\/$/, '') === location.pathname.replace(/\/$/, ''))) || roots[0] : roots[0];
+  const meta = selector => document.querySelector(selector)?.content || '';
+  const cover = meta('meta[property="og:image"],meta[name="twitter:image"]');
+  const title = meta('meta[property="og:title"]') || document.title || '网页素材';
+  const author = platform ? meta('meta[name="author"],meta[property="article:author"],meta[name="twitter:creator"]') ||
+    (platform.name === 'X' ? '@' + location.pathname.split('/')[1] : '') : '';
+  const images = platform ? (post ? [...post.querySelectorAll(platform.images)] : []) : [...document.images];
+  const candidates = new Map();
+  function addCandidate(value, name, kind, poster = '') {
+    if (!value || candidates.size >= 500) return;
+    try {
+      const url = new URL(value, document.baseURI);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || candidates.has(url.href)) return;
+      if (kind === 'video' && /\.(m3u8|mpd)(?:$|\/)/i.test(url.pathname)) return;
+      const posterUrl = poster ? new URL(poster, document.baseURI) : null;
+      const safePoster = posterUrl && ['http:', 'https:'].includes(posterUrl.protocol) && !posterUrl.username && !posterUrl.password ? posterUrl.href : '';
+      candidates.set(url.href, { url: url.href, poster: safePoster, kind: kind === 'image' && /\.svg$/i.test(url.pathname) ? 'svg' : kind, name: String(name || url.pathname.split('/').pop() || '网页图片').slice(0, 100) });
+    } catch {}
+  }
+  addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');
+  for (const image of images) addCandidate(image.currentSrc || image.src, image.alt || image.title, 'image');
+  {
+    const ogVideo = meta('meta[property="og:video:secure_url"],meta[property="og:video:url"],meta[property="og:video"]');
+    const ogType = meta('meta[property="og:video:type"]');
+    if (ogType === 'video/mp4' || /\.mp4(?:$|\?)/i.test(ogVideo)) addCandidate(ogVideo, title, 'video');
+    for (const video of (platform ? post : document)?.querySelectorAll('video') || []) {
+      addCandidate(video.poster, title + ' · 封面', 'image');
+      addCandidate(video.currentSrc || video.src, title, 'video', video.poster);
+      for (const source of video.querySelectorAll('source[type="video/mp4"]')) addCandidate(source.src, title, 'video');
+    }
+    for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8)) {
+      if (script.textContent.length > 200000) continue;
+      try {
+        const data = JSON.parse(script.textContent);
+        const nodes = Array.isArray(data) ? data : [data, ...(Array.isArray(data?.['@graph']) ? data['@graph'] : [])];
+        for (const node of nodes.slice(0, 30)) {
+          if (node?.['@type'] !== 'VideoObject' || !(node.contentUrl && /\.mp4(?:$|\?)/i.test(node.contentUrl))) continue;
+          addCandidate(node.contentUrl, node.name || title, 'video');
+        }
+      } catch {}
+    }
+  }
+  const promptElement = document.querySelector('meta[name="prompt"],meta[property="ai:prompt"],[data-prompt]');
+  const prompt = promptElement?.content || promptElement?.dataset?.prompt || '';
+  return { url: location.href, site: platform?.name || '', author: author.trim().slice(0, 120),
+    prompt: String(prompt).trim().slice(0, 400), items: [...candidates.values()] };
+}
+
+
+// Runs only in the requested tab's isolated world; it never follows links or submits forms.
+function collectionScrollStep(action, expectedUrl, position) {
+  if (location.href !== expectedUrl && action!=='restore') throw new Error('网页已切换，请重新扫描');
+  const key='__nasCollectionScroll';
+  let state=globalThis[key];
+  if(action==='begin') {
+    if(state) throw new Error('当前网页已有滚动采集任务');
+    const host=document.createElement('div');
+    host.style.cssText='position:fixed;right:20px;bottom:20px;z-index:2147483647';
+    const root=host.attachShadow({mode:'closed'}),button=document.createElement('button');
+    button.style.cssText='background:#202d40;color:white;border:1px solid #526781;border-radius:10px;padding:12px 18px;font:14px system-ui;cursor:pointer;box-shadow:0 4px 24px #0004';
+    button.textContent='正在滚动采集 · 点击或按 Esc 停止';root.append(button);document.documentElement.append(host);
+    state={host,controller:new AbortController(),cancelled:false};globalThis[key]=state;
+    button.addEventListener('click',()=>{state.cancelled=true;button.textContent='正在停止…';});
+    document.addEventListener('keydown',event=>{if(event.key==='Escape')state.cancelled=true;},{capture:true,signal:state.controller.signal});
+  }
+  if(action==='restore') {state?.controller.abort();state?.host.remove();delete globalThis[key];}
+  if(action==='scroll'||(action==='restore'&&location.href===expectedUrl)) window.scrollTo({left:position.x,top:position.y,behavior:'instant'});
+  return {x:scrollX,y:scrollY,height:document.documentElement.scrollHeight,viewport:innerHeight,cancelled:Boolean(state?.cancelled)};
+}
+return {readPageMaterials, collectionScrollStep};
+})();

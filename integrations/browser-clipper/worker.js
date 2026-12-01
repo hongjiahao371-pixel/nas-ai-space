@@ -1,12 +1,13 @@
 if (typeof importScripts === 'function') importScripts('shared.js');
 
-const {extension, webUrl, permission, readMedia, upload, pendingStorage} = NASClipper;
+const {extension, webUrl, permission, readMedia, saveMedia, pendingStorage} = NASClipper;
 
 async function startTool(tool) {
   const [tab] = await extension.tabs.query({active:true, currentWindow:true});
   webUrl(tab?.url);
-  const {connection} = await extension.storage.local.get('connection');
-  if (!connection) {
+  const {connection,captureOptions} = await extension.storage.local.get(['connection','captureOptions']);
+  const destination=captureOptions?.destination || (connection?'nas':'local');
+  if ((destination==='nas'&&!connection) || (destination==='local'&&!await extension.permissions.contains({permissions:['downloads']}))) {
     await extension.tabs.create({url:extension.runtime.getURL(`clipper.html?tool=${tool}&tab=${tab.id}`)});
     return;
   }
@@ -35,8 +36,10 @@ async function openCapture(input) {
 const menus = extension.contextMenus || extension.menus;
 if (menus) {
   extension.runtime.onInstalled.addListener(() => {
-    menus.create({id: 'save-to-nas', title: '保存图片到 NAS AI Space', contexts: ['image']});
-    menus.create({id: 'save-link-to-nas', title: '保存链接到 NAS AI Space', contexts: ['link']});
+    menus.removeAll().then(()=>{
+      menus.create({id: 'save-to-nas', title: '收集图片 · 电脑或 NAS 项目', contexts: ['image']});
+      menus.create({id: 'save-link-to-nas', title: '收集链接 · 电脑或 NAS 项目', contexts: ['link']});
+    }).catch(console.error);
   });
   menus.onClicked.addListener((item, tab) => {
     const page = item.frameUrl || item.pageUrl;
@@ -73,8 +76,9 @@ async function pageCapture(request, sender) {
   const tab = sender.tab;
   if (sender.frameId !== 0 || tab?.id == null) throw new Error('请在当前网页中采集');
   const page = webUrl(sender.url).href;
-  const {connection} = await extension.storage.local.get('connection');
-  if (!connection) throw new Error('先在采集扩展中连接项目');
+  const {connection,captureOptions} = await extension.storage.local.get(['connection','captureOptions']);
+  const options={destination:connection?'nas':'local',...captureOptions};
+  if (options.destination==='nas'&&!connection) throw new Error('请在采集扩展中连接项目，或选择保存到电脑');
   if (request.action === 'nas-save-drop') {
     const url = webUrl(request.source);
     if (!await extension.permissions.contains(permission(url))) {
@@ -82,8 +86,8 @@ async function pageCapture(request, sender) {
       return '请在打开的采集页确认来源授权';
     }
     const media = await readMedia(await fetch(url, {credentials:'omit', redirect:'error', signal: AbortSignal.timeout(30000)}));
-    const name = await upload(connection, media, request.title || '拖入图片', page);
-    return `已入库：${name}`;
+    const name = await saveMedia(connection, options, media, request.title || '拖入图片', page);
+    return `已${options.destination==='nas'?'入库':'下载'}：${name}`;
   }
   if (!validRectangle(request.rect)) throw new Error('框选范围无效');
   const stillCurrent = async () => {
@@ -93,8 +97,8 @@ async function pageCapture(request, sender) {
   if (!await stillCurrent()) throw new Error('网页已切换，请重新框选');
   const data = await extension.tabs.captureVisibleTab(tab.windowId, {format:'png'});
   if (!await stillCurrent()) throw new Error('网页已切换，请重新框选');
-  const name = await upload(connection, await cropScreenshot(data, request.rect), (tab.title || '网页') + ' · 区域截图', page);
-  return `已入库：${name}`;
+  const name = await saveMedia(connection, options, await cropScreenshot(data, request.rect), (tab.title || '网页') + ' · 区域截图.png', page);
+  return `已${options.destination==='nas'?'入库':'下载'}：${name}`;
 }
 
 extension.runtime.onMessage.addListener((request, sender, reply) => {

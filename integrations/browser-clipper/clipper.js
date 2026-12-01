@@ -1,237 +1,344 @@
-const form = document.querySelector('#configuration');
-const action = document.querySelector('#capture');
-const scan = document.querySelector('#scan');
-const batch = document.querySelector('#batch');
-const status = document.querySelector('#status');
-const captureId = new URLSearchParams(location.search).get('capture');
-const sourceTabId = Number(new URLSearchParams(location.search).get('tab')) || null;
-const requestedTool = new URLSearchParams(location.search).get('tool');
-const {extension, webUrl, permission, sourcePage, readMedia, upload, pendingStorage} = NASClipper;
-const gestureButtons = document.querySelectorAll('[data-capture-tool]');
-let pending;
-let connection;
-let pageMaterials;
+const $ = selector => document.querySelector(selector);
+const {extension,webUrl,permission,readMedia,saveMedia,pendingStorage,parseTags} = NASClipper;
+const {readPageMaterials,collectionScrollStep} = NASCollector;
+const parameters = new URLSearchParams(location.search);
+const captureId = parameters.get('capture');
+const sourceTabId = Number(parameters.get('tab')) || null;
+const requestedTool = parameters.get('tool');
+const workbench = Boolean(sourceTabId || captureId);
+document.body.classList.toggle('workbench',workbench);
+const form=$('#configuration'),batch=$('#batch'),status=$('#status');
+let connection,pending,pageMaterials,sourceReference,busy=false,stopRequested=false,lastSelected=null;
+let preferences={destination:'local',metadata:true,tags:[],folderId:null};
+let selected=new Set();
+const itemPrompts=new Map();
+let commonPrompt='',promptItemUrl=null,contextLoaded=false;
+const say=message=>{status.textContent=message;};
+const captureError=error=>/activeTab|<all_urls>/i.test(error.message)?'网页已重新载入，请回到原网页，点击扩展图标后重新截图。':error.message;
+const maximum=()=>$('#destination').value==='nas'?20:50;
 
 async function sourceTab() {
-  const tab = sourceTabId ? await extension.tabs.get(sourceTabId)
-    : (await extension.tabs.query({active:true, currentWindow:true}))[0];
-  webUrl(tab?.url);
-  return tab;
+  const tab=sourceTabId?await extension.tabs.get(sourceTabId):sourceReference || (await extension.tabs.query({active:true,currentWindow:true}))[0];
+  webUrl(tab?.url);return tab;
 }
-
-async function launchPageTool(tool) {
-  const tab = await sourceTab();
-  if (sourceTabId) await extension.tabs.update(tab.id, {active:true});
+function currentOptions() {
+  return {destination:$('#destination').value,metadata:$('#saveMetadata').checked,
+    tags:parseTags($('#tags').value),folderId:Number($('#folder').value)||null};
+}
+async function remember() {
+  preferences=currentOptions();await extension.storage.local.set({captureOptions:preferences});
+}
+function updateDestination() {
+  const nas=$('#destination').value==='nas';
+  $('#nasSettings').hidden=!nas;$('#localHint').hidden=nas;$('#metadataOption').hidden=nas;
+  $('#connectionDetails').open=nas&&!connection;
+  updateSelection();
+}
+function setBusy(value,canStop=false) {
+  busy=value;stopRequested=false;
+  document.querySelectorAll('input,select,textarea,button').forEach(node=>{node.disabled=value;});
+  $('#stop').hidden=!value||!canStop;$('#stop').disabled=false;
+  if (!value) updateSelection();
+}
+async function grantSave(origins=[],interactive=true) {
+  const request={origins:[...new Set(origins)]};
+  if ($('#destination').value==='local') request.permissions=['downloads'];
+  else if (!connection) throw new Error('请先连接 NAS 项目，或选择保存到电脑');
+  if (request.origins.length || request.permissions?.length) {
+    const granted=interactive?await extension.permissions.request(request):await extension.permissions.contains(request);
+    if (!granted) throw new Error('请点击采集按钮，允许保存或读取所选素材');
+  }
+  await remember();
+}
+async function openWorkbench(tool) {
+  if (workbench) return false;
+  const tab=await sourceTab();
+  await extension.tabs.create({url:extension.runtime.getURL(`clipper.html?tool=${tool}&tab=${tab.id}`)});
+  window.close();return true;
+}
+async function launchPageTool(tool,interactive=true) {
+  await grantSave([],interactive);
+  const tab=await sourceTab();
+  await extension.tabs.update(tab.id,{active:true});
   await extension.scripting.executeScript({target:{tabId:tab.id},files:['page-tools.js']});
   await extension.tabs.sendMessage(tab.id,{action:'nas-capture-tool',tool});
-  window.close();
+  if (!workbench) window.close();
+  else say('已在原网页打开工具。保存位置：'+($('#destination').value==='nas'?'NAS 项目':'这台电脑'));
 }
-
-async function resumeRequestedTool() {
-  if (!sourceTabId || !connection) return;
-  if (requestedTool === 'batch') scan.click();
-  else if (['drag', 'region'].includes(requestedTool)) await launchPageTool(requestedTool);
+async function loadContext(candidate) {
+  const response=await fetch(candidate.endpoint+'/api/capture/context',{
+    headers:{Authorization:'Bearer '+candidate.token},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000)});
+  if (response.status===404) {say('旧版服务器不支持选择文件夹，将保存到项目根目录。');return null;}
+  const result=await response.json();
+  if (!response.ok) throw new Error(typeof result.detail==='string'?result.detail:'无法验证项目连接');
+  return result;
 }
-
-form.addEventListener('submit', async event => {
+function renderContext(context) {
+  $('#folder').replaceChildren(new Option('项目根目录',''));
+  if (context) {
+    const folders=new Map(context.folders.map(folder=>[folder.id,folder]));
+    for (const folder of context.folders) {
+      const names=[folder.name];let parent=folders.get(folder.parent_id);const seen=new Set([folder.id]);
+      while (parent&&!seen.has(parent.id)) {names.unshift(parent.name);seen.add(parent.id);parent=folders.get(parent.parent_id);}
+      $('#folder').append(new Option(names.join(' / '),String(folder.id)));
+    }
+    $('#connectionSummary').textContent='已连接：'+context.project.name;
+  } else $('#connectionSummary').textContent='已保存的 NAS 连接';
+  if ([...$('#folder').options].some(option=>option.value===String(preferences.folderId))) $('#folder').value=String(preferences.folderId);
+}
+form.addEventListener('submit',async event=>{
   event.preventDefault();
   try {
-    const url = webUrl(form.elements.endpoint.value.trim());
-    if (url.pathname !== '/' || url.search || url.hash) throw new Error('请填写服务地址及端口');
-    const token = form.elements.token.value.trim();
+    const url=webUrl(form.elements.endpoint.value.trim());
+    if (url.pathname!=='/'||url.search||url.hash) throw new Error('请填写服务地址及端口');
+    const token=form.elements.token.value.trim();
     if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) throw new Error('采集密钥格式不正确');
     if (!await extension.permissions.request(permission(url))) throw new Error('未授权访问该 NAS 地址');
-    connection = { endpoint: url.origin, token };
-    await extension.storage.local.set({ connection });
-    action.disabled = false;
-    scan.disabled = false;
-    gestureButtons.forEach(button => { button.disabled = false; });
-    status.textContent = '连接已保存';
-    await resumeRequestedTool();
-  } catch (error) { status.textContent = error.message; }
+    setBusy(true);const candidate={endpoint:url.origin,token};
+    const context=await loadContext(candidate);
+    if (connection?.token!==token||connection?.endpoint!==url.origin) preferences.folderId=null;
+    connection=candidate;renderContext(context);contextLoaded=true;
+    $('#destination').value='nas';await extension.storage.local.set({connection});await remember();
+    $('#connectionDetails').open=false;say(context?'连接成功，请选择目标文件夹后采集。':'连接已保存，当前使用项目根目录。');
+  } catch(error) {say(error.message);} finally {setBusy(false);updateDestination();}
 });
 
-function readPageMaterials() {
-  const platforms = [
-    { hosts: ['douyin.com'], name: '抖音', path: /^\/(video|note)\/\d+/, root: '[data-e2e="video-player"], [data-e2e="feed-active-video"], main', images: 'img' },
-    { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
-    { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/[\w-]+/, root: '[data-test-id="pin-closeup"], main', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
-    { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)(?:\/|$)/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
-    { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/[\w]+\/status\/\d+/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
-    { hosts: ['instagram.com'], name: 'Instagram', path: /^\/(p|reel|tv)\/[\w-]+/, root: 'main article, article', images: 'img[srcset], img[alt]' },
-  ];
-  const platform = platforms.find(item => item.hosts.some(host => location.hostname === host || location.hostname.endsWith('.' + host)));
-  if (platform && !platform.path.test(location.pathname)) return { site: platform.name, invalid: true };
-  const roots = platform ? [...document.querySelectorAll(platform.root)] : [];
-  const post = platform?.name === 'X' ? roots.find(root => [...root.querySelectorAll('a[href*="/status/"]')].some(link =>
-    new URL(link.href).pathname.replace(/\/$/, '') === location.pathname.replace(/\/$/, ''))) || roots[0] : roots[0];
-  const meta = selector => document.querySelector(selector)?.content || '';
-  const cover = meta('meta[property="og:image"],meta[name="twitter:image"]');
-  const title = meta('meta[property="og:title"]') || document.title || '网页素材';
-  const author = platform ? meta('meta[name="author"],meta[property="article:author"],meta[name="twitter:creator"]') ||
-    (platform.name === 'X' ? '@' + location.pathname.split('/')[1] : '') : '';
-  const images = platform ? (post ? [...post.querySelectorAll(platform.images)] : []) : [...document.images];
-  const candidates = new Map();
-  function addCandidate(value, name, kind) {
-    if (!value || candidates.size >= 50) return;
-    try {
-      const url = new URL(value, document.baseURI);
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || candidates.has(url.href)) return;
-      if (kind === 'video' && /\.(m3u8|mpd)(?:$|\/)/i.test(url.pathname)) return;
-      candidates.set(url.href, { url: url.href, kind, name: String(name || url.pathname.split('/').pop() || '网页图片').slice(0, 100) });
-    } catch {}
-  }
-  addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');
-  for (const image of images) addCandidate(image.currentSrc || image.src, image.alt || image.title, 'image');
-  if (platform) {
-    const ogVideo = meta('meta[property="og:video:secure_url"],meta[property="og:video:url"],meta[property="og:video"]');
-    const ogType = meta('meta[property="og:video:type"]');
-    if (ogType === 'video/mp4' || /\.mp4(?:$|\?)/i.test(ogVideo)) addCandidate(ogVideo, title, 'video');
-    for (const video of post?.querySelectorAll('video') || []) {
-      addCandidate(video.poster, title + ' · 封面', 'image');
-      addCandidate(video.currentSrc || video.src, title, 'video');
-      for (const source of video.querySelectorAll('source[type="video/mp4"]')) addCandidate(source.src, title, 'video');
-    }
-    for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8)) {
-      if (script.textContent.length > 200000) continue;
-      try {
-        const data = JSON.parse(script.textContent);
-        const nodes = Array.isArray(data) ? data : [data, ...(Array.isArray(data?.['@graph']) ? data['@graph'] : [])];
-        for (const node of nodes.slice(0, 30)) {
-          if (node?.['@type'] !== 'VideoObject' || !(node.contentUrl && /\.mp4(?:$|\?)/i.test(node.contentUrl))) continue;
-          addCandidate(node.contentUrl, node.name || title, 'video');
-        }
-      } catch {}
-    }
-  }
-  const promptElement = document.querySelector('meta[name="prompt"],meta[property="ai:prompt"],[data-prompt]');
-  const prompt = promptElement?.content || promptElement?.dataset?.prompt || '';
-  return { url: location.href, site: platform?.name || '', author: author.trim().slice(0, 120),
-    prompt: String(prompt).trim().slice(0, 400), items: [...candidates.values()] };
+function visibleItems() {
+  const kind=$('#kindFilter').value;
+  return (pageMaterials?.items||[]).filter(item=>kind==='all'||item.kind===kind);
 }
-
-scan.addEventListener('click', async () => {
-  scan.disabled = true;
-  batch.hidden = true;
+function updateSelection() {
+  $('#selectionCount').textContent=`${visibleItems().length} 项 · 已选 ${selected.size} / ${maximum()}`;
+  $('#saveSelection').textContent=`保存所选素材${selected.size?'（'+selected.size+'）':''}`;
+  $('#saveSelection').disabled=busy||!selected.size||selected.size>maximum();
+  $('#selectVisible').textContent=`选择前 ${maximum()} 项`;
+  document.querySelectorAll('.candidate').forEach(label=>{
+    const checked=selected.has(label.dataset.url);label.classList.toggle('selected',checked);label.querySelector('input').checked=checked;
+  });
+  syncPromptSelection();
+  const item=selected.size===1?pageMaterials?.items.find(row=>selected.has(row.url)):null;
+  $('#generatePrompt').disabled=busy||item?.kind!=='image';
+}
+function rememberPrompt() {
+  const value=$('#promptText').value.trim();
+  if(promptItemUrl){if(value)itemPrompts.set(promptItemUrl,value);else itemPrompts.delete(promptItemUrl);}else commonPrompt=value;
+}
+function syncPromptSelection() {
+  rememberPrompt();promptItemUrl=selected.size===1?[...selected][0]:null;
+  $('#promptText').value=promptItemUrl?(itemPrompts.get(promptItemUrl)??commonPrompt):commonPrompt;
+}
+function modelSettings() {
+  return {provider:$('#promptProvider').value,endpoint:$('#promptEndpoint').value.trim(),model:$('#promptModel').value.trim(),preference:$('#promptPreference').value.trim()};
+}
+function showModelSettings() {
+  const custom=$('#promptProvider').value==='custom';$('#customModel').hidden=!custom;
+  $('#promptDestination').hidden=custom;
+}
+async function generatePrompt() {
+  const item=pageMaterials?.items.find(row=>selected.has(row.url));
+  if(selected.size!==1||item?.kind!=='image') {say('请选择一张图片生成提示词');return;}
   try {
-    const tab = await sourceTab();
-    const [execution] = await extension.scripting.executeScript({ target: { tabId: tab.id }, func: readPageMaterials });
-    pageMaterials = execution?.result;
-    if (pageMaterials?.invalid) throw new Error(`请先打开${pageMaterials.site}的具体作品，再开始采集`);
-    if (!pageMaterials?.items.length) throw new Error('没有找到可直接采集的素材');
-    const container = document.querySelector('#candidates');
-    container.replaceChildren();
-    for (const [index, item] of pageMaterials.items.entries()) {
-      const label = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.name = 'candidate';
-      input.value = index;
-      label.append(input, document.createTextNode(`${item.kind === 'video' ? '视频 · ' : ''}${item.name}`));
-      label.title = new URL(item.url).hostname;
-      container.append(label);
-    }
-    document.querySelector('#promptOption').hidden = !pageMaterials.prompt;
-    batch.elements.include_prompt.checked = false;
-    batch.hidden = false;
-    status.textContent = `${pageMaterials.site ? pageMaterials.site + ' · ' : ''}发现 ${pageMaterials.items.length} 项素材，每次最多可保存 20 项。`;
-  } catch (error) { status.textContent = error.message; }
-  finally { scan.disabled = !connection; }
-});
-
-batch.addEventListener('submit', async event => {
-  event.preventDefault();
-  const checked = [...batch.querySelectorAll('input[name="candidate"]:checked')];
-  if (!connection || !pageMaterials || !checked.length || checked.length > 20) {
-    status.textContent = '请选择 1–20 项要保存的素材';
-    return;
-  }
-  const materials = pageMaterials;
-  const items = checked.map(input => materials.items[Number(input.value)]);
-  const button = batch.querySelector('button[type=submit]');
-  button.disabled = true;
-  scan.disabled = true;
-  const prompt = batch.elements.include_prompt.checked ? pageMaterials.prompt : '';
-  try {
-    const origins = [...new Set(items.flatMap(item => permission(webUrl(item.url)).origins))];
-    if (!await extension.permissions.request({ origins })) throw new Error('未授权读取所选图片来源');
-    const failures = [];
-    for (const [index, item] of items.entries()) {
-      status.textContent = `正在保存 ${index + 1} / ${items.length}`;
-      try {
-        const response = await fetch(item.url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(30000) });
-        await upload(connection, await readMedia(response, item.kind), item.name, materials.url, prompt, item.kind, materials.author);
-        checked[index].checked = false;
-      } catch (error) { failures.push(`${item.name}：${error.message}`); }
-    }
-    status.textContent = `已保存 ${items.length - failures.length} 项${failures.length ? `，${failures.length} 项失败。${failures[0]}` : ''}`;
-  } catch (error) { status.textContent = error.message; }
-  finally { button.disabled = false; scan.disabled = !connection; }
-});
-
-action.addEventListener('click', async () => {
-  action.disabled = true;
-  status.textContent = '正在采集…';
-  let saved = false;
-  try {
-    let image, title, page;
-    const kind = pending?.link ? 'link' : 'image';
-    if (pending?.link) {
-      image = webUrl(pending.link).href;
-      title = pending.title || '网页链接';
-      page = pending.page;
-    } else if (pending) {
-      const url = webUrl(pending.image);
-      if (!await extension.permissions.request(permission(url))) throw new Error('未授权读取图片来源');
-      image = await readMedia(await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(30000) }));
-      try { title = decodeURIComponent(url.pathname.split('/').pop()) || '网页图片'; }
-      catch { title = '网页图片'; }
-      page = pending.page;
+    const config=modelSettings(),origins=permission(webUrl(item.url)).origins;
+    if(config.provider==='custom') {
+      if(!config.model)throw new Error('请在模型设置中填写支持图片的模型名称');
+      origins.push(...permission(NASPrompt.endpoint(config.endpoint)).origins);
     } else {
-      const tab = await sourceTab();
-      if (sourceTabId) await extension.tabs.update(tab.id, {active:true});
-      const data = await extension.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-      const [active] = await extension.tabs.query({ active: true, windowId: tab.windowId });
-      if (active?.id !== tab.id || active.url !== tab.url) throw new Error('当前网页已切换，请重新采集');
-      image = await readMedia(await fetch(data));
-      title = (tab.title || '网页截图') + '.png';
-      page = tab.url;
+      if(!connection)throw new Error('请先连接 NAS 项目，或在模型设置中填写自己的模型服务');
+      origins.push(...permission(webUrl(connection.endpoint)).origins);
     }
-    const name = await upload(connection, image, title, page, '', kind);
-    if (captureId) await pendingStorage.remove(captureId);
-    saved = true;
-    status.textContent = `已保存「${name}」`;
-  } catch (error) { status.textContent = error.message; }
-  finally { action.disabled = saved && Boolean(captureId); }
+    if(!await extension.permissions.request({origins:[...new Set(origins)]}))throw new Error('未授权访问图片或所选模型服务');
+    await extension.storage.local.set({promptSettings:config});
+    setBusy(true);say('正在为所选图片生成提示词，请稍候…');
+    const blob=await readMedia(await fetch(item.url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)}));
+    const prompt=await NASPrompt.generate(blob,{...config,apiKey:$('#promptKey').value.trim()},connection);
+    itemPrompts.set(item.url,prompt);promptItemUrl=item.url;$('#promptText').value=prompt;
+    say('提示词已生成，仅关联「'+item.name+'」。请检查并修改后再保存素材。');
+  }catch(error){say(error.message);}finally{setBusy(false);}
+}
+function renderCandidates() {
+  const container=$('#candidates');container.replaceChildren();
+  const visible=visibleItems();
+  for (const item of visible) {
+    const label=document.createElement('label');label.className='candidate';label.dataset.url=item.url;
+    const input=document.createElement('input');input.type='checkbox';input.name='candidate';input.value=item.url;input.checked=selected.has(item.url);
+    input.disabled=busy;
+    input.setAttribute('aria-label','选择 '+item.name);
+    input.addEventListener('click',event=>{
+      const target=input.checked;let affected=[item];
+      const first=visible.findIndex(row=>row.url===lastSelected),last=visible.indexOf(item);
+      if (event.shiftKey&&first>=0) affected=visible.slice(Math.min(first,last),Math.max(first,last)+1);
+      for (const row of affected) {if(target) selected.add(row.url);else selected.delete(row.url);}
+      lastSelected=item.url;updateSelection();
+      if(selected.size>maximum()) say(`已选 ${selected.size} 项，每次最多保存 ${maximum()} 项，请减少选择。`);
+    });
+    label.append(input);
+    const src=item.kind==='video'?item.poster:item.url;
+    if(src) {
+      const img=document.createElement('img');img.src=src;img.alt='';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';
+      img.addEventListener('error',()=>{img.classList.add('failed');const empty=document.createElement('span');empty.className='placeholder';empty.textContent='预览不可用';img.after(empty);},{once:true});
+      label.append(img);
+    } else {const empty=document.createElement('span');empty.className='placeholder';empty.textContent='视频';label.append(empty);}
+    const name=document.createElement('span');name.className='name';name.textContent=item.name;name.title=item.name;
+    const kind=document.createElement('span');kind.className='type';kind.textContent=({image:'图片',video:'视频',svg:'SVG'}[item.kind]||'素材')+' · '+new URL(item.url).hostname;
+    label.append(name,kind);container.append(label);
+  }
+  updateSelection();
+}
+async function collect(tab,merge=false) {
+  const current=await extension.tabs.get(tab.id);if(current.url!==tab.url) throw new Error('网页已切换，请重新扫描');
+  const [{result}]=await extension.scripting.executeScript({target:{tabId:tab.id},func:readPageMaterials});
+  if(result?.invalid) throw new Error(`请打开${result.site}的具体作品后再采集`);
+  if (!result||result.url!==tab.url) throw new Error('网页已切换，请重新扫描');
+  if (merge&&pageMaterials?.url===result.url) {
+    const unique=new Map(pageMaterials.items.map(item=>[item.url,item]));
+    for(const item of result.items) if(unique.size<500) unique.set(item.url,item);
+    result.items=[...unique.values()];
+  }
+  pageMaterials=result;$('#promptOption').hidden=!result.prompt;batch.hidden=false;renderCandidates();
+}
+async function scanPage() {
+  if(await openWorkbench('batch')) return;
+  setBusy(true);
+  try {selected.clear();lastSelected=null;await collect(await sourceTab());say(`发现 ${pageMaterials.items.length} 项素材。可筛选、连续选择或继续滚动收集。`);}
+  catch(error){say(error.message);}finally{setBusy(false);}
+}
+async function autoScroll() {
+  setBusy(true,true);let tab,initial,own;
+  const execute=async(action,position=null)=>{
+    const [{result}]=await extension.scripting.executeScript({target:{tabId:tab.id},func:collectionScrollStep,args:[action,tab.url,position]});
+    if(!result)throw new Error('网页已切换或无法访问，请重新打开采集工具');
+    return result;
+  };
+  try {
+    own=await extension.tabs.getCurrent();tab=await sourceTab();
+    await extension.tabs.update(tab.id,{active:true});initial=await execute('begin');
+    let position=initial,stalled=0;
+    for(let step=0;step<30&&!stopRequested;step++) {
+      const [active]=await extension.tabs.query({active:true,windowId:tab.windowId});
+      if(active?.id!==tab.id||position.cancelled) {stopRequested=true;break;}
+      await collect(tab,true);
+      say(`已收集 ${pageMaterials.items.length} 项 · 正在滚动 ${step+1} / 30 屏`);
+      if(pageMaterials.items.length>=500) break;
+      const next=await execute('scroll',{x:initial.x,y:position.y+Math.max(150,position.viewport*.85)});
+      await new Promise(resolve=>setTimeout(resolve,650));
+      position=await execute('position');
+      stalled=Math.abs(position.y-next.y)<1&&position.y+position.viewport>=position.height?stalled+1:0;
+      if(stalled>=2) {await collect(tab,true);break;}
+    }
+    say(`${stopRequested?'已停止':'收集完成'}，共 ${pageMaterials.items.length} 项。只收集当前网页已加载的公开素材。`);
+  } catch(error){say(error.message);}finally{
+    if(initial) await execute('restore',initial).catch(()=>{});
+    if(own&&tab){const [active]=await extension.tabs.query({active:true,windowId:tab.windowId});if(active?.id===tab.id)await extension.tabs.update(own.id,{active:true});}
+    setBusy(false);
+  }
+}
+async function saveSelection(event) {
+  event.preventDefault();
+  const items=pageMaterials?.items.filter(item=>selected.has(item.url))||[];
+  if(!items.length||items.length>maximum()) {say(`请选择 1–${maximum()} 项素材`);return;}
+  try {
+    const origins=items.flatMap(item=>permission(webUrl(item.url)).origins);
+    await grantSave(origins);
+    if(await openWorkbench('batch')) return;
+    const options=currentOptions(),target=connection&&{...connection},materials=pageMaterials;
+    rememberPrompt();
+    const prompt=$('#promptText').value.trim()||(batch.elements.include_prompt.checked?materials.prompt:'');
+    setBusy(true,true);const failures=[];let saved=0;
+    for(const [index,item] of items.entries()) {
+      if(stopRequested) break;
+      say(`正在保存 ${index+1} / ${items.length}：${item.name}`);
+      try {
+        const response=await fetch(item.url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)});
+        const media=await readMedia(response,item.kind);
+        await saveMedia(target,options,media,item.name,materials.url,itemPrompts.get(item.url)??prompt,item.kind,materials.author);
+        selected.delete(item.url);saved++;
+      } catch(error){failures.push(`${item.name}：${error.message}`);}
+    }
+    say(`${stopRequested?'已停止。':''}已完成 ${saved} 项${failures.length?'，失败 '+failures.length+' 项。\n'+failures.join('\n'):''}。${options.destination==='local'?'可在浏览器下载记录中打开文件。':''}`);
+  }catch(error){say(error.message);}finally{setBusy(false);}
+}
+async function captureVisibleOrPending(interactive=true) {
+  try {
+    await grantSave(pending?.image?permission(webUrl(pending.image)).origins:[],interactive);
+    if(!pending&&await openWorkbench('visible')) return;
+    const options=currentOptions();setBusy(true);say('正在保存…');
+    let media,title,page,kind='image';
+    if(pending?.link) {media=webUrl(pending.link).href;title=pending.title||'网页链接';page=pending.page;kind='link';}
+    else if(pending?.image) {
+      const url=webUrl(pending.image);media=await readMedia(await fetch(url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)}));
+      title=decodeURIComponent(url.pathname.split('/').pop()||'网页图片');page=pending.page;
+    } else {
+      const tab=await sourceTab();await extension.tabs.update(tab.id,{active:true});
+      const data=await extension.tabs.captureVisibleTab(tab.windowId,{format:'png'});
+      const [active]=await extension.tabs.query({active:true,windowId:tab.windowId});
+      if(active?.id!==tab.id||active.url!==tab.url) throw new Error('网页已切换，请重新截图');
+      media=await readMedia(await fetch(data));title=(tab.title||'网页截图')+'.png';page=tab.url;
+    }
+    const name=await saveMedia(connection,options,media,title,page,$('#promptText').value.trim(),kind);
+    if(captureId){await pendingStorage.remove(captureId);$('#capture').hidden=true;}
+    say('已保存「'+name+'」');
+  }catch(error){say(captureError(error));}finally{setBusy(false);}
+}
+async function fullPage(interactive=true) {
+  let source,own;
+  try {
+    await grantSave([],interactive);if(await openWorkbench('full')) return;
+    own=await extension.tabs.getCurrent();source=await sourceTab();const options=currentOptions();
+    setBusy(true);say('正在准备整页截图，请保持原网页打开；按 Esc 可取消。');
+    const image=await NASCapture.captureFullPage(source,say,()=>stopRequested);
+    const name=await saveMedia(connection,options,image,(source.title||'网页')+' · 整页.png',source.url,$('#promptText').value.trim());
+    say('已保存「'+name+'」。网页滚动位置与固定元素已恢复。');
+  } catch(error){say(captureError(error));} finally {
+    if(own&&source){const [active]=await extension.tabs.query({active:true,windowId:source.windowId});if(active?.id===source.id)await extension.tabs.update(own.id,{active:true});}
+    setBusy(false);
+  }
+}
+$('#destination').addEventListener('change',async()=>{
+  updateDestination();
+  try {
+    if($('#destination').value==='nas'&&connection&&!contextLoaded){renderContext(await loadContext(connection));contextLoaded=true;}
+    await remember();
+  }catch(error){say(error.message);}
 });
+for(const id of ['#tags','#folder','#saveMetadata']) $(id).addEventListener('change',()=>remember().catch(error=>say(error.message)));
+$('#kindFilter').addEventListener('change',renderCandidates);
+$('#thumbnailSize').addEventListener('input',()=>$('#candidates').style.setProperty('--thumbnail-size',$('#thumbnailSize').value+'px'));
+$('#selectVisible').addEventListener('click',()=>{selected=new Set(visibleItems().slice(0,maximum()).map(item=>item.url));updateSelection();});
+$('#clearSelection').addEventListener('click',()=>{selected.clear();lastSelected=null;updateSelection();});
+$('#stop').addEventListener('click',()=>{stopRequested=true;say('正在停止，当前素材完成后会结束。');});
+$('#scan').addEventListener('click',()=>scanPage().catch(error=>say(error.message)));
+$('#autoScroll').addEventListener('click',autoScroll);
+$('#capture').addEventListener('click',captureVisibleOrPending);
+$('#fullPage').addEventListener('click',fullPage);
+$('#generatePrompt').addEventListener('click',generatePrompt);
+$('#promptText').addEventListener('input',rememberPrompt);
+for(const id of ['#promptProvider','#promptEndpoint','#promptModel','#promptPreference'])$(id).addEventListener('change',()=>{
+  showModelSettings();extension.storage.local.set({promptSettings:modelSettings()}).catch(error=>say(error.message));
+});
+batch.addEventListener('submit',saveSelection);
+document.querySelectorAll('[data-capture-tool]').forEach(button=>button.addEventListener('click',()=>launchPageTool(button.dataset.captureTool).catch(error=>say(error.message))));
 
 async function initialize() {
-  ({ connection } = await extension.storage.local.get('connection'));
-  if (connection) {
-    form.elements.endpoint.value = connection.endpoint;
-    form.elements.token.value = connection.token;
+  const saved=await extension.storage.local.get(['connection','captureOptions','promptSettings']);connection=saved.connection;
+  preferences={...preferences,destination:connection?'nas':'local',...saved.captureOptions};
+  $('#destination').value=preferences.destination;$('#saveMetadata').checked=preferences.metadata!==false;$('#tags').value=(preferences.tags||[]).join('，');
+  const model=saved.promptSettings||{};
+  $('#promptProvider').value=model.provider==='custom'?'custom':'nas';$('#promptEndpoint').value=model.endpoint||'';$('#promptModel').value=model.model||'';$('#promptPreference').value=model.preference||'';showModelSettings();
+  if(!workbench) sourceReference=(await extension.tabs.query({active:true,currentWindow:true}))[0];
+  if(connection){form.elements.endpoint.value=connection.endpoint;form.elements.token.value=connection.token;
+    if(preferences.destination==='nas')try{renderContext(await loadContext(connection));contextLoaded=true;}catch(error){say(error.message);}}
+  updateDestination();
+  if(captureId){
+    pending=(await pendingStorage.get(captureId))[captureId];
+    for(const node of document.querySelectorAll('#scan,#fullPage,[data-capture-tool]'))node.hidden=true;
+    if(!pending||Date.now()-pending.created>15*60*1000){say('采集已过期，请重新选择素材');$('#capture').hidden=true;if(pending)await pendingStorage.remove(captureId);return;}
+    $('#capture').textContent=pending.link?'保存选中的链接':'保存选中的图片';return;
   }
-  if (captureId) {
-    scan.hidden = true;
-    pending = (await pendingStorage.get(captureId))[captureId];
-    action.textContent = pending?.link ? '保存这个网页链接' : '保存选中的图片到项目';
-    if (!pending || Date.now() - pending.created > 15 * 60 * 1000) {
-      status.textContent = '采集已过期，请在网页上重新选择素材';
-      action.hidden = true;
-      if (pending) await pendingStorage.remove(captureId);
-      return;
-    }
+  if(requestedTool==='batch') await scanPage();
+  else if(requestedTool&&['drag','region','visible','full'].includes(requestedTool)) {
+    const granted=preferences.destination==='nas'?Boolean(connection):await extension.permissions.contains({permissions:['downloads']});
+    if(!granted){say('首次保存请点击对应采集按钮，允许保存到电脑；也可连接 NAS 项目。');return;}
+    if(requestedTool==='full')await fullPage(false);else if(requestedTool==='visible')await captureVisibleOrPending(false);else await launchPageTool(requestedTool,false);
   }
-  action.disabled = !connection;
-  scan.disabled = !connection;
-  gestureButtons.forEach(button => { button.disabled = !connection; button.hidden = Boolean(captureId); });
-  await resumeRequestedTool();
 }
-
-gestureButtons.forEach(button => button.addEventListener('click', async () => {
-  try {
-    await launchPageTool(button.dataset.captureTool);
-  } catch (error) { status.textContent = error.message; }
-}));
-
-initialize().catch(error => { status.textContent = error.message; });
+initialize().catch(error=>say(error.message));

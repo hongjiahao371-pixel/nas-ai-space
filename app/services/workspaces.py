@@ -451,6 +451,10 @@ class WorkspaceService:
         now = utc_now()
         normalized = normalize_project_tags(tags or [])
         with self.database.transaction() as connection:
+            if base_folder_id is not None and not connection.execute(
+                "SELECT id FROM project_folders WHERE id = ? AND project_id = ?", (base_folder_id, project_id),
+            ).fetchone():
+                raise ValueError("目标文件夹不存在或不属于当前项目")
             if connection.execute(
                 """SELECT 1 FROM asset_versions av JOIN assets a ON a.id = av.asset_id
                    WHERE a.project_id = ? AND av.file_id = ? LIMIT 1""",

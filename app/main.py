@@ -526,6 +526,7 @@ PUBLIC_ACCESS_FAILURES: dict[str, list[float]] = {}
 PUBLIC_COMMENT_ATTEMPTS: dict[str, list[float]] = {}
 PUBLIC_ATTACHMENT_ATTEMPTS: dict[str, list[float]] = {}
 CAPTURE_ATTEMPTS: dict[str, list[float]] = {}
+CAPTURE_PROMPT_ATTEMPTS: dict[str, list[float]] = {}
 AUTH_ATTACHMENT_ATTEMPTS: dict[str, list[float]] = {}
 BOOTSTRAP_ATTEMPTS: dict[str, list[float]] = {}
 LOGIN_FAILURES_LOCK = threading.Lock()
@@ -576,7 +577,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.11.1",
+    version="1.12.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -5632,7 +5633,7 @@ def download_capture_extension(browser: Literal["chromium", "firefox", "safari"]
         prefix = "nas-ai-space-clipper/" if browser == "chromium" else ""
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(prefix + "manifest.json", json.dumps(manifest, ensure_ascii=False))
-            for name in ("worker.js", "clipper.html", "clipper.css", "clipper.js", "shared.js", "page-tools.js",
+            for name in ("worker.js", "clipper.html", "clipper.css", "clipper.js", "shared.js", "page-tools.js", "collector.js", "capture-page.js", "prompt.js",
                          "icon-16.png", "icon-48.png", "icon-128.png", "icon-512.png"):
                 archive.writestr(prefix + name, (directory / name).read_bytes())
     except FileNotFoundError as exc:
@@ -5701,6 +5702,12 @@ def _capture_image_format(path: Path) -> tuple[str, str]:
 
     supported = {"PNG": (".png", "image/png"), "JPEG": (".jpg", "image/jpeg"),
                  "WEBP": (".webp", "image/webp"), "GIF": (".gif", "image/gif")}
+    with path.open("rb") as handle:
+        prefix = handle.read(512).lstrip(b"\xef\xbb\xbf \t\r\n")
+    if prefix.startswith((b"<svg", b"<?xml")):
+        from app.services.capture import validate_capture_svg
+        validate_capture_svg(path)
+        return ".svg", "image/svg+xml"
     try:
         with Image.open(path) as image:
             if image.format not in supported or image.width * image.height > 40_000_000:
@@ -5754,9 +5761,49 @@ async def capture_project_link(request: Request) -> dict[str, Any]:
     return await _capture_project_media(request, "link")
 
 
+@app.get("/api/capture/context")
+def project_capture_context(request: Request) -> dict[str, Any]:
+    key, _ = _project_capture_key(request.headers.get("authorization", ""))
+    project = state.database.fetchone("SELECT id, name FROM projects WHERE id = ?", (key["project_id"],))
+    folders = state.database.fetchall(
+        "SELECT id, name, parent_id FROM project_folders WHERE project_id = ? ORDER BY sort_order, id",
+        (key["project_id"],),
+    )
+    return {"project": project, "folders": folders,
+            "prompt_model": {"enabled": bool(settings.vision_model), "name": settings.vision_model or ""}}
+
+
+@app.post("/api/capture/prompt")
+async def capture_project_prompt(request: Request,
+                                 preference: str = Query(default="", max_length=600)) -> dict[str, Any]:
+    key, principal = _project_capture_key(request.headers.get("authorization", ""))
+    rate_key = str(key["user_id"])
+    retry = _rate_retry_after(CAPTURE_PROMPT_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 10, 300)
+    if retry:
+        raise HTTPException(429, "生成过于频繁，请稍后再试", headers={"Retry-After": str(retry)})
+    _record_rate_attempt(CAPTURE_PROMPT_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 10, 300)
+    question = (
+        "把这张参考图片整理为可用于图像创作的提示词，描述能看清的主体、场景、构图、光线、色彩和风格。"
+        "只输出一段不超过 350 字的提示词，不猜测身份、拍摄地点或看不清的细节；这不是原作者的提示词。"
+    )
+    if preference.strip():
+        question += "用户的表达偏好：" + preference.strip()
+    result = await integration_vision(request, principal, question)
+    return {"prompt": result["answer"][:400], "model": settings.vision_model, "stored": False}
+
+
 async def _capture_project_media(request: Request, kind: Literal["image", "video", "link"]) -> dict[str, Any]:
     authorization = request.headers.get("authorization", "")
     key, principal = _project_capture_key(authorization)
+    from app.services.capture import capture_metadata
+    try:
+        tags, folder_id = capture_metadata(request.headers)
+        if folder_id is not None and not state.database.fetchone(
+            "SELECT id FROM project_folders WHERE id = ? AND project_id = ?", (folder_id, key["project_id"]),
+        ):
+            raise ValueError("目标文件夹不存在或不属于当前项目")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     rate_key = str(key["id"])
     retry_after = _rate_retry_after(CAPTURE_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 30, 300)
     if retry_after:
@@ -5834,12 +5881,14 @@ async def _capture_project_media(request: Request, kind: Literal["image", "video
                 f"网页来源：{source}" if source else "",
                 f"平台作者：{author}" if author else "",
                 f"提示词：{prompt}" if prompt else "",
-            ))), tags=["网页采集", site] if site else ["网页采集"],
+            ))), tags=["网页采集", *([site] if site else []), *tags], base_folder_id=folder_id,
         )
-    except Exception:
+    except Exception as exc:
         if file_id is not None:
             state.database.delete_file_record(file_id)
         path.unlink(missing_ok=True)
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         raise
     state.database.update_library_stats(library["id"])
     await state.tasks.submit("index_files", {"file_ids": [file_id]}, priority=9, user_id=principal["user_id"])
