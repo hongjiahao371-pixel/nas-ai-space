@@ -1,7 +1,10 @@
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo, ZIP_STORED
@@ -82,6 +85,26 @@ class EipPreviewTests(unittest.TestCase):
                 render_eip(self.source, preview, 320)
         self.assertEqual(preview.read_bytes(), b'previous-preview')
         self.assertEqual(list(self.root.glob('.eip-*')), [])
+
+    def test_parallel_requests_share_one_decoder_slot(self):
+        active = 0
+        peak = 0
+        lock = threading.Lock()
+
+        def decode(*args):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(.03)
+            with lock:
+                active -= 1
+
+        with patch('app.services.eip_preview._render_eip', side_effect=decode), ThreadPoolExecutor(4) as pool:
+            jobs = [pool.submit(render_eip, self.source, self.root / f'{i}.jpg', 320) for i in range(4)]
+            for job in jobs:
+                job.result(timeout=3)
+        self.assertEqual(peak, 1)
 
 
 if __name__ == '__main__':

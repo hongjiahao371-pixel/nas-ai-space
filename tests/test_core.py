@@ -2139,6 +2139,37 @@ class CoreTests(unittest.TestCase):
 
 
 class APITests(unittest.TestCase):
+    def test_slow_image_preview_keeps_other_async_requests_responsive(self) -> None:
+        from app import main as backend
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "sample.eip"
+            source.write_bytes(b"fixture")
+            row = {"id": 1, "path": str(source), "name": source.name, "kind": "image"}
+
+            async def scenario():
+                for endpoint in ("file", "version"):
+                    released = threading.Event()
+
+                    def slow_preview(*args, **kwargs):
+                        # A second coroutine must run before decoding completes.
+                        self.assertTrue(released.wait(2), "Preview blocked the event loop")
+                        return Path(directory) / "preview.jpg"
+
+                    async def concurrent_request():
+                        await asyncio.sleep(.02)
+                        released.set()
+
+                    with patch.object(backend, "_visible_file", return_value=row), \
+                            patch.object(backend, "_version_context", return_value=({"file_id": 1, "kind": "image"}, {}, {})), \
+                            patch.object(backend.state.database, "get_file", return_value=row), \
+                            patch.object(backend, "_workspace_ticket", return_value="/test-preview"), \
+                            patch.object(backend, "_cached_thumbnail", side_effect=slow_preview):
+                        call = backend.media_ticket(1, {}) if endpoint == "file" else backend.asset_version_ticket(1, {}, variant="best")
+                        result, _ = await asyncio.gather(call, concurrent_request())
+                        self.assertEqual(result.get("preview_url", result.get("url")), "/test-preview")
+
+            asyncio.run(scenario())
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.client_context = TestClient(app)

@@ -3127,7 +3127,7 @@ async def asset_version_ticket(
         selected = "proxy" if paths["proxy"] and Path(paths["proxy"]).is_file() else "original"
         if selected == "original" and file and Path(file["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS:
             try:
-                path = _cached_thumbnail(file, 1600, kind="image")
+                path = await asyncio.to_thread(_cached_thumbnail, file, 1600, kind="image")
             except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError) as exc:
                 raise HTTPException(status_code=415, detail="无法生成图片预览") from exc
             return {"url": _workspace_ticket(str(path), "image/jpeg", Path(file["name"]).stem + ".jpg"),
@@ -5081,7 +5081,7 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
     result: dict[str, Any] = {"url": f"/api/media/{ticket}", "expires_in": 3600}
     if Path(row["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS:
         try:
-            preview = _cached_thumbnail(row, 1600, kind="image")
+            preview = await asyncio.to_thread(_cached_thumbnail, row, 1600, kind="image")
             result["preview_url"] = _workspace_ticket(str(preview), "image/jpeg", Path(row["name"]).stem + ".jpg")
         except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError):
             result["preview_unavailable"] = True

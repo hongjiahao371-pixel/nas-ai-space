@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 
@@ -16,6 +17,7 @@ MAX_PACKAGE_BYTES = 256 * 1024 * 1024
 MAX_UNPACKED_BYTES = 512 * 1024 * 1024
 MAX_MEMBERS = 256
 MAX_PIXELS = 120_000_000
+_DECODER_SLOT = threading.BoundedSemaphore(1)
 
 
 def unpack_raw(source: Path, directory: Path) -> Path:
@@ -68,6 +70,15 @@ def unpack_raw(source: Path, directory: Path) -> Path:
 
 def render_eip(source: Path, destination: Path, size: int) -> None:
     """Run the archive reader and RAW decoder with a wall clock deadline."""
+    if not _DECODER_SLOT.acquire(timeout=3):
+        raise ValueError("EIP 预览任务繁忙，请稍后重试")
+    try:
+        _render_eip(source, destination, size)
+    finally:
+        _DECODER_SLOT.release()
+
+
+def _render_eip(source: Path, destination: Path, size: int) -> None:
     source = source.resolve()
     before = source.stat()
     if before.st_size > MAX_PACKAGE_BYTES:
