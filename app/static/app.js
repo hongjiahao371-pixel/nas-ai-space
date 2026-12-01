@@ -3372,6 +3372,13 @@ function openReviewExport(filtered = false) {
 
 function updateReviewActions(version) {
   const canEdit = ['owner', 'manager', 'editor'].includes(state.currentAsset?.access_role);
+  const timed = ['video', 'audio'].includes(version.kind);
+  const canAnnotate = ['image', 'video'].includes(version.kind) &&
+    ['owner', 'manager', 'editor', 'reviewer'].includes(state.currentAsset?.access_role);
+  $('.review-transport').hidden = !timed && !canAnnotate;
+  for (const selector of ['#playPause', '#reviewTimecode']) $(selector).hidden = !timed;
+  for (const selector of ['#stepBack', '#stepForward']) $(selector).hidden = version.kind !== 'video';
+  for (const selector of ['#toggleAnchor', '#toggleDraw', '#clearDrawing']) $(selector).hidden = !canAnnotate;
   const proxyButton = $('#requestProxy');
   const proxyEligible = canEdit && ['video', 'audio'].includes(version.kind);
   proxyButton.hidden = !proxyEligible;
