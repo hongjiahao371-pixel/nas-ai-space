@@ -39,7 +39,7 @@ from app.security import hash_password, session_token, token_digest, verify_pass
 from app.services.document_preview import DOCUMENT_PREVIEW_EXTENSIONS, document_preview
 from app.services.document_preview import LAYOUT_EXTENSIONS
 from app.services.office_preview import office_pdf_path
-from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, create_thumbnail
+from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, DESIGN_EXTENSIONS, create_thumbnail
 from app.services.hardware import detect_hardware, memory_runtime, runtime_metrics
 from app.services.ingest import project_inbox
 from app.services.local_ai import LocalAIClient
@@ -576,7 +576,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.11.0",
+    version="1.11.1",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,

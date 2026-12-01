@@ -2893,6 +2893,29 @@ class APITests(unittest.TestCase):
             time.sleep(0.03)
         self.assertEqual(status, "completed")
 
+    def test_thumbnail_endpoint_returns_real_image_and_video_covers(self) -> None:
+        folder = SCAN_ROOT / f"thumbnail-api-{time.time_ns()}"
+        folder.mkdir()
+        Image.new("RGB", (320, 180), (34, 153, 119)).save(folder / "image.png")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=c=0x229977:s=320x180:r=25", "-t", "2", "-c:v", "libx264",
+                        "-threads", "1", "-pix_fmt", "yuv420p", str(folder / "video.mp4")],
+                       check=True, capture_output=True, timeout=30)
+        library = state.database.create_library("封面接口回归", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        for file in state.database.fetchall("SELECT * FROM files WHERE library_id=?", (library["id"],)):
+            with self.subTest(kind=file["kind"]):
+                original = Path(file["path"]).read_bytes()
+                response = self.client.get(f"/api/files/{file['id']}/thumbnail")
+                self.assertEqual(response.status_code, 200, response.text if response.status_code != 200 else "")
+                self.assertEqual(response.headers["content-type"], "image/jpeg")
+                with Image.open(io.BytesIO(response.content)) as cover:
+                    self.assertEqual(cover.size, (320, 180))
+                    pixel = cover.convert("RGB").getpixel((160, 90))
+                    self.assertLess(max(abs(a-b) for a,b in zip(pixel, (34,153,119))), 10)
+                self.assertEqual(self.client.get(f"/api/files/{file['id']}/thumbnail").content, response.content)
+                self.assertEqual(Path(file["path"]).read_bytes(), original)
+
     def test_upload_is_streamed_into_separate_library(self) -> None:
         response = self.client.post(
             "/api/uploads",
