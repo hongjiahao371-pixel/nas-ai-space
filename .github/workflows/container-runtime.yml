@@ -61,7 +61,8 @@ jobs:
       - name: Exercise native design document pages
         run: |
           mkdir -p design-runtime-evidence
-          docker run --rm --network none --entrypoint python \
+          chmod 777 design-runtime-evidence
+          docker run --rm --network none --read-only --user 1000:1000 --tmpfs /tmp:rw,nosuid,size=256m --entrypoint python \
             -v "$PWD/scripts/test-design-runtime.py:/qa/acceptance.py:ro" \
             -v "$PWD/design-runtime-evidence:/evidence" \
             nas-ai-space:test /qa/acceptance.py --app-root /app --evidence /evidence

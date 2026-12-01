@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from zipfile import ZipFile
 from lxml import etree
 from pypdf import PdfReader
@@ -89,6 +89,32 @@ class DesignDocumentTests(unittest.TestCase):
         with self.assertRaises(InterruptedError): render_design_pdf(source,self.root/'result.pdf',lambda:True)
         self.assertFalse((self.root/'result.pdf').exists())
         self.assertEqual(source.read_bytes(),b'fixture')
+
+    def test_invalid_indd_never_publishes_a_partial_document(self):
+        source=self.root/'a.indd';source.write_bytes(b'not an InDesign document')
+        with patch('app.services.design_documents.shutil.which',return_value='/fake/scribus'),self.assertRaisesRegex(ValueError,'InDesign'):
+            render_design_pdf(source,self.root/'result.pdf')
+        self.assertFalse((self.root/'result.pdf').exists())
+        self.assertEqual(list(self.root.glob('.design-*')),[])
+
+    def test_design_watermarks_use_converted_pdf_and_preserve_original(self):
+        from app.config import settings as base_settings
+        from dataclasses import replace
+        from app.services.office_preview import office_pdf_path
+        from app.services.share_watermarks import watermark_copy, render_watermark
+        from pypdf import PdfWriter
+        settings=replace(base_settings,data_dir=self.root/'data',cache_dir=self.root/'cache')
+        for ext in ['.cdr','.idml','.indd']:
+            source=self.root/('sample'+ext);source.write_bytes(b'original fixture')
+            pdf=office_pdf_path(settings,source);pdf.parent.mkdir(parents=True,exist_ok=True)
+            writer=PdfWriter();writer.add_blank_page(width=600,height=800);writer.write(pdf)
+            database=Mock();database.get_file.return_value={'path':str(source)}
+            copy=watermark_copy(database,settings,{'id':1,'watermark_text':'REVIEW','options':{}},{'id':2,'file_id':3,'kind':'document'})
+            self.assertEqual(copy.source,pdf);self.assertEqual(copy.kind,'pdf')
+            render_watermark(copy)
+            self.assertEqual(len(PdfReader(copy.destination).pages),1)
+            self.assertNotEqual(copy.destination.read_bytes(),pdf.read_bytes())
+            self.assertEqual(source.read_bytes(),b'original fixture')
 
     def test_child_environment_is_private_and_cancel_terminates_process(self):
         output=self.root/'environment.txt'

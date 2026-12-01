@@ -19,7 +19,7 @@ from app.services.extractors import DESIGN_EXTENSIONS, create_thumbnail
 from app.services.proxy import LOW_BITRATE_PROFILES, generate_low_bitrate_variants, low_bitrate_path
 from app.services.workspaces import WorkspaceService
 from app.services.office_preview import office_pdf_path
-from app.services.document_preview import OFFICE_EXTENSIONS
+from app.services.document_preview import LAYOUT_EXTENSIONS
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,7 @@ def watermark_copy(database: Database, settings: Settings, share: dict, version:
         return None
     source = Path(file["path"])
     kind = "image" if source.suffix.lower() in DESIGN_EXTENSIONS else version["kind"]
-    if source.suffix.lower() in OFFICE_EXTENSIONS:
+    if source.suffix.lower() in LAYOUT_EXTENSIONS:
         try:
             source = office_pdf_path(settings, source)
         except OSError:

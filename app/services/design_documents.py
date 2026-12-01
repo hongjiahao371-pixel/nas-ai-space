@@ -37,10 +37,13 @@ def _run(command, stage: Path, cancelled, stdout=None, seconds=120):
     environment = {key: os.environ[key] for key in ("PATH", "LANG", "LD_LIBRARY_PATH") if key in os.environ}
     environment.update(QT_QPA_PLATFORM="offscreen", XDG_CONFIG_HOME=str(stage / "config"),
                        XDG_CACHE_HOME=str(stage / "cache"), XDG_RUNTIME_DIR=str(stage / "runtime"),
+                       XDG_DATA_HOME=str(stage / "data"), TMPDIR=str(stage / "tmp"),
                        OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2")
     (stage / "runtime").mkdir(mode=0o700, exist_ok=True)
     (stage / "config").mkdir(mode=0o700, exist_ok=True)
     (stage / "cache").mkdir(mode=0o700, exist_ok=True)
+    (stage / "data").mkdir(mode=0o700, exist_ok=True)
+    (stage / "tmp").mkdir(mode=0o700, exist_ok=True)
     limiter = shutil.which("prlimit")
     if limiter:
         command = [limiter, "--as=2147483648", "--cpu=120", "--fsize=67108864", "--", *command]
@@ -234,6 +237,9 @@ def render_design_pdf(source: Path, target: Path, cancelled=lambda: False) -> Pa
             local = stage / "source.idml"
             idml_source = source
             if source.suffix.lower() == ".indd":
+                with source.open("rb") as file:
+                    if file.read(16) != bytes.fromhex("0606edf5d81d46e5bd31efe7fe74b71d"):
+                        raise ValueError("不是有效的 InDesign 文档")
                 converter = shutil.which("nas-ai-indd")
                 if not converter:
                     raise RuntimeError("INDD 预览组件未安装，请使用 IDML 或 PDF")

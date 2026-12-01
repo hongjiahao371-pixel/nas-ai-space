@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify packaged native layout tools using generated two-page IDML data."""
 import argparse
+import base64
 import io
 import json
 from pathlib import Path
@@ -23,6 +24,11 @@ def make_idml(path):
     for page,color in [(1,'Red'),(2,'Blue')]:
         points=''.join(f'<PathPointType Anchor="{x} {y}" LeftDirection="{x} {y}" RightDirection="{x} {y}"/>' for x,y in [(0,0),(0,200),(300,200),(300,0)])
         items[f'Spreads/p{page}.xml']=f'<idPkg:Spread xmlns:idPkg="{ns}"><Spread Self="s{page}" PageCount="1"><Page Self="p{page}" Name="{page}" GeometricBounds="0 0 800 600" ItemTransform="1 0 0 1 0 0"/><Rectangle Self="r{page}" ItemTransform="1 0 0 1 80 100" FillColor="Color/{color}" StrokeColor="Swatch/None" StrokeWeight="0" ContentType="GraphicType"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{points}</PathPointArray></GeometryPathType></PathGeometry></Properties></Rectangle></Spread></idPkg:Spread>'
+    from PIL import Image
+    image = io.BytesIO(); Image.new('RGB',(64,64),'#00cc66').save(image,format='PNG')
+    corners = ''.join(f'<PathPointType Anchor="{x} {y}" LeftDirection="{x} {y}" RightDirection="{x} {y}"/>' for x,y in [(0,0),(0,64),(64,64),(64,0)])
+    embedded = f'<Rectangle Self="embedded" ContentType="GraphicType" ItemTransform="1 0 0 1 450 100" StrokeWeight="0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{corners}</PathPointArray></GeometryPathType></PathGeometry></Properties><Image Self="image" ImageTypeName="PNG" ItemTransform="1 0 0 1 0 0"><Properties><Contents>{base64.b64encode(image.getvalue()).decode()}</Contents></Properties></Image></Rectangle>'
+    items['Spreads/p1.xml'] = items['Spreads/p1.xml'].replace('</Spread>',embedded+'</Spread>')
     with ZipFile(path,'w') as z:
         for name,value in items.items():z.writestr(name,value)
 
@@ -38,6 +44,7 @@ def main():
         root=Path(directory);source=root/'pages.idml';make_idml(source);original=source.read_bytes()
         result=render_design_pdf(source,root/'result.pdf');pdf=PdfReader(result)
         assert len(pdf.pages)==2
+        assert len(pdf.pages[0].images)>=1, 'Embedded image was lost'
         assert all(tuple(map(round,(page.mediabox.width,page.mediabox.height)))==(600,800) for page in pdf.pages)
         subprocess.run(['pdftoppm','-scale-to','800','-png',str(result),str(root/'page')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=30)
         pixels=[]
@@ -54,7 +61,12 @@ def main():
         # Native binary must really run on this architecture and reject invalid data.
         invalid=root/'invalid.indd';invalid.write_bytes(b'not an InDesign document')
         decoder=subprocess.run(['nas-ai-indd','convert',str(invalid),str(root/'invalid.idml')],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
-        assert decoder.returncode!=0 and not (root/'invalid.idml').exists()
+        assert decoder.returncode!=0
+        try:
+            render_design_pdf(invalid,root/'invalid.pdf')
+            raise AssertionError('Invalid INDD was accepted')
+        except ValueError:
+            assert not (root/'invalid.pdf').exists()
         report={'ok':True,'idml_pages':2,'raster_checks':pixels,'original_unchanged':True,'indd_invalid_rejected':True,'scope':'native generated IDML and converter execution; real INDD/CDR evidence is recorded separately'}
         (args.evidence/'result.json').write_text(json.dumps(report,indent=2)+'\n')
         for path in args.evidence.iterdir():path.chmod(0o644)

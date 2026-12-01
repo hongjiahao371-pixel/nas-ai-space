@@ -12,16 +12,16 @@ for (const hash of ['#project?project=0','#project?project=-1','#project?project
 }
 console.log('Workspace links: round trip, credential removal, file time, invalid targets passed');
 
-const {checkModelArchive, validateModel, parseExtendedModel} = await import('../app/static/model-formats.js');
+const {checkModelArchive, validateModel} = await import('../app/static/model-formats.js');
 const THREE = await import('../app/static/vendor/three/three.module.js');
 assert.throws(() => validateModel(new THREE.Group()), /没有可预览/);
 const geometry = new THREE.BufferGeometry();
 geometry.setAttribute('position',new THREE.Float32BufferAttribute([NaN,0,0],3));
 assert.throws(() => validateModel(new THREE.Points(geometry)), /无效坐标/);
-await assert.rejects(() => parseExtendedModel(new TextEncoder().encode('PXR-USDC not implemented').buffer,'usd',new THREE.LoadingManager()), /USDC/);
+// Binary USD acceptance and malformed-file rejection live in test-design-models.mjs.
 const zip = new ArrayBuffer(100), data = new DataView(zip);
 data.setUint32(0,0x04034b50,true); data.setUint32(78,0x06054b50,true);
 data.setUint16(88,1,true); data.setUint32(94,20,true);
 data.setUint32(20,0x02014b50,true); data.setUint32(44,1024*1024*1024,true);
 assert.throws(() => checkModelArchive(zip), /160 MB/);
-console.log('Model guards: empty, invalid coordinates, USDC, oversized archive passed');
+console.log('Model guards: empty, invalid coordinates, oversized archive passed');
