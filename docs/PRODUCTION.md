@@ -138,6 +138,8 @@ Office 排版预览和自动转码均在打开素材时按需开始。客户外�
 
 ## 可选专业视频解码运行时
 
+尼康 NEV 与同次录制的相机 MP4 可在 v1.14.5 独立配对使用。三个网页入口共用该配对，配置前请检查实例现有的专业解码器。[登记与重试说明](https://github.com/hongjiahao371-pixel/nas-ai-space/blob/nikon-proxy-v0.1.0/integrations/nikon-camera-proxy/README.md)
+
 应用首先尝试用 FFmpeg 读取 MXF 和 R3D。X-OCN 和 FFmpeg 无法读取的专业视频可以接入本机已有的授权解码器。适配程序接收两个参数，分别为源文件绝对路径和输出 MOV 文件绝对路径。成功时应返回 0，由应用从 MOV 生成标准播放代理和低码率版本。直接运行时设置 `NAS_AI_PRO_VIDEO_DECODER` 为可执行程序路径。用 Compose 时将可执行程序命名为 `decode`，设置 `NAS_AI_PRO_VIDEO_RUNTIME_DIR`，再附加 `compose.pro-video.yml`。
 
 官方 RED、Sony 解码器需按授权自行提供。在目标平台用真实原片核对代理的画面、帧率、时长和音轨。 [Sony X-OCN 样片](https://pro.sony/en_BE/cinematography/cinematography-tips/x-ocn-burano-8k-downloads)

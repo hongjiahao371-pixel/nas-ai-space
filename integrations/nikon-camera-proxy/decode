@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Serve an explicitly paired Nikon camera proxy through the professional MOV adapter."""
+import argparse
+import hashlib
+import json
+import os
+from fractions import Fraction
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(chunk)
+        return digest.hexdigest()
+
+
+def identity(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def probe(path):
+    result = subprocess.run([
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+        "-show_streams", "-show_format", "-of", "json", str(path),
+    ], capture_output=True, check=True, timeout=90)
+    info = json.loads(result.stdout)
+    videos = [s for s in info["streams"] if s.get("codec_type") == "video"]
+    if len(videos) != 1:
+        raise ValueError("需要恰好一条视频轨道")
+    tags = dict(info["format"].get("tags", {}))
+    # Some MOV demuxers expose the recording clock only on the timecode track.
+    if not tags.get("timecode"):
+        clocks = {s["tags"]["timecode"] for s in info["streams"]
+                  if s.get("codec_tag_string") == "tmcd" and s.get("tags", {}).get("timecode")}
+        if len(clocks) == 1:
+            tags["timecode"] = clocks.pop()
+    if not tags.get("creation_time"):
+        tags["creation_time"] = videos[0].get("tags", {}).get("creation_time")
+    return tags, videos[0], [
+        s for s in info["streams"] if s.get("codec_type") == "audio"
+    ]
+
+
+def recording(tags, video):
+    clock = tags.get("timecode")
+    created = tags.get("creation_time")
+    try:
+        rate = Fraction(video["r_frame_rate"])
+        frames = int(video["nb_frames"])
+        duration = Fraction(video["duration"])
+    except (KeyError, ValueError, ZeroDivisionError, TypeError) as exc:
+        raise ValueError("视频轨道缺少有效的帧率、帧数或时长") from exc
+    if not clock or not created or rate <= 0 or frames <= 0:
+        raise ValueError("缺少可核对的拍摄时间、时间码、帧率或帧数")
+    # Container time bases may round the duration of a constant-rate recording.
+    if duration <= 0 or abs(duration * rate - frames) >= Fraction(1, 2):
+        raise ValueError("视频轨道的时长与录制帧数、帧率不符")
+    return created, clock, rate, frames
+
+
+def register(raw, camera, store):
+    before = identity(raw), identity(camera)
+    original, video, audio = probe(raw)
+    tags, picture, proxy_audio = probe(camera)
+    if original.get("major_brand") != "niko" or video.get("codec_tag_string") != "NRAW":
+        raise ValueError("原件没有尼康 N-RAW 视频轨道")
+    brands = tags.get("compatible_brands", "")
+    if ("niko" not in [brands[i:i+4] for i in range(0, len(brands), 4)] or picture.get("codec_name") != "h264"
+            or (picture.get("width"), picture.get("height")) != (1920, 1080)):
+        raise ValueError("请选择相机生成的尼康 1080p H.264 播放代理")
+    signature = recording(original, video)
+    if signature != recording(tags, picture):
+        raise ValueError("原件与代理的拍摄时间、时间码、帧率或帧数不一致")
+    if not audio and proxy_audio:
+        raise ValueError("原件无音轨，所选代理却带有音轨，请核对录制文件")
+
+    target = store / (sha256(raw) + ".mov")
+    store.mkdir(mode=0o750, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".pair-", dir=store) as tmp:
+        movie = Path(tmp) / "preview.mov"
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file", "-f", "mov", "-i", str(camera)]
+        if audio:
+            command.extend(["-protocol_whitelist", "file", "-f", "mov", "-i", str(raw)])
+        command.extend(["-map", "0:v:0"])
+        if audio:
+            command.extend(["-map", "1:a"])
+        command.extend(["-c", "copy", "-map_metadata", "-1", "-timecode", signature[1], "-movflags", "+faststart", str(movie)])
+        subprocess.run(command, check=True, timeout=7200)
+        decoded = subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-progress", "pipe:1", "-i", str(movie),
+            "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-",
+        ], check=True, stdout=subprocess.PIPE, text=True, timeout=7200)
+        totals = dict(line.split("=", 1) for line in decoded.stdout.splitlines() if "=" in line)
+        if totals.get("progress") != "end" or int(totals.get("frame", 0)) != signature[3]:
+            raise ValueError("代理未能完整解码至原片的最后一帧")
+        if before != (identity(raw), identity(camera)):
+            raise ValueError("核对期间文件已更改，请重新登记")
+        movie.chmod(0o640)
+        try:
+            os.link(movie, target)
+        except FileExistsError:
+            if target.is_symlink() or sha256(target) != sha256(movie):
+                raise ValueError("原件已有另一份已登记预览，请先核对已有文件")
+    return target
+
+
+def prepare(raw, destination, store):
+    if not store.is_dir():
+        raise ValueError("尚未登记相机代理")
+    before = identity(raw)
+    movie = store / (sha256(raw) + ".mov")
+    if movie.is_symlink() or not movie.is_file():
+        raise ValueError("这份原片尚未登记相机代理")
+    with tempfile.TemporaryDirectory(prefix=".nikon-", dir=destination.parent) as tmp:
+        output = Path(tmp) / "preview.mov"
+        shutil.copyfile(movie, output)
+        if identity(raw) != before:
+            raise ValueError("读取期间原件已更改")
+        # The app gives each job a fresh destination. Never replace another file.
+        os.link(output, destination)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="登记尼康相机代理，或为 NAS AI Space 准备 MOV 预览。")
+    parser.add_argument("--register", action="store_true", help="将下一参数指定的原片与所选相机 MP4 核对并登记")
+    parser.add_argument("raw", type=Path, help="NEV 原片")
+    parser.add_argument("file", type=Path, help="登记时为相机 MP4，准备预览时为新的 MOV 输出路径")
+    args = parser.parse_args()
+    if args.raw.suffix.lower() != ".nev":
+        parser.error("此适配器仅处理尼康 NEV 原件")
+    store = Path(__file__).resolve().parent / "registered"
+    if args.register:
+        print(register(args.raw.resolve(strict=True), args.file.resolve(strict=True), store))
+    else:
+        prepare(args.raw.resolve(strict=True), args.file.absolute(), store)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"尼康相机代理：{error}")

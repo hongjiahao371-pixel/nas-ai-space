@@ -1,3 +1,7 @@
+## 2026-12-02 尼康 Z 8 相机代理
+
+独立 v1.14.5 使用官方 NEV 与相机 MP4，在 Chromium 和 Firefox 验证媒体库、项目、客户链接播放和跳转。旧失败任务可重试恢复，Resolve 单独导入 NEV 并导出全部 279 帧。正式 NAS 保留 v1.14.5 和独立采集扩展。[逐项验收](ACCEPTANCE-nikon-camera-proxy.md)
+
 ## 2026-12-02 网页采集扩展 0.7.0
 
 扩展按文件显示上传目标与回执。Chromium 和 Firefox 在隔离 v1.14.5 项目验证了 PNG 和 MP4 原件、文件夹、标签与来源；Chromium 实测发送中断后重新启动，同一素材只有一份。正式 NAS 继续使用 v1.14.5，新版通过独立安装包交付。[逐项验收](ACCEPTANCE-clipper-0.7.0.md)
