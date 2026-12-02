@@ -26,6 +26,8 @@
 
 当前交付采用 v1.14.5 正式服务和 0.8.2 独立采集扩展。Chromium 和 Firefox 均用相同服务版本逐项核对了原件、不同标签和提示词，并验证本地下载。[逐项验收](ACCEPTANCE-clipper-0.8.0.md)
 
+Microsoft Edge 已实测独立安装 0.8.2、PNG 和 MP4 入库，以及重启后继续使用原项目与回执。[Edge 验收](ACCEPTANCE-clipper-0.8.2.md#microsoft-edge-独立安装与重启)
+
 Pinterest 登录页与编号不匹配时会停止采集。两种浏览器已核对真实页面，成功入库使用自制 Pin 样例，登录后实站原件仍待验证。[Pinterest 验收](ACCEPTANCE-clipper-0.8.1.md)
 
 移动版微博在两个浏览器识别同一幅公开画作。图片服务拒绝扩展直传，使用浏览器保存的文件完成项目入库，原件、来源、作者、标签和文件夹已核对。[移动微博验收](ACCEPTANCE-clipper-0.8.2.md)

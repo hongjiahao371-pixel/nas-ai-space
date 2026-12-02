@@ -59,17 +59,16 @@
 
 ### 安装网页采集扩展
 
-在项目中打开「网页采集」，选择对应的浏览器包。
+如果 NAS 使用 v1.14.5，项目「网页采集」里的下载按钮提供内置版 0.6.1。要使用独立版 **0.8.2**，请从下面的发行包开始。服务器可以继续使用 v1.14.5。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-0.8.2.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-firefox-0.8.2.xpi)
 
-运行 v1.14.5 的 NAS 内置 0.6.1。使用支持逐项标签和上传队列的 0.8.2，只需更新浏览器扩展。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-0.8.2.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-firefox-0.8.2.xpi)
-
-- Chrome / Edge 可解压后在「管理扩展程序」开启开发者模式，加载含有 `manifest.json` 的目录。更新已有扩展时，把文件解压到原扩展目录，在管理页点「重新加载」，核对版本为 0.8.2。
+- **Chrome / Edge**：把 ZIP 解压到长期保留的文件夹。在 Chrome 打开 `chrome://extensions`，或在 Edge 打开 `edge://extensions`，开启「开发者模式／开发人员模式」。Edge 窗口较窄时，先点左上角「扩展」菜单。点「加载已解压的扩展程序／加载解压缩的扩展」，选择含有 `manifest.json` 的 `nas-ai-space-clipper` 文件夹。确认扩展卡片显示 **0.8.2** 且已开启。扩展放在外置盘时，使用前请挂载该盘。[微软安装说明](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading)
+- **更新已加载的扩展**：保留原文件夹位置，将新版内容放入其中，再到扩展管理页点「重新加载」，核对卡片版本。
 - Firefox 提供 XPI 测试包，可从 `about:debugging` 的「此 Firefox」临时加载。浏览器重启后需要重新加载。长期安装需要 Mozilla 签名。 [Mozilla 临时安装指南](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 - Safari 提供 Web Extension 源码 ZIP。用 Xcode 的 Safari Web Extension Packager 生成 macOS 宿主应用。宿主与扩展的标识应一致，例如应用为 `org.nasaispace.NAS-AI-Space-Clipper`、扩展为 `org.nasaispace.NAS-AI-Space-Clipper.Extension`。正式分发使用 Apple 的签名流程。 [Apple 打包指南](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)
 
-扩展 0.6.1 默认保存到这台电脑，不需要连接 NAS。图片、可直接读取的视频和 SVG 原件保存在浏览器下载目录的 `NAS AI Space` 文件夹；可同时保存来源、标签和提示词的 JSON 说明文件。下载完成后会显示结果，失败项保留勾选，方便重试。升级服务后，请重新下载并加载扩展包，浏览器中已经加载的旧目录不会自动更新。
+首次使用时，扩展默认保存到这台电脑。图片、可直接读取的视频和 SVG 原件保存在浏览器下载目录的 `NAS AI Space` 文件夹；可同时保存来源、标签和提示词的 JSON 说明文件。下载完成后会显示结果，失败项保留勾选，方便重试。独立版在浏览器中更新。
 
-需要入库时，在项目里创建有效期为 7 天的采集密钥，填入扩展并授权访问 NAS 地址，再选择该项目中的文件夹。密钥仅可查看本项目文件夹、提交素材和调用图片提示词分析，可随时撤销；不能浏览其他项目。选择“这台电脑”后，本地采集不依赖 NAS 在线。
+需要入库时，在目标项目打开「网页采集」→「创建采集密钥」（有效期 7 天）。打开扩展，将「保存位置」设为「NAS 项目」，填写工作台地址和项目采集密钥，点「连接并验证」。在浏览器弹窗中核对 NAS 地址并允许访问，随后选择目标文件夹。密钥仅可查看本项目文件夹、提交素材和调用图片提示词分析，可随时撤销；不能浏览其他项目。选择“这台电脑”后，本地采集不依赖 NAS 在线。
 
 点击扩展按钮可截图、拖图收集或框选可见区域。网页右键菜单可以保存单张图片或链接。通过「查找本页素材」可按图片、视频或 SVG 筛选，调整缩略图大小，按 Shift 连续选择；每次最多保存 50 项到电脑，或 20 项到 NAS。标签用逗号分隔，最多 20 个、每个 40 字。
 
