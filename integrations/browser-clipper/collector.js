@@ -3,13 +3,79 @@ function readPageMaterials() {
   const platforms = [
     { hosts: ['douyin.com'], name: '抖音', path: /^\/(?:video|note)\/\d+\/?$/, root: '[data-e2e="video-detail"], [data-e2e="video-player"], [data-e2e="feed-active-video"], main', images: 'img' },
     { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
-    { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/[\w-]+/, root: '[data-test-id="pin-closeup"], main', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
+    { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/(?:[^/]+-)?(\d+)\/?$/, root: '[data-test-id="pin-closeup"]', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
     { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)(?:\/|$)/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
     { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/[\w]+\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
     { hosts: ['instagram.com'], name: 'Instagram', path: /^\/(p|reel|tv)\/[\w-]+/, root: 'main article, article', images: 'img[srcset], img[alt]' },
   ];
   const platform = platforms.find(item => item.hosts.some(host => location.hostname === host || location.hostname.endsWith('.' + host)));
   if (platform && !platform.path.test(location.pathname)) return { site: platform.name, invalid: true };
+  const candidates = new Map();
+  function addCandidate(value, name, kind, poster = '') {
+    if (!value || candidates.size >= 500) return;
+    try {
+      const url = new URL(value, document.baseURI);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || candidates.has(url.href)) return;
+      if (kind === 'video' && /\.(m3u8|mpd)(?:$|\/)/i.test(url.pathname)) return;
+      const posterUrl = poster ? new URL(poster, document.baseURI) : null;
+      const safePoster = posterUrl && ['http:', 'https:'].includes(posterUrl.protocol) && !posterUrl.username && !posterUrl.password ? posterUrl.href : '';
+      candidates.set(url.href, { url: url.href, poster: safePoster, kind: kind === 'image' && /\.svg$/i.test(url.pathname) ? 'svg' : kind, name: String(name || url.pathname.split('/').pop() || '网页图片').slice(0, 100) });
+    } catch {}
+  }
+  if (platform?.name === 'Pinterest') {
+    const pinId = platform.path.exec(location.pathname)[1];
+    const unavailable = () => ({url:location.href, site:platform.name, items:[], unavailable:true,
+      discardPrevious:true, reason:'尚未找到当前 Pin 的素材。请打开作品详情，等图片或视频显示后重新扫描。'});
+    function linkedPin(value) {
+      try {
+        const url = new URL(value, document.baseURI);
+        if (!['http:','https:'].includes(url.protocol) || !/(^|\.)pinterest\.com$/.test(url.hostname)) return null;
+        return platform.path.exec(url.pathname)?.[1] || null;
+      } catch { return null; }
+    }
+    const identities = [...document.querySelectorAll('link[rel~="canonical"][href], meta[property="og:url"][content]')]
+      .map(node => node.getAttribute('href') || node.getAttribute('content')).filter(Boolean);
+    if (identities.some(value => linkedPin(value) !== pinId)) return unavailable();
+
+    function visible(node) {
+      return node.getClientRects().length > 0 && (!node.checkVisibility ||
+        node.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}));
+    }
+    const loginLayers = document.querySelectorAll('[data-test-id="login-modal-redesign"], [data-test-id="fullPageSignupModal"], [aria-modal="true"] input[type="password"], dialog[open] input[type="password"]');
+    if ([...loginLayers].some(visible)) return unavailable();
+    function belongs(node) {
+      if (!visible(node) || node.closest('aside, nav, footer, [hidden], [inert], [aria-hidden="true"], [data-test-id*="recommend"], [data-test-id*="related"], [data-test-id="pin-grid"]')) return false;
+      const owner = node.closest('[data-pin-id]')?.getAttribute('data-pin-id');
+      if (owner && owner !== pinId) return false;
+      const link = node.closest('a[href]');
+      const otherPin = link && linkedPin(link.href);
+      return !otherPin || otherPin === pinId;
+    }
+    const details = [...document.querySelectorAll(platform.root)].filter(visible);
+    const matched = details.filter(node => node.closest('[data-pin-id]')?.getAttribute('data-pin-id') === pinId);
+    let root;
+    if (details.length) {
+      root = matched.length === 1 ? matched[0] : details.length === 1 && belongs(details[0]) ? details[0] : null;
+    } else {
+      const heroes = [...document.querySelectorAll('[data-test-id="pin-closeup-image"]')].filter(belongs);
+      if (heroes.length === 1) root = heroes[0];
+    }
+    if (!root || !belongs(root)) return unavailable();
+    const owns = node => belongs(node) && (!details.length || node.closest(platform.root) === root);
+    const images = root.matches('img') ? [root] : [...root.querySelectorAll(platform.images)];
+    for (const image of images.filter(owns)) addCandidate(image.currentSrc || image.src, image.alt || image.title, 'image');
+    for (const video of [...root.querySelectorAll('video')].filter(owns)) {
+      addCandidate(video.poster, document.title + ' · 封面', 'image');
+      const source = video.currentSrc || video.src || video.querySelector('source[type="video/mp4"]')?.src;
+      addCandidate(source, document.title, 'video', video.poster);
+    }
+    if (!candidates.size) return unavailable();
+    const promptNode = [root, ...root.querySelectorAll('[data-prompt]')].find(node => node.hasAttribute('data-prompt') && owns(node));
+    const pagePrompt = identities.length ? document.head.querySelector('meta[name="prompt"], meta[property="ai:prompt"]')?.content : '';
+    const author = identities.length ? document.head.querySelector('meta[name="author"], meta[property="article:author"], meta[name="twitter:creator"]')?.content : '';
+    return {url:location.href, site:platform.name, items:[...candidates.values()],
+      author:(author || '').trim().slice(0,120), prompt:(promptNode?.dataset.prompt || pagePrompt || '').trim().slice(0,400)};
+  }
   const roots = platform ? [...document.querySelectorAll(platform.root)] : [];
   const isX = platform?.name === 'X';
   const isDouyin = platform?.name === '抖音';
@@ -77,18 +143,6 @@ function readPageMaterials() {
   if (playerRoots.length > 1) return { url: location.href, site: platform.name, unavailable: true,
     reason: '当前页面含有多个作品播放器，请打开单个作品后重试。', items: [] };
   const images = hasPlayer && location.pathname.startsWith('/video/') ? [] : platform ? (post ? [...post.querySelectorAll(platform.images)].filter(belongsToPost) : []) : [...document.images];
-  const candidates = new Map();
-  function addCandidate(value, name, kind, poster = '') {
-    if (!value || candidates.size >= 500) return;
-    try {
-      const url = new URL(value, document.baseURI);
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || candidates.has(url.href)) return;
-      if (kind === 'video' && /\.(m3u8|mpd)(?:$|\/)/i.test(url.pathname)) return;
-      const posterUrl = poster ? new URL(poster, document.baseURI) : null;
-      const safePoster = posterUrl && ['http:', 'https:'].includes(posterUrl.protocol) && !posterUrl.username && !posterUrl.password ? posterUrl.href : '';
-      candidates.set(url.href, { url: url.href, poster: safePoster, kind: kind === 'image' && /\.svg$/i.test(url.pathname) ? 'svg' : kind, name: String(name || url.pathname.split('/').pop() || '网页图片').slice(0, 100) });
-    } catch {}
-  }
   if (!isX && !isDouyin) addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');
   for (const image of images) addCandidate(image.currentSrc || image.src, image.alt || image.title, 'image');
   {

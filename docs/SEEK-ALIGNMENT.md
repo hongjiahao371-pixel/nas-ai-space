@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-核对日期为 2026-12-02。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.0 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
+核对日期为 2026-12-02。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.1 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
@@ -22,6 +22,7 @@
 | 剪辑软件交换 | EDL、Premiere 标记等已有 | Resolve 25 fps／29.97 DF 的既有验收保留；Premiere 桌面环境仍缺少。本轮另完成两组 ProRes Proxy 的 Resolve 桌面关联／播放，不能据此推定 Premiere 或 Final Cut Pro 通过 |
 | 抖音作品播放器 | 扩展 0.6.2 在独立浏览器中识别当前作品，过滤页头和推荐区域 | 两种浏览器实站识别成功，原件入库用自制 MP4 验证。[验收](ACCEPTANCE-v1.14.6.md) |
 | 采集时逐项标签与提示词 | 整批通用标签可与每项追加标签合并，支持查看、编辑及复制提示词，回执可打开所在文件夹 | Chromium 和 Firefox 实测本地说明文件及 v1.14.5 项目原件。[验收](ACCEPTANCE-clipper-0.8.0.md) |
+| Pinterest 采集归属 | 按作品编号及可见正文选取素材，识别登录层，滚动过程中作品失效会清空旧选择 | 两个真实页面在 Chromium 与 Firefox 均没有误收，隔离样例完成原件入库。登录后实站原件尚待验证。[验收](ACCEPTANCE-clipper-0.8.1.md) |
 | 采集上传队列 | 每项显示目标服务、项目、文件夹和入库状态，支持取消待传项和按回执打开素材 | 两种浏览器完成原件验收，Chromium 另测断开回执后重启及防重复入库。[验收](ACCEPTANCE-clipper-0.7.0.md) |
 | 网页采集 | Chromium／Firefox 图片、视频、SVG、本地保存、批量、区域／整页截图、滚动、标签与文件夹、图片生成提示词已有 | Chromium／Firefox 三组实体快捷键及批量原图、框选截图入库已实测；所有社媒真实下载和正式签名分发仍有边界；Safari 按用户要求跳过 |
 | 平台远程访问 | 支持自行配置 HTTPS／反代／VPN；v1.12.1 增加地址提示及独立检查页 | 飞牛账号与 FN Connect 属于平台服务；没有实现等价的托管远程网络服务 |

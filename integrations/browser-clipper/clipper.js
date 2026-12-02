@@ -238,7 +238,7 @@ async function collect(tab,merge=false) {
   const [{result}]=await extension.scripting.executeScript({target:{tabId:tab.id},func:readPageMaterials});
   if(result?.invalid) throw new Error(`请打开${result.site}的具体作品后再采集`);
   if(result?.unavailable) {
-    if(!merge||pageMaterials?.url!==result.url) {
+    if(!merge||result.discardPrevious||pageMaterials?.url!==result.url) {
       pageMaterials=result;selected.clear();lastSelected=null;$('#promptOption').hidden=true;renderCandidates();
     }
     throw new Error(result.reason || '当前作品尚未加载，请稍后重新扫描');

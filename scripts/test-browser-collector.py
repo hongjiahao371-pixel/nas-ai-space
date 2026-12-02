@@ -74,6 +74,43 @@ douyin('douyin_unsupported_path', detail, 'invalid', path='/video/123abc')
 douyin('douyin_two_players', '<div data-e2e="video-detail">'+player+player+'</div>', 'unavailable')
 douyin('douyin_blob_without_download', '<div data-e2e="video-detail"><video src="blob:http://douyin.com/video"><source src="http://media.test/unused.mp4" type="video/mp4"></video></div>', [])
 
+# Pin metadata can point to a different Pin, or remain behind a sign-in screen.
+pin_host = 'http://www.pinterest.com'
+pin_path = '/pin/print--123/'
+pic = '<img data-test-id="pin-closeup-image" src="http://media.test/pin.jpg" width="80" height="80">'
+clip = '<video src="http://media.test/pin.mp4" width="80" height="80"></video>'
+pin_meta = '<meta property="og:image" content="http://media.test/unrelated-cover.jpg">'
+def pin_case(name, body, expected, path=pin_path):
+    cases.append(('pin_' + name, pin_host + path, body, expected))
+def closeup(body, number=None):
+    pin_id = f' data-pin-id="{number}"' if number else ''
+    return f'<section data-test-id="pin-closeup"{pin_id}>' + body + '</section>'
+def canonical(number):
+    return f'<link rel="canonical" href="http://fr.pinterest.com/pin/{number}/">'
+pin_case('localized_canonical_current_pin', canonical(123) + pin_meta + closeup(pic), ['pin.jpg'])
+pin_case('reject_stale_canonical', canonical(999) + pin_meta + closeup(pic), 'unavailable')
+pin_case('metadata_conflict', canonical(123) + '<meta property="og:url" content="http://www.pinterest.com/pin/777/">' + closeup(pic), 'unavailable')
+pin_case('unrelated_domain', '<meta property="og:url" content="http://example.org/pin/123/">' + closeup(pic), 'unavailable')
+pin_case('login_only', pin_meta + '<main><h1>Log in</h1></main>', 'unavailable')
+pin_case('foreground_login_modal', closeup(pic) + '<div role="dialog" aria-modal="true"><input type="password"></div>', 'unavailable')
+pin_case('signup_layer', closeup(pic) + '<div data-test-id="fullPageSignupModal">Sign up</div>', 'unavailable')
+pin_case('closed_login_modal', closeup(pic) + '<div hidden data-test-id="fullPageSignupModal">Sign up</div>', ['pin.jpg'])
+pin_case('no_metadata_and_matching_detail', closeup(pic + clip, 123), ['pin.jpg','pin.mp4'])
+pin_case('select_owned_root', closeup(clip, 999) + closeup(pic, 123), ['pin.jpg'])
+pin_case('reject_other_root', closeup(pic, 999), 'unavailable')
+pin_case('ambiguous_roots', closeup(pic) + closeup(clip), 'unavailable')
+pin_case('recommendations_and_linked_pins', closeup(pic + '<aside>' + clip + '</aside><a href="/pin/777/">' + clip + '</a>') + '<main>' + clip + '</main>', ['pin.jpg'])
+pin_case('missing_work_but_recommendations', '<main><aside>' + pic + '</aside>' + clip + '</main>' + pin_meta, 'unavailable')
+pin_case('hidden_previous_pin', closeup('<div hidden>' + pic + '</div>') + pin_meta, 'unavailable')
+pin_case('only_scoped_prompt', closeup(pic) + '<aside><span data-prompt="other"></span></aside>', ['pin.jpg'])
+pin_case('identified_head_prompt', canonical(123) + closeup(pic), ['pin.jpg'])
+pin_case('scoped_prompt_over_head', canonical(123) + closeup('<div data-prompt="Local prompt">Current work</div>' + pic), ['pin.jpg'])
+pin_case('unverified_head_prompt', closeup(pic), ['pin.jpg'])
+pin_case('dialog_owns_work', '<div role="dialog">' + closeup(pic) + '</div>', ['pin.jpg'])
+pin_case('video_only', closeup(clip) + metadata, ['pin.mp4'])
+pin_case('title_without_numeric_id', closeup(pic), 'invalid', '/pin/not-a-work/')
+pin_case('nested_path', closeup(pic), 'invalid', '/pin/123/related/')
+
 state = {'html': ''}
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -108,7 +145,8 @@ try:
         engine = 'Firefox ' + driver.capabilities['browserVersion']
     for name, url, body, expected in cases:
         url = url if url.startswith('http') else 'http://x.com' + url
-        state['html'] = '<!doctype html><html><head><title>Controlled collector test</title></head><body>' + body + '</body></html>'
+        head = '<meta name="prompt" content="Declared prompt">' if name in ('pin_identified_head_prompt','pin_scoped_prompt_over_head','pin_unverified_head_prompt') else ''
+        state['html'] = '<!doctype html><html><head><title>Controlled collector test</title>' + head + '</head><body>' + body + '</body></html>'
         if driver:
             driver.get(url); result = driver.execute_script(code + '\nreturn NASCollector.readPageMaterials();')
         else:
@@ -119,6 +157,10 @@ try:
             actual = [item['url'].rsplit('/', 1)[-1] for item in result['items']]
             passed = actual == expected
             if '/status/111' in url: passed = passed and result['author'] == '@NASA' and result['prompt'] == ''
+        if name in ('pin_only_scoped_prompt', 'pin_unverified_head_prompt'):
+            passed = passed and not result.get('prompt')
+        if name in ('pin_identified_head_prompt', 'pin_scoped_prompt_over_head'):
+            passed = passed and result.get('prompt') == ('Declared prompt' if name == 'pin_identified_head_prompt' else 'Local prompt')
         results.append({'name':name, 'passed':passed, 'result':result})
         print(name, 'PASS' if passed else 'FAIL', flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)

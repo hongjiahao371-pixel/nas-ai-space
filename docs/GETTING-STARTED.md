@@ -61,9 +61,9 @@
 
 在项目中打开「网页采集」，选择对应的浏览器包。
 
-运行 v1.14.5 的 NAS 内置 0.6.1。使用支持逐项标签和上传队列的 0.8.0，只需更新浏览器扩展。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.0/nas-ai-space-clipper-0.8.0.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.0/nas-ai-space-clipper-firefox-0.8.0.xpi)
+运行 v1.14.5 的 NAS 内置 0.6.1。使用支持逐项标签和上传队列的 0.8.1，只需更新浏览器扩展。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.1/nas-ai-space-clipper-0.8.1.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.1/nas-ai-space-clipper-firefox-0.8.1.xpi)
 
-- Chrome / Edge 可解压后在「管理扩展程序」开启开发者模式，加载含有 `manifest.json` 的目录。更新已有扩展时，把文件解压到原扩展目录，在管理页点「重新加载」，核对版本为 0.8.0。
+- Chrome / Edge 可解压后在「管理扩展程序」开启开发者模式，加载含有 `manifest.json` 的目录。更新已有扩展时，把文件解压到原扩展目录，在管理页点「重新加载」，核对版本为 0.8.1。
 - Firefox 提供 XPI 测试包，可从 `about:debugging` 的「此 Firefox」临时加载。浏览器重启后需要重新加载。长期安装需要 Mozilla 签名。 [Mozilla 临时安装指南](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 - Safari 提供 Web Extension 源码 ZIP。用 Xcode 的 Safari Web Extension Packager 生成 macOS 宿主应用。宿主与扩展的标识应一致，例如应用为 `org.nasaispace.NAS-AI-Space-Clipper`、扩展为 `org.nasaispace.NAS-AI-Space-Clipper.Extension`。正式分发使用 Apple 的签名流程。 [Apple 打包指南](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)
 
@@ -73,7 +73,9 @@
 
 点击扩展按钮可截图、拖图收集或框选可见区域。网页右键菜单可以保存单张图片或链接。通过「查找本页素材」可按图片、视频或 SVG 筛选，调整缩略图大小，按 Shift 连续选择；每次最多保存 50 项到电脑，或 20 项到 NAS。标签用逗号分隔，最多 20 个、每个 40 字。
 
-使用独立扩展 0.8.0 时，可在顶部填写整批共用的「通用标签」，再勾选一项或多项素材，在卡片的「此项追加标签」里分别填写。例如采集一张照片和一段视频，两项都加「春季活动」，照片另加「海报」，视频另加「花絮」。同名标签自动合并。选择保存到电脑时，勾选「同时保存来源、标签和提示词说明文件」，即可在对应素材旁找到这些信息。
+使用独立扩展 0.8.0 或更高版本时，可在顶部填写整批共用的「通用标签」，再勾选一项或多项素材，在卡片的「此项追加标签」里分别填写。例如采集一张照片和一段视频，两项都加「春季活动」，照片另加「海报」，视频另加「花絮」。同名标签自动合并。选择保存到电脑时，勾选「同时保存来源、标签和提示词说明文件」，即可在对应素材旁找到这些信息。
+
+在 Pinterest 上，先打开具体作品，等作品图片或视频显示后再点「查找本页素材」。0.8.1 会核对当前 Pin 的编号及正文。若网页要求登录或已跳到其他作品，扩展会提示重新打开详情，并清空上次的选择。
 
 网页标示了提示词时，勾选「一并保存网页标示的提示词」即可查看和复制。只选一项时，编辑后的提示词随这项素材保存。回到「上传队列」，可从成功记录打开素材或目标文件夹。存入根目录的记录提供「打开项目」入口。
 
