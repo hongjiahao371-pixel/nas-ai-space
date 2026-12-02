@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-核对日期为 2026-12-02。正式 NAS 已部署 v1.14.3。各项已测格式、设备和账号范围见下表及版本验收记录。
+核对日期为 2026-12-02。正式 NAS 已部署 v1.14.4。各项已测格式、设备和账号范围见下表及版本验收记录。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
