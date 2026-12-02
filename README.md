@@ -2,6 +2,8 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
+v1.14.6 网页采集扩展 0.6.2 识别抖音作品详情的新播放器。请重新下载并加载扩展。
+
 v1.14.5 媒体库可自动生成浏览器可播放的视频和音频预览。VCD 的 MPEG 或 RIFF/CDXA 格式 DAT 文件按视频入库，普通 DAT 数据文件仍归为其他文件。
 
 v1.14.4 支持在项目素材上右键添加新版本，可上传本机文件或选择资料库文件。在版本管理中拖动手柄即可调整顺序。
@@ -66,7 +68,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.14.5
+VERSION=v1.14.6
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```

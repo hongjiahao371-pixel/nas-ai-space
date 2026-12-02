@@ -3,6 +3,10 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.14.6] - 2026-12-02
+
+- 网页采集扩展 0.6.2 识别抖音作品详情的新播放器。请重新下载并加载扩展。
+
 ## [1.14.5] - 2026-12-02
 
 - 媒体库可自动生成浏览器可播放的视频和音频预览。VCD 的 MPEG 或 RIFF/CDXA 格式 DAT 文件按视频入库，普通 DAT 数据文件仍归为其他文件。

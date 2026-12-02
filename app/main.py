@@ -586,7 +586,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.14.5",
+    version="1.14.6",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,

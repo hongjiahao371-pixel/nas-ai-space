@@ -58,6 +58,22 @@ for host, path, body in [
 ]:
     cases.append((host + '_existing_adapter', 'http://' + host + path, body, ['site.jpg']))
 
+player = '<div data-e2e="player-container"><video src="http://media.test/target.mp4"></video></div>'
+detail = '<div data-e2e="video-detail">' + player + '</div>'
+other_video = '<video src="http://media.test/other.mp4"></video>'
+def douyin(name, body, expected, path='/video/123'):
+    cases.append((name, 'http://douyin.com' + path, body, expected))
+douyin('douyin_detail_owns_video', '<header>'+other_video+'</header><main>'+detail+'<aside>'+other_video+'</aside></main>'+metadata, ['target.mp4'])
+douyin('douyin_excludes_recommendations', '<div data-e2e="video-detail">'+player+'<aside>'+other_video+'</aside><img src="http://media.test/avatar.jpg"></div>', ['target.mp4'])
+douyin('douyin_ambiguous_detail', detail+detail, 'unavailable')
+douyin('douyin_explicit_work_id', detail.replace('video-detail"', 'video-detail" data-aweme-id="124"')+detail.replace('video-detail"', 'video-detail" data-aweme-id="123"'), ['target.mp4'])
+douyin('douyin_wrong_id', detail.replace('video-detail"', 'video-detail" data-aweme-id="456"'), 'unavailable')
+douyin('douyin_only_header_video', '<header>'+other_video+'</header>'+metadata, 'unavailable')
+douyin('douyin_other_work_link', '<main><a href="/video/999">'+other_video+'</a><img src="http://media.test/work.jpg"></main>', ['work.jpg'])
+douyin('douyin_unsupported_path', detail, 'invalid', path='/video/123abc')
+douyin('douyin_two_players', '<div data-e2e="video-detail">'+player+player+'</div>', 'unavailable')
+douyin('douyin_blob_without_download', '<div data-e2e="video-detail"><video src="blob:http://douyin.com/video"><source src="http://media.test/unused.mp4" type="video/mp4"></video></div>', [])
+
 state = {'html': ''}
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):

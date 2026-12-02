@@ -1,7 +1,7 @@
 globalThis.NASCollector = (() => {
 function readPageMaterials() {
   const platforms = [
-    { hosts: ['douyin.com'], name: '抖音', path: /^\/(video|note)\/\d+/, root: '[data-e2e="video-player"], [data-e2e="feed-active-video"], main', images: 'img' },
+    { hosts: ['douyin.com'], name: '抖音', path: /^\/(?:video|note)\/\d+\/?$/, root: '[data-e2e="video-detail"], [data-e2e="video-player"], [data-e2e="feed-active-video"], main', images: 'img' },
     { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
     { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/[\w-]+/, root: '[data-test-id="pin-closeup"], main', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
     { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)(?:\/|$)/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
@@ -12,6 +12,19 @@ function readPageMaterials() {
   if (platform && !platform.path.test(location.pathname)) return { site: platform.name, invalid: true };
   const roots = platform ? [...document.querySelectorAll(platform.root)] : [];
   const isX = platform?.name === 'X';
+  const isDouyin = platform?.name === '抖音';
+  const workId = location.pathname.split('/')[2];
+  function douyinPost() {
+    const details = roots.filter(root => root.matches('[data-e2e="video-detail"]'));
+    if (details.length) {
+      const matches = details.filter(root => root.dataset.awemeId === workId);
+      if (matches.length === 1) return matches[0];
+      return details.length === 1 && !details[0].dataset.awemeId ? details[0] : null;
+    }
+    const players = roots.filter(root => !root.matches('main') && !root.closest('aside, header, nav'));
+    if (players.length) return players.length === 1 ? players[0] : null;
+    return roots.length === 1 && roots[0].matches('main') ? roots[0] : null;
+  }
   const statusId = value => {
     try {
       const url = new URL(value, document.baseURI);
@@ -31,10 +44,20 @@ function readPageMaterials() {
   const ownPermalink = root => [...root.querySelectorAll('a[href*="/status/"]')].find(link =>
     link.querySelector('time') && link.closest('article[data-testid="tweet"]') === root &&
     !inQuotedCard(link, root));
-  const post = isX ? roots.find(root => statusId(ownPermalink(root)?.href) === targetId && targetId) : roots[0];
-  if (isX && !post) return { url: location.href, site: platform.name, unavailable: true,
+  const post = isX ? roots.find(root => statusId(ownPermalink(root)?.href) === targetId && targetId) : isDouyin ? douyinPost() : roots[0];
+  if ((isX || isDouyin) && !post) return { url: location.href, site: platform.name, unavailable: true,
     reason: '尚未找到当前作品的正文，请等待加载完成后重新扫描；不会采集推荐或引用的其他作品。', items: [] };
   const belongsToPost = node => {
+    if (isDouyin) {
+      if (node.closest('aside, header, nav, [data-e2e*="recommend"], [data-e2e*="comment"], [data-e2e*="avatar"]')) return false;
+      const link = node.closest('a[href]');
+      if (link) {
+        const href = new URL(link.href, document.baseURI);
+        if (href.origin !== location.origin || href.pathname.replace(/\/$/, '') !== location.pathname.replace(/\/$/, '')) return false;
+      }
+      const nested = node.closest('[data-e2e="video-detail"]');
+      return !nested || nested === post;
+    }
     if (!isX) return true;
     if (node.closest('article[data-testid="tweet"]') !== post || inQuotedCard(node, post)) return false;
     for (let parent = node.parentElement; parent && parent !== post; parent = parent.parentElement) {
@@ -47,7 +70,13 @@ function readPageMaterials() {
   const title = (isX ? post.querySelector('[data-testid="tweetText"]')?.textContent : meta('meta[property="og:title"]') || document.title) || '网页素材';
   const author = isX ? '@' + new URL(ownPermalink(post).href).pathname.split('/')[1] :
     platform ? meta('meta[name="author"],meta[property="article:author"],meta[name="twitter:creator"]') : '';
-  const images = platform ? (post ? [...post.querySelectorAll(platform.images)].filter(belongsToPost) : []) : [...document.images];
+  const playerRoots = isDouyin && post.matches('[data-e2e="video-detail"]') ?
+    [...post.querySelectorAll('[data-e2e="player-container"]')].filter(belongsToPost) : [];
+  const hasPlayer = playerRoots.length > 0;
+  const mediaRoot = hasPlayer ? playerRoots[0] : post;
+  if (playerRoots.length > 1) return { url: location.href, site: platform.name, unavailable: true,
+    reason: '当前页面含有多个作品播放器，请打开单个作品后重试。', items: [] };
+  const images = hasPlayer && location.pathname.startsWith('/video/') ? [] : platform ? (post ? [...post.querySelectorAll(platform.images)].filter(belongsToPost) : []) : [...document.images];
   const candidates = new Map();
   function addCandidate(value, name, kind, poster = '') {
     if (!value || candidates.size >= 500) return;
@@ -60,19 +89,20 @@ function readPageMaterials() {
       candidates.set(url.href, { url: url.href, poster: safePoster, kind: kind === 'image' && /\.svg$/i.test(url.pathname) ? 'svg' : kind, name: String(name || url.pathname.split('/').pop() || '网页图片').slice(0, 100) });
     } catch {}
   }
-  if (!isX) addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');
+  if (!isX && !isDouyin) addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');
   for (const image of images) addCandidate(image.currentSrc || image.src, image.alt || image.title, 'image');
   {
     const ogVideo = meta('meta[property="og:video:secure_url"],meta[property="og:video:url"],meta[property="og:video"]');
     const ogType = meta('meta[property="og:video:type"]');
-    if (!isX && (ogType === 'video/mp4' || /\.mp4(?:$|\?)/i.test(ogVideo))) addCandidate(ogVideo, title, 'video');
-    for (const video of (platform ? post : document)?.querySelectorAll('video') || []) {
+    if (!isX && !isDouyin && (ogType === 'video/mp4' || /\.mp4(?:$|\?)/i.test(ogVideo))) addCandidate(ogVideo, title, 'video');
+    for (const video of (platform ? mediaRoot : document)?.querySelectorAll('video') || []) {
       if (!belongsToPost(video)) continue;
       addCandidate(video.poster, title + ' · 封面', 'image');
       addCandidate(video.currentSrc || video.src, title, 'video', video.poster);
+      if (isDouyin) continue; // Use the selected stream exposed by the player.
       for (const source of video.querySelectorAll('source[type="video/mp4"]')) addCandidate(source.src, title, 'video');
     }
-    for (const script of (isX ? [] : [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8))) {
+    for (const script of (isX || isDouyin ? [] : [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8))) {
       if (script.textContent.length > 200000) continue;
       try {
         const data = JSON.parse(script.textContent);
