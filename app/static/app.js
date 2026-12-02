@@ -2658,6 +2658,7 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     const canManage = ['owner', 'manager'].includes(details.access_role);
     $('#addProjectAsset').hidden = !canEdit;
     $('#projectInboxButton').hidden = !canEdit;
+    $('#projectEagleButton').hidden = !canEdit;
     $('#projectCaptureButton').hidden = !canEdit || !state.user?.id;
     $('#saveProjectSmartFolder').hidden = !canEdit;
     $('#createProjectFolder').hidden = !canEdit;
@@ -3038,6 +3039,7 @@ function renderProjectAssets() {
         ${canEditProjectAssets() ? '<button type="button" class="asset-drag-handle" draggable="true" aria-label="拖到项目文件夹" title="拖到项目文件夹">⠿</button>' : ''}
         </div>
         <div class="asset-card-body"><h3>${esc(item.title)}</h3><p>${esc(item.caption || item.file_name || '暂无内容描述')}</p><div class="asset-card-meta"><span class="asset-status-dot" style="--status-color:${assetStatusColor(item.status)}">${esc(assetStatusName(item.status))}</span><span>${item.open_comment_count ? `${fmtCount(item.open_comment_count)} 条待处理` : `${'★'.repeat(Number(item.rating || 0)) || '未评级'}`}</span></div>
+        ${canEditProjectAssets() && /\.eaglepack$/i.test(item.file_name || '') ? `<button class="secondary" type="button" data-parse-eagle="${item.version_id}">解析 Eagle 素材包</button>` : ''}
         ${item.tags?.length ? `<div class="project-asset-tags" title="${esc(item.tags.join('、'))}">${item.tags.slice(0, 3).map(tag => `<span>${esc(tag)}</span>`).join('')}${item.tags.length > 3 ? `<span>+${item.tags.length - 3}</span>` : ''}</div>` : ''}</div>
       </article>`).join('')
     : '<div class="empty-state"><b>没有符合条件的素材</b><p>调整筛选条件，或从浏览页添加素材。</p></div>';
@@ -4053,13 +4055,37 @@ async function openProjectInbox() {
     ].join('');
     $('#collectProjectInbox').disabled = Boolean(data.active_task);
     $('#collectProjectInbox').textContent = data.active_task ? '入库任务正在运行' : '扫描并收集入库文件';
-    const form = $('#eagleImportForm');
-    form.reset();
-    fillFolderSelect('#eagleImportForm [name=folder_id]', state.projectDetails?.folders || [], state.projectFolderId || null);
-    $('#eagleImportStatus').textContent = '';
     openModal($('#projectInboxModal'));
   } catch (error) { toast(error.message, true); }
 }
+
+function openEagleImport() {
+  if (!canEditProjectAssets()) return;
+  closeModal($('#projectInboxModal'));
+  $('#eagleImportForm').reset();
+  fillFolderSelect('#eagleImportForm [name=folder_id]', state.projectDetails?.folders || [], state.projectFolderId || null);
+  $('#eagleImportStatus').textContent = '';
+  openModal($('#eagleImportModal'));
+}
+
+async function parseStoredEagle(button) {
+  if (button.disabled || !canEditProjectAssets()) return;
+  button.disabled = true;
+  try {
+    if (!await confirmDialog({title:'解析 Eagle 素材包？', body:'素材将导入包所在的项目文件夹，原包会保留。', confirmText:'开始解析'})) return;
+    const result = await api(`/api/asset-versions/${button.dataset.parseEagle}/eagle-import`, {method:'POST'});
+    toast(result.existing ? '解析任务已在队列中' : '已提交解析，可在任务中心查看进度');
+    await loadTasks(true);
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; }
+}
+
+$('#projectAssets').addEventListener('contextmenu', event => {
+  const button = event.target.closest('[data-asset]')?.querySelector('[data-parse-eagle]');
+  if (!button) return;
+  event.preventDefault();
+  parseStoredEagle(button);
+});
 
 $('#eagleImportForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -4073,9 +4099,9 @@ $('#eagleImportForm').addEventListener('submit', async event => {
   button.disabled = true;
   try {
     const endpoint = `/api/projects/${projectId}/eagle-import${folderId ? `?folder_id=${encodeURIComponent(folderId)}` : ''}`;
-    await uploadOne(file, value => { status.textContent = `正在上传 ${Math.round(value * 100)}%`; }, endpoint);
+    const task = await uploadOne(file, value => { status.textContent = `正在上传 ${Math.round(value * 100)}%`; }, endpoint);
     form.elements.package.value = '';
-    status.textContent = '已提交导入。可在任务中心查看进度。';
+    status.textContent = `已提交导入，可在任务中心查看任务 #${task.task_id}。`;
     await loadTasks(true);
   } catch (error) { status.textContent = error.message; }
   finally { button.disabled = false; }
@@ -5237,6 +5263,8 @@ document.addEventListener('click', async event => {
     return openModal($('#folderModal'));
   }
   if (event.target.closest('#projectInboxButton')) return openProjectInbox();
+  if (event.target.closest('#projectEagleButton')) return openEagleImport();
+  if (event.target.closest('#inboxEagleButton')) return openEagleImport();
   if (event.target.closest('#collectProjectInbox')) {
     try {
       const result = await api(`/api/projects/${state.currentProjectId}/inbox/collect`, { method: 'POST' });
@@ -5288,6 +5316,8 @@ document.addEventListener('click', async event => {
     } catch (error) { toast(error.message, true); }
     return;
   }
+  const parseEagle = event.target.closest('[data-parse-eagle]');
+  if (parseEagle) return parseStoredEagle(parseEagle);
   const asset = event.target.closest('[data-asset]');
   if (asset && !event.target.closest('.project-asset-check, .asset-drag-handle')) return openAssetReview(asset.dataset.asset);
   const layout = event.target.closest('[data-asset-layout]');

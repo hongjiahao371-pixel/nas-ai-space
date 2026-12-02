@@ -37,7 +37,7 @@
 - 打开需要转码的视频时，项目审阅和客户外链会自动准备标准、720p、480p 三档画质，完成后自动显示。需要重新生成时可点「生成代理」。客户可以在播放器下方选择画质。水印支持文字和品牌标识，可调整位置和大小。选择文件水印时，视频各档画质和获准下载的副本都带水印。
 - 设计稿启用文件水印后，访客看到和下载的是压平为 JPEG 的带水印副本。适用于 PSD、PSB、PDF 兼容的 AI、可正常栅格化的 EPS 和自包含 SVG／SVGZ。
 - 「导出审阅」提供 PDF、Excel、CSV 和剪辑工具格式。发给客户的归档可以选择「对外可见」。剪辑导出前将起始时间码设成目标时间线的起点，并保持相同帧率。多个素材版本会分开导出并打包。 [Premiere XML 说明](https://helpx.adobe.com/premiere/desktop/organize-media/transfer-files/migrate-from-final-cut-pro-x.html) · [Resolve 标记导入说明](https://help.fnnas.com/articles/v1/seek/seek-comment-import)
-- 在「NAS 入库箱」里选择目标项目文件夹并上传 Eagle 导出的 `.eaglepack`，或将包投递到 NAS 入库目录后点击收集。带有相应元数据的素材会保留标签、描述、评级、颜色和目录分组。 [Eagle 导出说明](https://eagle.cool/support/article/does-an-exported-eaglepack-maintain-folder-structure-when-imported-to-another-computer)
+- 进入项目文件夹，点击「导入 Eagle 素材包」上传 Eagle 导出的 `.eaglepack`，或将包投递到 NAS 入库目录后点击收集。带有相应元数据的素材会保留标签、描述、评级、颜色和目录分组。 对于已经保存在项目内的包，可点击卡片的「解析 Eagle 素材包」或右键确认。结果进入原包所在的项目文件夹，重复解析同一版本会复用已导入的素材。 [Eagle 导出说明](https://eagle.cool/support/article/does-an-exported-eaglepack-maintain-folder-structure-when-imported-to-another-computer)
 - 审阅中可以预览相机 RAW 照片，包含 ORF、RAF、RW2 等。打开 MXF、DNxHD、可解码的 R3D 等专业视频会自动生成代理。BRAW 和 FFmpeg 无法读取的专业原片需要部署匹配的解码器，见 [生产部署说明](PRODUCTION.md#可选专业视频解码运行时)。
 - DOCX、PPTX 和 XLSX 自动生成 PDF 排版预览，可在素材详情、项目审阅和客户外链中查看。外链可设置是否允许下载原文件，也可生成带水印的 PDF 副本。排版取决于转换环境中的字体，特殊字体与复杂 Office 效果可能与桌面 Office 有差异。TXT、Markdown 和代码文件显示源文本。
 - 在 3D 审阅中可拖动旋转、切换线框、自动旋转和调整环境光。支持 OBJ、PLY、GLB、glTF、STL、3DS、3MF 和 FBX，外部贴图不随模型载入。LUT 预览支持 Cube、常见 17 点 3DL、含内嵌 LUT 的 Iridas Look，以及含 Cube 表头的文本 LUT。

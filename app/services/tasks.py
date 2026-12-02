@@ -147,6 +147,8 @@ class TaskManager:
 
     @staticmethod
     def _dedupe_scope(task_type: str, payload: dict[str, Any]) -> tuple[Any, ...]:
+        if task_type == "collect_project_inbox":
+            return task_type, payload.get("project_id"), payload.get("eagle_version_id"), payload.get("source_revision"), payload.get("folder_id"), payload.get("eagle_upload"), payload.get("user_id")
         if task_type == "index_pending":
             return (
                 task_type,
@@ -382,6 +384,8 @@ class TaskManager:
                             lambda value, text: self.database.update_task(task_id, value, text),
                             lambda: self.database.is_task_cancelled(task_id),
                             eagle_upload=payload.get("eagle_upload"),
+                            eagle_version_id=payload.get("eagle_version_id"),
+                            source_revision=payload.get("source_revision"),
                             folder_id=payload.get("folder_id"),
                         )
                     index_message = await self._index_file_ids(

@@ -3,6 +3,10 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.14.3] - 2026-12-02
+
+- 项目文件夹提供 Eagle 素材包导入入口。已上传的素材包可通过卡片按钮或右键在所在目录解析。
+
 ## [1.14.2] - 2026-12-02
 
 - 新建项目默认仅授权成员可见。管理员可在创建时勾选全员可见，也可在项目成员页更改范围。

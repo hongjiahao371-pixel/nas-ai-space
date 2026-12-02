@@ -26,6 +26,7 @@ from PIL import Image, ImageOps
 
 from app.config import Settings
 from app.services.local_ai import LocalAIClient
+from app.services.scanner import indexed_source_path
 from app.services.vectors import VectorStore
 
 logger = logging.getLogger(__name__)
@@ -302,14 +303,7 @@ class MultimodalService:
         return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
     def source_path(self, file: dict) -> Path:
-        path = Path(file["path"]).resolve()
-        roots = (*self.settings.scan_roots, self.settings.upload_root)
-        if not any(path.is_relative_to(root.resolve()) for root in roots):
-            raise ValueError("素材路径不在允许的资料目录内")
-        stat = path.stat()
-        if not path.is_file() or stat.st_mtime_ns != int(file["mtime_ns"]) or stat.st_size != int(file["size"]):
-            raise ValueError("素材已变化，等待目录重新扫描")
-        return path
+        return indexed_source_path(self.settings, file)
 
     @staticmethod
     def image_input(path: Path) -> dict:

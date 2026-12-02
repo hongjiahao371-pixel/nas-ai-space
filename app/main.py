@@ -585,7 +585,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.14.2",
+    version="1.14.3",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -5635,6 +5635,31 @@ async def upload_file(
         {"name": destination.name, "size": stat.st_size, "task_id": task_id},
     )
     return {"file": _public_file(state.database.get_file(file_id) or {}), "task_id": task_id}
+
+
+@app.post("/api/asset-versions/{version_id}/eagle-import", status_code=202)
+async def parse_project_eaglepack(version_id: int, principal: Auth) -> dict[str, Any]:
+    from app.services.ingest import project_eagle_source
+
+    _version_context(version_id, principal, EDIT_ROLES)
+    user_id = principal.get("user_id")
+    try:
+        version, source, revision = project_eagle_source(state.database, settings, version_id, user_id)
+        if not zipfile.is_zipfile(source):
+            raise ValueError("无法读取 Eaglepack 压缩包")
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, "原文件无法读取" if isinstance(exc, OSError) else str(exc)) from exc
+    task_id, existing = await state.tasks.submit_unique(
+        "collect_project_inbox",
+        {"project_id": version["project_id"], "folder_id": version["folder_id"], "eagle_version_id": version_id,
+         "source_revision": revision, "user_id": user_id},
+        priority=9, user_id=user_id,
+    )
+    if not existing:
+        _audit(principal, "project.eagle.parse", "asset_version", str(version_id), {"task_id": task_id})
+    return {"task_id": task_id, "existing": existing}
 
 
 @app.post("/api/projects/{project_id}/eagle-import", status_code=202)

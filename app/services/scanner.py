@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from app.config import Settings
 from app.database import Database
 
 
@@ -30,10 +31,21 @@ TEXT_DOCUMENT_EXTENSIONS = {
     ".go", ".rs", ".php", ".sh", ".sql", ".srt", ".ass", ".vtt",
 }
 DOCUMENT_EXTENSIONS = TEXT_DOCUMENT_EXTENSIONS | {".pdf", ".docx", ".pptx", ".xlsx", ".epub", ".cdr", ".idml", ".indd"}
-ARCHIVE_EXTENSIONS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"}
+ARCHIVE_EXTENSIONS = {".eaglepack", ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"}
 # 3D 模型归 other：不生成缩略图、不抽取文本，预览由前端审阅页按扩展名处理
 MODEL_EXTENSIONS = {".obj", ".ply", ".glb", ".gltf", ".stl", ".3ds", ".3mf", ".fbx", ".pcd", ".xyz", ".vtk", ".vtp", ".amf", ".dae", ".mtl", ".usd", ".usda", ".usdc", ".usdz", ".step", ".stp", ".iges", ".igs", ".brep", ".brp", ".3dm", ".ifc", ".dxf", ".dwg", ".blend"}
 IGNORED_NAMES = {"@eaDir", ".snapshot", ".recycle", "#recycle", "$RECYCLE.BIN", ".Trash", ".Trashes", ".AppleDouble", ".nasAIProxy", ".seekProxy"}
+
+
+def indexed_source_path(settings: Settings, file: dict) -> Path:
+    path = Path(file["path"]).resolve()
+    roots = (*settings.scan_roots, settings.upload_root)
+    if not any(path.is_relative_to(root.resolve()) for root in roots):
+        raise ValueError("素材路径不在允许的资料目录内")
+    stat = path.stat()
+    if not path.is_file() or stat.st_mtime_ns != int(file["mtime_ns"]) or stat.st_size != int(file["size"]):
+        raise ValueError("素材已变化，等待目录重新扫描")
+    return path
 
 
 def file_kind(extension: str) -> str:
