@@ -24,7 +24,7 @@
 | 媒体库播放与 VCD | 两类 DAT 视频与 AIFF 在三个入口完成真实播放、定位及原件验证；NEV／CRM 识别和失败路径已验收 | [v1.14.5 验收](ACCEPTANCE-v1.14.5.md)，新的佳能 C70 原片检查见[逐项验收](ACCEPTANCE-canon-raw-preview.md) |
 | 版本管理快捷操作 | 已支持右键添加、本机上传、库内选择、鼠标／触摸拖动及按钮排序 | [v1.14.4 正式验收](ACCEPTANCE-v1.14.4.md) |
 
-当前交付采用 v1.14.5 正式服务和 0.7.0 独立采集扩展。上传队列已用相同服务版本在 Chromium 和 Firefox 核对原件。[上传队列验收](ACCEPTANCE-clipper-0.7.0.md)
+当前交付采用 v1.14.5 正式服务和 0.8.0 独立采集扩展。Chromium 和 Firefox 均用相同服务版本逐项核对了原件、不同标签和提示词，并验证本地下载。[逐项验收](ACCEPTANCE-clipper-0.8.0.md)
 
 抖音作品识别已在两个浏览器验证，原件入库用自制 MP4 核对。尼康 Z 8 相机代理已在三个网页入口验收，Resolve 已直接渲染 NEV。[实测记录](ACCEPTANCE-nikon-camera-proxy.md)
 

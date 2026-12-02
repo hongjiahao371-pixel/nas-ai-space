@@ -11,3 +11,9 @@
 .upload-row button, .upload-row a { justify-self: start; min-height: 24px; padding: 2px 6px; font-size: 12px; }
 .upload-row [data-status="saved"] { color: #176444; }
 .upload-row [data-status="failed"], .upload-row [data-status="unknown"] { color: #884522; }
+
+.candidate-choice { display: flex; flex-direction: column; gap: 0; cursor: pointer; }
+.candidate:not(.selected) .candidate-tags { display: none; }
+.candidate-tags { padding: 0 9px 9px; margin-top: auto; color: #41536b; }
+.candidate-tags textarea { min-height: 32px; padding: 5px 7px; font-weight: 400; }
+.upload-links { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }

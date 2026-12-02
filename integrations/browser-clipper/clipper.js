@@ -12,6 +12,8 @@ let connection,pending,pageMaterials,sourceReference,busy=false,stopRequested=fa
 let preferences={destination:'local',metadata:true,tags:[],folderId:null};
 let selected=new Set();
 const itemPrompts=new Map();
+const itemTags=new Map();
+let draftPage=null;
 let commonPrompt='',promptItemUrl=null,contextLoaded=false;
 const say=message=>{status.textContent=message;};
 const captureError=error=>/activeTab|<all_urls>/i.test(error.message)?'网页已重新载入，请回到原网页，点击扩展图标后重新截图。':error.message;
@@ -132,11 +134,29 @@ function updateSelection() {
 }
 function rememberPrompt() {
   const value=$('#promptText').value.trim();
-  if(promptItemUrl){if(value)itemPrompts.set(promptItemUrl,value);else itemPrompts.delete(promptItemUrl);}else commonPrompt=value;
+  if (promptItemUrl) itemPrompts.set(promptItemUrl,value);
+  else commonPrompt=value;
+  $('#copyPrompt').disabled=busy||!value;
+}
+function promptFor(url) {
+  const pagePrompt=batch.elements.include_prompt.checked ? pageMaterials?.prompt : '';
+  return itemPrompts.get(url) ?? (commonPrompt || pagePrompt || '');
 }
 function syncPromptSelection() {
-  rememberPrompt();promptItemUrl=selected.size===1?[...selected][0]:null;
-  $('#promptText').value=promptItemUrl?(itemPrompts.get(promptItemUrl)??commonPrompt):commonPrompt;
+  promptItemUrl=selected.size===1?[...selected][0]:null;
+  $('#promptText').value=promptFor(promptItemUrl);
+  $('#copyPrompt').disabled=busy||!$('#promptText').value.trim();
+}
+async function copyPrompt() {
+  const field=$('#promptText');
+  if (!field.value.trim()) return;
+  try {
+    await navigator.clipboard.writeText(field.value);
+    say('提示词已复制。');
+  } catch {
+    field.focus();field.select();
+    say('已选中提示词，可按 Ctrl+C 或 ⌘C 复制。');
+  }
 }
 function modelSettings() {
   return {provider:$('#promptProvider').value,endpoint:$('#promptEndpoint').value.trim(),model:$('#promptModel').value.trim(),preference:$('#promptPreference').value.trim()};
@@ -170,7 +190,8 @@ function renderCandidates() {
   const container=$('#candidates');container.replaceChildren();
   const visible=visibleItems();
   for (const item of visible) {
-    const label=document.createElement('label');label.className='candidate';label.dataset.url=item.url;
+    const card=document.createElement('div');card.className='candidate';card.dataset.url=item.url;
+    const label=document.createElement('label');label.className='candidate-choice';
     const input=document.createElement('input');input.type='checkbox';input.name='candidate';input.value=item.url;input.checked=selected.has(item.url);
     input.disabled=busy;
     input.setAttribute('aria-label','选择 '+item.name);
@@ -191,11 +212,25 @@ function renderCandidates() {
     } else {const empty=document.createElement('span');empty.className='placeholder';empty.textContent='视频';label.append(empty);}
     const name=document.createElement('span');name.className='name';name.textContent=item.name;name.title=item.name;
     const kind=document.createElement('span');kind.className='type';kind.textContent=({image:'图片',video:'视频',svg:'SVG'}[item.kind]||'素材')+' · '+new URL(item.url).hostname;
-    label.append(name,kind);container.append(label);
+    label.append(name,kind);
+    const tagLabel=document.createElement('label');tagLabel.className='candidate-tags';tagLabel.textContent='此项追加标签';
+    const tags=document.createElement('textarea');tags.rows=1;tags.maxLength=900;
+    tags.setAttribute('aria-label',item.name+' 的追加标签');tags.placeholder='多个标签用逗号分隔';
+    tags.value=itemTags.get(item.url)||'';tags.disabled=busy;
+    tags.addEventListener('input',()=>{
+      if (tags.value.trim()) itemTags.set(item.url,tags.value);
+      else itemTags.delete(item.url);
+    });
+    tagLabel.append(tags);card.append(label,tagLabel);container.append(card);
   }
   updateSelection();
 }
 async function collect(tab,merge=false) {
+  if (draftPage!==tab.url) {
+    itemTags.clear();itemPrompts.clear();
+    if (draftPage!==null) {commonPrompt='';batch.elements.include_prompt.checked=false;}
+    draftPage=tab.url;
+  }
   if(!merge) {
     pageMaterials=null;selected.clear();lastSelected=null;$('#promptOption').hidden=true;renderCandidates();
   }
@@ -292,11 +327,16 @@ async function refreshUploads() {
       const url = new URL(webUrl(row.endpoint).origin);
       const params = new URLSearchParams({project:String(row.projectId)});
       if (row.folderId) params.set('folder',String(row.folderId));
-      if (row.status==='saved' && row.assetId) params.set('asset',String(row.assetId));
-      url.hash = 'project?'+params;
-      const link = document.createElement('a');
-      link.textContent = row.status==='saved' ? '查看素材' : '打开目标文件夹';
-      link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; li.append(link);
+      const actions=document.createElement('span');actions.className='upload-links';
+      function appendLink(label) {
+        url.hash='project?'+params;
+        const link=document.createElement('a');link.href=url.href;link.textContent=label;
+        link.target='_blank';link.rel='noopener noreferrer';actions.append(link);
+      }
+      if (row.status==='saved' && row.assetId) {
+        params.set('asset',String(row.assetId));appendLink('查看素材');params.delete('asset');
+      }
+      appendLink(row.folderId ? '打开目标文件夹' : '打开项目');li.append(actions);
     }
     return li;
   });
@@ -318,17 +358,21 @@ async function saveSelection(event) {
   submitting = true;
   setBusy(true);
   try {
-    const origins=items.flatMap(item=>permission(webUrl(item.url)).origins);
+    const options=currentOptions(),target=connection&&{...connection},materials=pageMaterials;
+    const batchItems=items.map(item=>{
+      try {
+        const tags=parseTags([...options.tags,itemTags.get(item.url)||''].join('，'));
+        return {...item,tags,prompt:promptFor(item.url)};
+      } catch(error) {throw new Error(item.name+'：'+error.message);}
+    });
+    const origins=batchItems.flatMap(item=>permission(webUrl(item.url)).origins);
     await grantSave(origins);
     if(await openWorkbench('batch')) return;
-    const options=currentOptions(),target=connection&&{...connection},materials=pageMaterials;
-    rememberPrompt();
-    const prompt=$('#promptText').value.trim()||(batch.elements.include_prompt.checked?materials.prompt:'');
     if (options.destination==='nas') {
       setBusy(true);
-      await NASUploadQueue.enqueue(target, options, items.map(item => ({
+      await NASUploadQueue.enqueue(target, options, batchItems.map(item => ({
         url:item.url, title:item.name, kind:item.kind, page:materials.url,
-        prompt:itemPrompts.get(item.url)??prompt, author:materials.author,
+        prompt:item.prompt, tags:item.tags, author:materials.author,
       })));
       items.forEach(item=>selected.delete(item.url));
       $('#uploads').open=true;
@@ -337,13 +381,13 @@ async function saveSelection(event) {
       return;
     }
     setBusy(true,true);const failures=[];let saved=0;
-    for(const [index,item] of items.entries()) {
+    for(const [index,item] of batchItems.entries()) {
       if(stopRequested) break;
       say(`正在保存 ${index+1} / ${items.length}：${item.name}`);
       try {
         const response=await fetch(item.url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)});
         const media=await readMedia(response,item.kind);
-        await saveMedia(target,options,media,item.name,materials.url,itemPrompts.get(item.url)??prompt,item.kind,materials.author);
+        await saveMedia(target,{...options,tags:item.tags},media,item.name,materials.url,item.prompt,item.kind,materials.author);
         selected.delete(item.url);saved++;
       } catch(error){failures.push(`${item.name}：${error.message}`);}
     }
@@ -405,6 +449,8 @@ $('#capture').addEventListener('click',captureVisibleOrPending);
 $('#fullPage').addEventListener('click',fullPage);
 $('#generatePrompt').addEventListener('click',generatePrompt);
 $('#promptText').addEventListener('input',rememberPrompt);
+$('#copyPrompt').addEventListener('click',copyPrompt);
+batch.elements.include_prompt.addEventListener('change',syncPromptSelection);
 for(const id of ['#promptProvider','#promptEndpoint','#promptModel','#promptPreference'])$(id).addEventListener('change',()=>{
   showModelSettings();extension.storage.local.set({promptSettings:modelSettings()}).catch(error=>say(error.message));
 });

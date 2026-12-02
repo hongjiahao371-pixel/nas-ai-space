@@ -60,7 +60,7 @@ globalThis.NASUploadQueue = (() => {
         request.onsuccess = () => {
           ids.push(request.result);
           payloads.add({key, media:item.media, url:item.url, page:sourcePage(item.page),
-            author:item.author || '', prompt:item.prompt || '', tags:options.tags || []}, request.result);
+            author:item.author || '', prompt:item.prompt || '', tags:item.tags ?? options.tags ?? []}, request.result);
         };
       }
       done(ids);

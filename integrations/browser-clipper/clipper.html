@@ -34,10 +34,11 @@
   </div>
   <p class="hint">快捷键 Alt/Option + Shift + 1 拖图，2 框选，4 批量。整页截图时可按 Esc 取消。</p>
   <div class="metadata">
-    <label>标签<input id="tags" placeholder="例如：产品摄影，暖色调" maxlength="900"></label>
+    <label>通用标签<input id="tags" placeholder="例如：产品摄影，暖色调" maxlength="900"></label>
     <label>提示词（可选）<textarea id="promptText" rows="2" maxlength="400" placeholder="可自行填写，也可保存网页标示的提示词"></textarea></label>
     <label id="metadataOption" class="check"><input id="saveMetadata" type="checkbox" checked>同时保存来源、标签和提示词说明文件</label>
     <div class="prompt-actions">
+      <button id="copyPrompt" type="button" disabled>复制提示词</button>
       <button id="generatePrompt" type="button" disabled>为所选图片生成提示词</button>
       <span class="hint">选择一张图片后生成，可修改后保存。生成结果仅关联该图片。</span>
     </div>
