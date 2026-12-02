@@ -25,7 +25,7 @@ from app.services.ingest import collect_project_inbox
 from app.services.local_ai import LocalAIClient
 from app.services.albums import analyze_events, analyze_places
 from app.services.organizer import analyze_duplicates, analyze_similar
-from app.services.proxy import generate_look_preview, generate_proxy
+from app.services.proxy import generate_library_proxy, generate_look_preview, generate_proxy
 from app.services.productivity import ProductivityService
 from app.services.scanner import scan_library
 from app.services.share_cloud_cache import ShareCloudCache
@@ -159,6 +159,8 @@ class TaskManager:
             return task_type, tuple(sorted({int(value) for value in payload.get("file_ids", [])}))
         if task_type == "share_watermark":
             return task_type, payload.get("share_id"), payload.get("version_id"), payload.get("key")
+        if task_type == "library_media_proxy":
+            return task_type, payload.get("file_id"), payload.get("source_revision")
         if task_type == "office_preview":
             identifier = ("file", payload["file_id"]) if payload.get("file_id") else ("version", payload.get("version_id"))
             return task_type, identifier, payload.get("source_revision", "")
@@ -330,6 +332,13 @@ class TaskManager:
                         lambda: self.database.is_task_cancelled(task_id),
                     )
                     message = "剪辑代理已生成并完成媒体属性校验"
+                elif task["type"] == "library_media_proxy":
+                    payload = task["payload"]
+                    await asyncio.to_thread(
+                        generate_library_proxy, self.settings, self.database.get_file(int(payload["file_id"])),
+                        payload["source_revision"], lambda: self.database.is_task_cancelled(task_id),
+                    )
+                    message = "媒体库播放预览已生成"
                 elif task["type"] == "generate_proxy":
                     result = await asyncio.to_thread(
                         generate_proxy,

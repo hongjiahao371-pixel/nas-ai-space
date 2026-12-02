@@ -203,6 +203,7 @@ const taskTitle = task => ({
   analyze_events: '整理事件相册',
   repair_index: '修复部分 AI 索引',
   generate_proxy: '生成审阅代理媒体',
+  library_media_proxy: '生成媒体库播放预览',
   office_preview: '生成文档排版预览',
   share_cloud_cache: '准备交付视频云缓存',
   project_nas_sync: '同步项目 NAS 目录',
@@ -2312,7 +2313,7 @@ async function openFileViewer(fileId, matchTime = null) {
   try {
     const [details, ticket] = await Promise.all([
       api(`/api/files/${fileId}`),
-      api(`/api/files/${fileId}/ticket?include_document_preview=true`, { method: 'POST' }),
+      api(`/api/files/${fileId}/ticket?include_document_preview=true&prepare_media_preview=true`, { method: 'POST' }),
     ]);
     if (request !== fileViewerRequest || !modal.classList.contains('open')) return;
     state.currentFile = details;
@@ -2355,10 +2356,12 @@ async function openFileViewer(fileId, matchTime = null) {
     if (ticket.preview_format === 'pdf') {
       $('#filePreview').innerHTML = layoutPreviewMarkup(ticket.preview_url, details.name);
     } else if (ticket.preview_status === 'processing') {
-      $('#filePreview').innerHTML = '<div class="empty-state"><b>正在准备排版预览</b></div>';
+      $('#filePreview').innerHTML = `<div class="empty-state"><b>${ticket.document_preview ? '正在准备排版预览' : '正在准备播放预览'}</b></div>`;
       setTimeout(() => {
-        if (request === fileViewerRequest && modal.classList.contains('open')) openFileViewer(fileId).catch(error => toast(error.message, true));
+        if (request === fileViewerRequest && modal.classList.contains('open')) openFileViewer(fileId, matchTime).catch(error => toast(error.message, true));
       }, 2500);
+    } else if (ticket.preview_status === 'error' && ['video', 'audio'].includes(details.kind)) {
+      $('#filePreview').innerHTML = '<div class="empty-state"><b>暂时无法生成播放预览</b><p>可下载原文件，或在任务中心查看转换详情。</p></div>';
     } else if (ticket.document_preview) {
       $('#filePreview').innerHTML = renderDocumentPreview(ticket.document_preview, ticket.url);
     } else if (MODEL_PREVIEW_PATTERN.test(details.name||'')) {
@@ -2374,14 +2377,14 @@ async function openFileViewer(fileId, matchTime = null) {
         ? '<div class="empty-state">当前文件无法生成图片预览。</div>'
         : `<img src="${esc(ticket.preview_url || ticket.url)}" alt="${esc(details.name)}">`;
     } else if (details.kind === 'video') {
-      $('#filePreview').innerHTML = `<video controls preload="metadata" src="${esc(ticket.url)}"></video>`;
+      $('#filePreview').innerHTML = `<video controls preload="metadata" src="${esc(ticket.preview_url || ticket.url)}"></video>`;
       const video = $('#filePreview video');
       if (matchTime != null && Number.isFinite(Number(matchTime))) video.addEventListener('loadedmetadata', () => { video.currentTime = Number(matchTime); }, { once: true });
       $('#videoMoments').hidden = false;
       $('#videoMomentQuery').value = state.searchQuery || '';
       loadVideoMoments(fileId, $('#videoMomentQuery').value);
     } else if (details.kind === 'audio') {
-      $('#filePreview').innerHTML = `<div class="audio-preview">${icon('audio')}<audio controls src="${esc(ticket.url)}"></audio></div>`;
+      $('#filePreview').innerHTML = `<div class="audio-preview">${icon('audio')}<audio controls src="${esc(ticket.preview_url || ticket.url)}"></audio></div>`;
     } else if (details.mime_type === 'application/pdf') {
       $('#filePreview').innerHTML = `<iframe src="${esc(ticket.url)}" title="${esc(details.name)}"></iframe>`;
     } else {

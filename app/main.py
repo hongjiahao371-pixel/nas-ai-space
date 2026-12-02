@@ -45,7 +45,7 @@ from app.services.ingest import project_inbox
 from app.services.local_ai import LocalAIClient
 from app.services.look_files import LUT_EXTENSIONS
 from app.services.productivity import ARTIFACT_TYPES, ProductivityService
-from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path, needs_browser_proxy, needs_browser_audio_proxy
+from app.services.proxy import LOW_BITRATE_PROFILES, library_proxy_path, low_bitrate_path, needs_browser_proxy, needs_browser_audio_proxy
 from app.services.recycle import RecycleBin
 from app.services.review_interchange import export_review_markers
 from app.services.review_reports import REVIEW_COLUMNS, review_pdf, review_prompt, review_report_row, review_workbook
@@ -56,7 +56,7 @@ from app.services.integration_keys import create_key, public_keys, resolve_key, 
 from app.services.watcher import LibraryWatcher
 from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
-from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind
+from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
 from app.services.share_watermarks import watermark_copy
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
@@ -586,7 +586,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.14.4",
+    version="1.14.5",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -1118,7 +1118,7 @@ async def _prepare_asset_preview(version: dict, user_id: int | None) -> dict:
         compatible = needs_browser_audio_proxy if version["kind"] == "audio" else needs_browser_proxy
         if not await asyncio.to_thread(compatible, source):
             return {}
-        task_type = "generate_proxy"
+        task_type = "generate_proxy" if version.get("id") is not None else "library_media_proxy"
     else:
         return {}
     info = source.stat()
@@ -1133,6 +1133,15 @@ async def _prepare_asset_preview(version: dict, user_id: int | None) -> dict:
         scope = """coalesce(json_extract(payload_json,'$.file_id'),
             (SELECT file_id FROM asset_versions
              WHERE id=json_extract(tasks.payload_json,'$.version_id')))"""
+        identifier_value = file["id"]
+    elif task_type == "library_media_proxy":
+        if revision != f"{file['size']}:{file['mtime_ns']}":
+            return {"preview_status": "error"}
+        cached = library_proxy_path(settings, file, revision)
+        if cached.is_file():
+            return {"library_proxy": str(cached)}
+        payload["file_id"] = file["id"]
+        scope = "json_extract(payload_json,'$.file_id')"
         identifier_value = file["id"]
     else:
         scope = "json_extract(payload_json,'$.version_id')"
@@ -5115,7 +5124,8 @@ def file_content(file_id: int, principal: Auth) -> FileResponse:
 
 
 @app.post("/api/files/{file_id}/ticket")
-async def media_ticket(file_id: int, principal: Auth, include_document_preview: bool = False) -> dict[str, Any]:
+async def media_ticket(file_id: int, principal: Auth, include_document_preview: bool = False,
+                       prepare_media_preview: bool = False) -> dict[str, Any]:
     row = _visible_file(file_id, principal)
     if not Path(row["path"]).is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -5133,6 +5143,13 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
             result["preview_url"] = _workspace_ticket(str(preview), "image/jpeg", Path(row["name"]).stem + ".jpg")
         except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError):
             result["preview_unavailable"] = True
+    elif prepare_media_preview and row["kind"] in {"video", "audio"}:
+        preparation = await _prepare_asset_preview({"file_id": file_id, "kind": row["kind"]}, principal.get("user_id"))
+        if cached := preparation.get("library_proxy"):
+            mime = "video/mp4" if row["kind"] == "video" else "audio/mp4"
+            result["preview_url"] = _workspace_ticket(cached, mime, Path(row["name"]).stem + Path(cached).suffix)
+        else:
+            result.update(preparation)
     elif include_document_preview and Path(row["path"]).suffix.lower() in DOCUMENT_PREVIEW_EXTENSIONS:
         result["document_preview"] = document_preview(Path(row["path"]))
         if Path(row["path"]).suffix.lower() in LAYOUT_EXTENSIONS:
@@ -5608,14 +5625,15 @@ async def upload_file(
     relative_path = str(destination.relative_to(settings.upload_root))
     extension = destination.suffix.lower()
     try:
+        kind = file_kind(extension, destination)
         file_id, _ = state.database.upsert_file({
             "library_id": int(library["id"]),
             "path": str(destination),
             "relative_path": relative_path,
             "name": destination.name,
             "extension": extension,
-            "kind": file_kind(extension),
-            "mime_type": mimetypes.guess_type(destination.name)[0] or "application/octet-stream",
+            "kind": kind,
+            "mime_type": file_mime(destination, kind),
             "size": stat.st_size,
             "mtime_ns": stat.st_mtime_ns,
             "inode": getattr(stat, "st_ino", 0),

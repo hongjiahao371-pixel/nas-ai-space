@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from typing import Any, Callable
 from app.config import Settings
 from app.database import Database
 from app.services.braw import braw_proxy
+from app.services.scanner import indexed_source_path
 from app.services.hardware import detect_hardware, ffmpeg_input_args
 from app.services.look_files import LUT_EXTENSIONS, prepare_lut
 
@@ -96,7 +98,7 @@ def _video_command(source: Path, destination: Path, hardware: bool) -> list[str]
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
     if hardware:
         command.extend(ffmpeg_input_args())
-    if source.suffix.lower() in {".r3d", ".xocn"}:
+    if source.suffix.lower() in {".r3d", ".xocn", ".nev", ".crm"}:
         command.extend(["-xerror", "-err_detect", "explode"])
     command.extend([
         "-i", str(source),
@@ -126,7 +128,7 @@ def _video_command(source: Path, destination: Path, hardware: bool) -> list[str]
 def _decode_professional_source(settings: Settings, source: Path, staged: Path, cancelled: Callable[[], bool]) -> None:
     adapter = shutil.which(settings.pro_video_decoder) if settings.pro_video_decoder else None
     if not adapter:
-        raise RuntimeError("当前解码器无法读取此专业视频。X-OCN 或部分 RED RAW 需要配置兼容的授权解码器")
+        raise RuntimeError(f"当前解码器无法读取 {source.suffix.upper()} 视频。请配置兼容的专业视频解码器，或上传相机生成的播放代理。")
     destination = staged.with_name("decoded-source.mov")
     deadline = time.monotonic() + 7200
     with subprocess.Popen([adapter, str(source.resolve()), str(destination)],
@@ -160,7 +162,7 @@ def _render_video_proxy(settings: Settings, source: Path, staged: Path, cancelle
         try:
             _run(_video_command(source, staged, hardware=False))
         except (RuntimeError, subprocess.SubprocessError) as exc:
-            if source.suffix.lower() not in {".r3d", ".mxf"}:
+            if source.suffix.lower() not in {".r3d", ".mxf", ".nev", ".crm"}:
                 raise
             if source.suffix.lower() == ".r3d" and _complete_r3d_proxy(source, staged, str(exc)):
                 return
@@ -217,6 +219,42 @@ def _look_video_command(source: Path, lut: Path, destination: Path, hardware: bo
         str(destination),
     ])
     return command
+
+
+def _render_audio_proxy(source: Path, staged: Path) -> None:
+    _run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+        "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "48000", "-c:a", "aac",
+        "-b:a", "160k", "-movflags", "+faststart", str(staged),
+    ])
+
+
+def library_proxy_path(settings: Settings, file: dict, source_revision: str) -> Path:
+    digest = hashlib.sha256(source_revision.encode()).hexdigest()
+    suffix = ".mp4" if file["kind"] == "video" else ".m4a"
+    return settings.cache_dir / "library-media" / str(int(file["id"])) / (digest + suffix)
+
+
+def generate_library_proxy(settings: Settings, file: dict | None, revision: str, cancelled: Callable[[], bool]) -> None:
+    if not file or file["kind"] not in {"video", "audio"}:
+        raise ValueError("可预览的音视频文件不存在")
+    if revision != f"{file['size']}:{file['mtime_ns']}":
+        raise ValueError("原文件已更新，请重新打开预览")
+    source = indexed_source_path(settings, file)
+    target = library_proxy_path(settings, file, revision)
+    if target.is_file():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".render-", dir=target.parent) as work:
+        staged = Path(work) / target.name
+        if file["kind"] == "video":
+            _render_video_proxy(settings, source, staged, cancelled)
+        else:
+            _render_audio_proxy(source, staged)
+        if cancelled():
+            raise InterruptedError
+        indexed_source_path(settings, file)
+        staged.replace(target)
 
 
 def generate_proxy(
@@ -289,11 +327,7 @@ def generate_proxy(
             # the original file and its channel layout remain untouched.
             with tempfile.TemporaryDirectory(prefix=".proxy-", dir=target) as work:
                 staged = Path(work) / proxy.name
-                _run([
-                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-i", str(source), "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "48000",
-                    "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(staged),
-                ])
+                _render_audio_proxy(source, staged)
                 if cancelled():
                     raise InterruptedError
                 staged.replace(proxy)

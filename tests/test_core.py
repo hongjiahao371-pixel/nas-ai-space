@@ -2264,6 +2264,62 @@ class APITests(unittest.TestCase):
             self.assertEqual(self.client.get(version["media_url"]).status_code, 403)
         state.workspaces.delete_project(project["id"])
 
+    def test_vcd_rescan_preserves_asset_and_invalidates_changed_video(self) -> None:
+        folder = SCAN_ROOT / f"vcd-{time.time_ns()}"
+        folder.mkdir()
+        source = folder / "track.DAT"
+        source.write_bytes(b"generic data")
+        library = state.database.create_library("VCD", str(folder))
+        def scan():
+            scan_library(state.database, library, lambda *_: None, lambda: False)
+            return state.database.fetchone("SELECT * FROM files WHERE path=?", (str(source.resolve()),))
+        file = scan()
+        self.assertEqual(file["kind"], "other")
+        project = state.workspaces.create_project("VCD", "", "#7c8cff", None)
+        asset = state.workspaces.create_asset(project["id"], file, None, "留存标题", None)
+        version_id = asset["cover_version_id"]
+        source.write_bytes(bytes.fromhex("000001ba") + bytes(24) + bytes.fromhex("000001b316012013"))
+        found = scan()
+        self.assertEqual((found["id"], found["kind"], found["mime_type"]), (file["id"], "video", "video/mpeg"))
+        self.assertEqual(state.workspaces.version(version_id)["kind"], "video")
+        state.database.execute("UPDATE asset_versions SET proxy_path='/old', notes='原有备注' WHERE id=?", (version_id,))
+        source.write_bytes(b"RIFF" + bytes(4) + b"CDXA" + bytes(32))
+        self.assertEqual(scan()["kind"], "other")
+        version = state.workspaces.version(version_id)
+        self.assertEqual((version["kind"], version["proxy_path"], version["notes"]), ("other", "", "原有备注"))
+        state.workspaces.delete_project(project["id"])
+
+    def test_library_media_preview_reuses_revision_and_preserves_original(self) -> None:
+        from app.services.proxy import library_proxy_path
+        folder = SCAN_ROOT / f"library-preview-{time.time_ns()}"
+        folder.mkdir()
+        source = folder / "clip.aiff"
+        source.write_bytes(b"audio queue fixture")
+        library = state.database.create_library("资料库音视频", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        file = state.database.fetchone("SELECT * FROM files WHERE path=?", (str(source.resolve()),))
+        url = f"/api/files/{file['id']}/ticket"
+        preview = url + "?prepare_media_preview=true"
+        with patch.object(state.tasks, "_enqueue", new=AsyncMock()) as enqueue:
+            self.assertNotIn("preview_status", self.client.post(url).json())
+            for _ in range(2):
+                self.assertEqual(self.client.post(preview).json()["preview_status"], "processing")
+            self.assertEqual(enqueue.await_count, 1)
+            state.database.execute("UPDATE tasks SET status='failed' WHERE id=?", (enqueue.await_args.args[2],))
+            self.assertEqual(self.client.post(preview).json()["preview_status"], "error")
+            path = library_proxy_path(settings, file, f"{file['size']}:{file['mtime_ns']}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"cached listening copy")
+            ticket = self.client.post(preview).json()
+            self.assertEqual(self.client.get(ticket["preview_url"]).content, path.read_bytes())
+            self.assertEqual(self.client.get(ticket["url"]).content, source.read_bytes())
+            source.write_bytes(b"updated audio source")
+            self.assertNotIn("preview_url", self.client.post(preview).json())
+            scan_library(state.database, library, lambda *_: None, lambda: False)
+            self.assertEqual(self.client.post(preview).json()["preview_status"], "processing")
+            self.assertEqual(enqueue.await_count, 2)
+            state.database.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (enqueue.await_args.args[2],))
+
     def test_unsupported_audio_automatically_queues_one_shared_proxy(self) -> None:
         folder = SCAN_ROOT / f"audio-preview-{time.time_ns()}"
         folder.mkdir()

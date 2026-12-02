@@ -21,7 +21,7 @@ RAW_IMAGE_EXTENSIONS = {
 IMAGE_EXTENSIONS.update(SVG_EXTENSIONS | RAW_IMAGE_EXTENSIONS | {".jpe", ".apng", ".hif", ".jp2", ".jpx", ".jxl", ".ico", ".icns"})
 VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts", ".m2ts", ".flv", ".wmv",
-    ".mxf", ".braw", ".r3d", ".xocn", ".dnxhd", ".dnxhr", ".f4v", ".asf", ".3gp", ".3g2",
+    ".mxf", ".crm", ".nev", ".braw", ".r3d", ".xocn", ".dnxhd", ".dnxhr", ".f4v", ".asf", ".3gp", ".3g2",
     ".mpg", ".mpeg", ".tod", ".vob", ".hevc", ".h265", ".av1", ".lrv", ".divx", ".xvid",
 }
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".ape", ".oga", ".aiff", ".aif", ".aifc", ".amr", ".ac3", ".dts", ".mka", ".wv", ".tta"}
@@ -48,7 +48,29 @@ def indexed_source_path(settings: Settings, file: dict) -> Path:
     return path
 
 
-def file_kind(extension: str) -> str:
+def _is_video_dat(path: Path) -> bool:
+    # DAT is also used for arbitrary data. Only inspect a bounded MPEG/VCD header.
+    try:
+        with path.open("rb") as source:
+            header = source.read(12)
+            cdxa = header[:4] == b"RIFF" and header[8:] == b"CDXA"
+            if not cdxa and not header.startswith(b"\x00\x00\x01\xba"):
+                return False
+            sample = header + source.read(128 * 1024 - len(header))
+    except OSError:
+        return False
+    pack = sample.find(b"\x00\x00\x01\xba")
+    sequence = sample.find(b"\x00\x00\x01\xb3", max(pack, 0))
+    if pack < 0 or sequence < 0 or sequence + 8 > len(sample):
+        return False
+    dimensions = int.from_bytes(sample[sequence + 4:sequence + 7], "big")
+    rate_code = sample[sequence + 7] & 0x0f
+    return bool(dimensions >> 12 and dimensions & 0xfff and 1 <= rate_code <= 8)
+
+
+def file_kind(extension: str, path: Path | None = None) -> str:
+    if extension == ".dat" and path is not None and _is_video_dat(path):
+        return "video"
     if extension in IMAGE_EXTENSIONS:
         return "image"
     if extension in VIDEO_EXTENSIONS:
@@ -62,6 +84,12 @@ def file_kind(extension: str) -> str:
     if extension in MODEL_EXTENSIONS:
         return "other"
     return "other"
+
+
+def file_mime(path: Path, kind: str) -> str:
+    if path.suffix.lower() == ".dat" and kind == "video":
+        return "video/mpeg"
+    return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
 
 def is_ignored(path: Path) -> bool:
@@ -128,14 +156,15 @@ def scan_library(
                     continue
                 absolute = str(path.resolve())
                 extension = path.suffix.lower()
+                kind = file_kind(extension, path)
                 values_batch.append({
                     "library_id": library["id"],
                     "path": absolute,
                     "relative_path": str(path.relative_to(root)),
                     "name": path.name,
                     "extension": extension,
-                    "kind": file_kind(extension),
-                    "mime_type": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                    "kind": kind,
+                    "mime_type": file_mime(path, kind),
                     "size": stat.st_size,
                     "mtime_ns": stat.st_mtime_ns,
                     "inode": getattr(stat, "st_ino", 0),

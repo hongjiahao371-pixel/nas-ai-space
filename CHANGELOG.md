@@ -3,6 +3,11 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.14.5] - 2026-12-02
+
+- 媒体库可自动生成浏览器可播放的视频和音频预览。VCD 的 MPEG 或 RIFF/CDXA 格式 DAT 文件按视频入库，普通 DAT 数据文件仍归为其他文件。
+- 尼康 NEV 和佳能 CRM 可识别为视频，原片解码效果待实机素材验证。
+
 ## [1.14.4] - 2026-12-02
 
 - 项目素材右键菜单支持添加版本；可直接上传文件或选择资料库文件。版本拖拽排序与原有上下移按钮均检查当前版本顺序。

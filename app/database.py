@@ -1256,6 +1256,15 @@ class Database:
                             "UPDATE asset_versions SET kind=?, mime_type=? WHERE file_id=? AND kind='other'",
                             (values["kind"], values["mime_type"], existing[0]),
                         )
+                    if values["extension"] == ".dat" and existing[3] == "video":
+                        # Replacing a VCD, even with arbitrary DAT data, invalidates its old preview.
+                        connection.execute(
+                            """UPDATE asset_versions SET kind=?, mime_type=?, size=?, duration=NULL,
+                               width=NULL, height=NULL, proxy_status='not_requested', proxy_error='', proxy_path='',
+                               poster_path='', filmstrip_path='', waveform_path='', look_status='not_requested',
+                               look_path='', look_error='', look_name='' WHERE file_id=? AND kind='video'""",
+                            (values["kind"], values["mime_type"], values["size"], existing[0]),
+                        )
                     existing_by_path[values["path"]] = (existing[0], values["size"], values["mtime_ns"], values["kind"], "pending")
                     results.append((existing[0], True))
                 elif existing:
