@@ -1,3 +1,7 @@
+## 2026-12-02 佳能 C70 原片预览
+
+独立适配器可直接从佳能 CRM 生成播放代理。使用 EOS C70 实拍样片核对了 852 帧、原始时间码、四条音轨、Resolve 参考画面，以及三个网页入口的播放和定位。正式 NAS 继续使用 v1.14.5 与独立采集扩展。[逐项验收](ACCEPTANCE-canon-raw-preview.md)
+
 ## 2026-12-02 尼康 Z 8 相机代理
 
 独立 v1.14.5 使用官方 NEV 与相机 MP4，在 Chromium 和 Firefox 验证媒体库、项目、客户链接播放和跳转。旧失败任务可重试恢复，Resolve 单独导入 NEV 并导出全部 279 帧。正式 NAS 保留 v1.14.5 和独立采集扩展。[逐项验收](ACCEPTANCE-nikon-camera-proxy.md)

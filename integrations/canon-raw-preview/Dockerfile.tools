@@ -1,0 +1,12 @@
+FROM debian:bookworm-slim AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential git ca-certificates zlib1g-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN git init --quiet && git remote add origin https://github.com/LibRaw/LibRaw.git \
+    && git fetch --depth=1 origin refs/tags/0.22.1 && git checkout --quiet --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = b860248a89d9082b8e0a1e202e516f46af9adb29 \
+    && make -f Makefile.dist -j2 LDADD='-static -lz' bin/raw-identify bin/dcraw_emu \
+    && strip bin/raw-identify bin/dcraw_emu
+
+FROM scratch
+COPY --from=builder /build/bin/raw-identify /build/bin/dcraw_emu /

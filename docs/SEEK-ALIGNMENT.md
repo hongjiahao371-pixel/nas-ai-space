@@ -18,7 +18,7 @@
 | 视频代理与云缓存 | 原有浏览器代理／云缓存外，新增 720p／1080p ProRes Proxy、ZIP、可写媒体库原片旁副本及缓存清理 | Seek 官方流程同样需要在剪辑软件手动关联。已核对帧率、帧数、时间码、音轨／声道；Resolve 两组实际关联和播放通过。只读媒体库用 ZIP／SMB；Premiere、Final Cut Pro 桌面未测 |
 | CAD／新增设计软件格式 | 新增 STEP／STP、IGES／IGS、BREP／BRP、3DM、IFC、DXF，JPEG XL 接入兼容预览 | CAD 两种浏览器实测；JPEG XL 在 NAS 原生运行时实际转换、项目／客户预览及链接撤销均通过。v1.11.1 已上线 DWG、CDR、IDML、INDD、BLEND 与二进制 USD；具体样本覆盖与限制见下文 |
 | 媒体库音视频预览及 VCD | 按文件内容区分 MPEG／RIFF-CDXA 视频和普通 DAT。媒体库详情自动准备浏览器播放预览 | 两类 VCD 和 AIFF 在媒体库、项目和客户链接中实测播放定位，见 [v1.14.5 验收](ACCEPTANCE-v1.14.5.md) |
-| 相机原生视频 | 尼康 Z 8 相机代理已在三个网页入口实测，Resolve 已直接渲染该 NEV；另有 FFmpeg 和外部解码入口 | Linux NEV 原生解码、BRAW 原生画面、X-OCN、部分 RED、CRM 仍待验收。[尼康实测](ACCEPTANCE-nikon-camera-proxy.md) |
+| 相机原生视频 | 尼康 Z 8 相机代理已在三个网页入口实测，Resolve 已直接渲染该 NEV；佳能 C70 的 CRM 已通过 LibRaw 逐帧生成网页代理 | Linux NEV 原生解码、其他 CRM 变体、BRAW、X-OCN 和部分 RED 仍待验收。[尼康实测](ACCEPTANCE-nikon-camera-proxy.md) · [佳能实测](ACCEPTANCE-canon-raw-preview.md) |
 | 剪辑软件交换 | EDL、Premiere 标记等已有 | Resolve 25 fps／29.97 DF 的既有验收保留；Premiere 桌面环境仍缺少。本轮另完成两组 ProRes Proxy 的 Resolve 桌面关联／播放，不能据此推定 Premiere 或 Final Cut Pro 通过 |
 | 抖音作品播放器 | 扩展 0.6.2 在独立浏览器中识别当前作品，过滤页头和推荐区域 | 两种浏览器实站识别成功，原件入库用自制 MP4 验证。[验收](ACCEPTANCE-v1.14.6.md) |
 | 采集上传队列 | 每项显示目标服务、项目、文件夹和入库状态，支持取消待传项和按回执打开素材 | 两种浏览器完成原件验收，Chromium 另测断开回执后重启及防重复入库。[验收](ACCEPTANCE-clipper-0.7.0.md) |

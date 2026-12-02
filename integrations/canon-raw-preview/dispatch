@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 2 ]; then
+    echo '用法：decode 原件 新建输出.mov' >&2
+    exit 2
+fi
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "$1" in
+    *.[Cc][Rr][Mm]) handler="$base/canon/decode" ;;
+    *.[Nn][Ee][Vv]) handler="$base/nikon/decode" ;;
+    *) handler="$base/other/decode" ;;
+esac
+if [ ! -x "$handler" ]; then
+    echo '此格式的适配程序尚未配置' >&2
+    exit 1
+fi
+exec "$handler" "$1" "$2"

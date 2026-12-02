@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Decode one Canon CRM through LibRaw into an intermediate MOV for NAS AI Space."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from fractions import Fraction
+from pathlib import Path
+
+
+def libraw_command(name):
+    bundled = Path(__file__).resolve().parent / "bin" / name
+    return str(bundled) if bundled.is_file() else name
+
+
+def probe(path):
+    data = subprocess.check_output([
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+        "-show_format", "-show_streams", "-of", "json", str(path),
+    ], timeout=90)
+    info = json.loads(data)
+    videos = [item for item in info["streams"] if item["codec_type"] == "video"]
+    if len(videos) != 1:
+        raise ValueError("需要恰好一条视频轨道")
+    audio = [item for item in info["streams"] if item["codec_type"] == "audio"]
+    tags = dict(info["format"].get("tags", {}))
+    clocks = {stream["tags"]["timecode"] for stream in info["streams"]
+              if stream.get("codec_tag_string") == "tmcd" and stream.get("tags", {}).get("timecode")}
+    for clock in (tags.get("timecode"), videos[0].get("tags", {}).get("timecode")):
+        if clock:
+            clocks.add(clock)
+    if len(clocks) > 1:
+        raise ValueError("原片存在冲突的时间码")
+    if clocks:
+        tags["timecode"] = clocks.pop()
+    return tags, videos[0], audio
+
+
+def recording(tags, video):
+    if tags.get("major_brand") != "crx " or video.get("codec_tag_string") != "CRAW":
+        raise ValueError("文件没有佳能 Cinema RAW 视频轨道")
+    rate = Fraction(video["r_frame_rate"])
+    count = int(video["nb_frames"])
+    if rate <= 0 or count <= 0 or abs(Fraction(video["duration"]) * rate - count) >= Fraction(1, 2):
+        raise ValueError("帧率、时长或帧数不匹配")
+    size = (int(video["width"]), int(video["height"]))
+    if min(size) < 4 or any(n % 2 for n in size):
+        raise ValueError("原片没有可用的偶数画幅")
+    if any(item.get("rotation", 0) for item in video.get("side_data_list", [])):
+        raise ValueError("带旋转信息的原片请使用桌面软件预览")
+    return rate, count, size
+
+
+def read_frame(raw, index, active_size):
+    ppm = subprocess.check_output([
+        libraw_command("dcraw_emu"), "-h", "-w", "-W", "-t", "0", "-o", "1",
+        "-s", str(index), "-Z", "-", str(raw),
+    ], timeout=120, env={**os.environ, "OMP_NUM_THREADS": "1"})
+    header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255(?:\r\n|\n)", ppm)
+    if not header:
+        raise ValueError(f"第 {index + 1} 帧缺少 RGB 图像")
+    width, height = map(int, header.groups())
+    if (width < active_size[0] or height < active_size[1]
+            or len(ppm) - header.end() != width * height * 3):
+        raise ValueError(f"第 {index + 1} 帧不完整或画幅不足")
+    return memoryview(ppm)[header.end():], (width, height)
+
+
+def audio_format(tracks):
+    return [(t.get("codec_name"), t.get("channels"), t.get("sample_rate")) for t in tracks]
+
+
+def decode(raw, output):
+    if raw.suffix.lower() != ".crm":
+        raise ValueError("此工具仅支持 CRM")
+    if output.exists() or output.is_symlink():
+        raise FileExistsError("输出已存在，请使用新的 MOV 文件名")
+    original_stat = raw.stat()
+    tags, video, audio = probe(raw)
+    rate, count, (width, height) = recording(tags, video)
+    details = subprocess.check_output([libraw_command("raw-identify"), "-v", str(raw)], timeout=90, text=True,
+                                      env={**os.environ, "LC_ALL": "C"}, errors="replace")
+    recognized = re.search(r"^Number of raw images:\s*(\d+)\s*$", details, re.MULTILINE)
+    if not recognized or int(recognized[1]) != count:
+        raise ValueError("LibRaw 识别的 RAW 帧数与原片不一致，请检查解码器版本与素材")
+    active = (width // 2, height // 2)
+    first, sensor = read_frame(raw, 0, active)
+    crop = f"crop={active[0]}:{active[1]},scale=w='min(1920,iw)':h=-2,setsar=1"
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".crm-") as temp:
+        movie = Path(temp) / "preview.mov"
+        cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-filter_threads", "1", "-f", "rawvideo",
+               "-framerate", str(rate), "-pixel_format", "rgb24",
+               "-video_size", f"{sensor[0]}x{sensor[1]}", "-i", "pipe:0",
+               "-protocol_whitelist", "file", "-f", "mov", "-i", str(raw),
+               "-map", "0:v:0", "-map", "1:a?", "-map_metadata", "-1",
+               "-vf", crop, "-c:v", "libx264", "-threads:v", "2", "-preset", "veryfast",
+               "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "copy"]
+        if tags.get("timecode"):
+            cmd.extend(["-timecode", tags["timecode"]])
+        cmd.extend(["-movflags", "+faststart", str(movie)])
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder:
+            try:
+                encoder.stdin.write(first)
+                del first
+                for index in range(1, count):
+                    picture, dimensions = read_frame(raw, index, active)
+                    if dimensions != sensor:
+                        raise ValueError(f"第 {index + 1} 帧的画幅发生变化")
+                    encoder.stdin.write(picture)
+                encoder.stdin.close()
+                if encoder.wait(timeout=120) != 0:
+                    raise ValueError("生成 MOV 失败")
+            except BaseException:
+                encoder.kill()
+                raise
+        saved_tags, saved, saved_audio = probe(movie)
+        if (saved.get("codec_name") != "h264" or int(saved["nb_frames"]) != count
+                or Fraction(saved["r_frame_rate"]) != rate
+                or abs(Fraction(saved["duration"]) * rate - count) >= Fraction(1, 2)
+                or saved_tags.get("timecode") != tags.get("timecode")
+                or audio_format(saved_audio) != audio_format(audio)):
+            raise ValueError("输出帧率、帧数、时间码或音轨与原片不一致")
+        current_stat = raw.stat()
+        if (original_stat.st_ino, original_stat.st_size, original_stat.st_mtime_ns) != (
+                current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns):
+            raise ValueError("读取期间原片发生变更")
+        os.link(movie, output)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("用法：decode 源文件.CRM 新建输出.mov")
+    try:
+        decode(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).absolute())
+    except (OSError, ValueError, ZeroDivisionError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit(f"佳能 RAW 预览：{error}")
