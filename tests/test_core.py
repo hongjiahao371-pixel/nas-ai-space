@@ -3161,6 +3161,23 @@ class APITests(unittest.TestCase):
         self.assertIsNone(updated["folder_id"])
         self.assertEqual(updated["tags"], ["保留"])
 
+    def test_reordering_versions_rejects_a_stale_order_without_changing_cover(self) -> None:
+        project = state.workspaces.create_project("版本排序", "", "#123456", None)
+        uploaded = self.client.post("/api/uploads", content=b"sample", headers={"X-Filename": "order.txt"})
+        file = uploaded.json()["file"]
+        asset = state.workspaces.create_asset(project["id"], file, None, "原件", None)
+        first = asset["cover_version_id"]
+        second = state.workspaces.add_version(asset["id"], file, "修改稿", "", None)["id"]
+        url = f"/api/assets/{asset['id']}/version-order"
+        previous = [second, first]
+        desired = [first, second]
+        self.assertEqual(self.client.put(url, json={"version_ids": desired, "expected_order": previous}).status_code, 200)
+        self.assertEqual(self.client.put(url, json={"version_ids": previous, "expected_order": previous}).status_code, 409)
+        current = state.workspaces.asset_detail(asset["id"])
+        self.assertEqual([version["id"] for version in current["versions"]], desired)
+        self.assertEqual(current["cover_version_id"], second)
+        self.assertEqual(self.client.put(url, json={"version_ids": previous}).status_code, 200)
+
     def test_share_can_pin_a_version_and_set_customer_branding(self) -> None:
         import base64
 

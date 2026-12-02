@@ -3,6 +3,10 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.14.4] - 2026-12-02
+
+- 项目素材右键菜单支持添加版本；可直接上传文件或选择资料库文件。版本拖拽排序与原有上下移按钮均检查当前版本顺序。
+
 ## [1.14.3] - 2026-12-02
 
 - 项目文件夹提供 Eagle 素材包导入入口。已上传的素材包可通过卡片按钮或右键在所在目录解析。

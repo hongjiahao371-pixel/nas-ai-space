@@ -1043,9 +1043,12 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .share-permissions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .share-permissions label { min-height: 38px; padding: 0 9px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--inset); }
 .share-created { margin-top: 16px; padding: 13px; border: 1px solid rgba(85,214,167,.2); border-radius: 10px; background: rgba(85,214,167,.05); }
-#shareModal, #versionManagerModal, #reviewExportModal, #editingProxyModal { z-index: 74; }
+#shareModal, #versionModal, #versionManagerModal, #reviewExportModal, #editingProxyModal { z-index: 74; }
 .version-management-list { display: grid; gap: 8px; margin-top: 12px; }
 .version-management-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.version-drag { cursor: grab; touch-action: none; user-select: none; padding: 6px; color: var(--muted); }
+.version-drop-target { outline: 2px solid var(--accent); }
+.version-drag:active { cursor: grabbing; }
 .version-management-row > b { flex: 1 0 160px; overflow-wrap: anywhere; font-size: var(--fs-sm); }
 .version-management-row button { min-height: 32px; min-width: 0; }
 .share-qr { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 12px; }

@@ -3766,7 +3766,6 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     detailForm.elements.assignee_id.innerHTML = '<option value="">未分配</option>' + asset.members.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(projectRoleLabel(item.role))}</option>`).join('');
     detailForm.elements.assignee_id.value = asset.assignee_id || '';
     fillFolderSelect('#assetDetailForm [name=folder_id]', state.projectDetails?.folders || [], asset.folder_id);
-    $('#versionForm').dataset.assetId = asset.id;
     const canEdit = ['owner', 'manager', 'editor'].includes(asset.access_role);
     $('#openVersionModal').hidden = !canEdit;
     $('#manageReviewVersions').hidden = !canEdit;
@@ -3840,8 +3839,8 @@ function renderVersionManager() {
   const asset = state.currentAsset;
   if (!asset) return;
   $('#versionManagementList').innerHTML = asset.versions.map((version, index) => `
-    <div class="version-management-row" data-managed-version="${version.id}">
-      <b>V${version.version_number} · ${esc(version.label || version.file_name)}${version.id === asset.cover_version_id ? ' · 当前' : ''}</b>
+    <div class="version-management-row" data-managed-version="${version.id}" data-sortable-version>
+      <span class="version-drag" title="拖动以调整顺序" aria-hidden="true">⠿</span><b>V${version.version_number} · ${esc(version.label || version.file_name)}${version.id === asset.cover_version_id ? ' · 当前' : ''}</b>
       <button class="secondary" data-version-action="up"${index === 0 ? ' disabled' : ''}>上移</button>
       <button class="secondary" data-version-action="down"${index === asset.versions.length - 1 ? ' disabled' : ''}>下移</button>
       <button class="secondary" data-version-action="rename">重命名</button>
@@ -3853,6 +3852,69 @@ function renderVersionManager() {
       <button class="secondary" data-version-action="restore">恢复</button>
     </div>`).join('') : '');
 }
+
+const versionList = $('#versionManagementList');
+let versionDrag = null;
+
+async function saveVersionOrder(asset, ids) {
+  await api(`/api/assets/${asset.id}/version-order`, {method:'PUT', body:JSON.stringify({
+    version_ids:ids, expected_order:asset.versions.map(version => version.id),
+  })});
+}
+
+function clearVersionDrag() {
+  versionDrag?.target?.classList.remove('version-drop-target');
+  versionDrag = null;
+}
+
+function versionDropRow(event) {
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-sortable-version]');
+  return row && versionList.contains(row) ? row : null;
+}
+
+versionList.addEventListener('pointerdown', event => {
+  const handle = event.target.closest('.version-drag');
+  if (!handle || !event.isPrimary || event.button !== 0 || versionList.inert) return;
+  event.preventDefault();
+  clearVersionDrag();
+  versionDrag = {pointerId:event.pointerId, source:handle.closest('[data-managed-version]'), target:null};
+  handle.setPointerCapture(event.pointerId);
+});
+versionList.addEventListener('pointermove', event => {
+  if (versionDrag?.pointerId !== event.pointerId) return;
+  const panel = versionList.closest('.modal-card');
+  const bounds = panel.getBoundingClientRect();
+  if (event.clientY > bounds.bottom - 36) panel.scrollBy(0, 16);
+  if (event.clientY < bounds.top + 36) panel.scrollBy(0, -16);
+  const row = versionDropRow(event);
+  if (row === versionDrag.target) return;
+  versionDrag.target?.classList.remove('version-drop-target');
+  versionDrag.target = row;
+  if (row !== versionDrag.source) row?.classList.add('version-drop-target');
+});
+versionList.addEventListener('pointercancel', clearVersionDrag);
+versionList.addEventListener('lostpointercapture', clearVersionDrag);
+versionList.addEventListener('pointerup', async event => {
+  if (versionDrag?.pointerId !== event.pointerId) return;
+  const source = versionDrag.source;
+  const target = versionDropRow(event);
+  clearVersionDrag();
+  const asset = state.currentAsset;
+  if (!asset || !target || source === target || !versionList.contains(source)) return;
+  const ids = asset.versions.map(v => v.id);
+  const from = ids.indexOf(Number(source.dataset.managedVersion));
+  const to = ids.indexOf(Number(target.dataset.managedVersion));
+  if (from < 0 || to < 0) return;
+  ids.splice(to, 0, ids.splice(from, 1)[0]);
+  versionList.inert = true;
+  try {
+    const selected = state.currentVersionId;
+    await saveVersionOrder(asset, ids);
+    await openAssetReview(asset.id, null, {version:selected});
+    renderVersionManager();
+  } catch (error) { toast(error.message, true); }
+  finally { versionList.inert = false; }
+});
 
 $('#versionManagementList').addEventListener('click', async event => {
   const button = event.target.closest('[data-version-action]');
@@ -3867,7 +3929,7 @@ $('#versionManagementList').addEventListener('click', async event => {
       const index = ids.indexOf(versionId);
       const next = index + (action === 'up' ? -1 : 1);
       [ids[index], ids[next]] = [ids[next], ids[index]];
-      await api(`/api/assets/${asset.id}/version-order`, {method: 'PUT', body: JSON.stringify({version_ids: ids})});
+      await saveVersionOrder(asset, ids);
     } else {
       let changes;
       if (action === 'rename') {
@@ -4080,11 +4142,39 @@ async function parseStoredEagle(button) {
   finally { button.disabled = false; }
 }
 
+function openVersionForm(assetId) {
+  const form = $('#versionForm');
+  form.reset();
+  form.dataset.assetId = assetId;
+  form.dataset.openCount = String(Number(form.dataset.openCount || 0) + 1);
+  form.querySelector('[type=submit]').disabled = false;
+  form.elements.file_id.value = '';
+  $('#versionFileSelection').textContent = '尚未选择版本文件';
+  openModal($('#versionModal'));
+  return loadVersionPickerResults('');
+}
+
 $('#projectAssets').addEventListener('contextmenu', event => {
-  const button = event.target.closest('[data-asset]')?.querySelector('[data-parse-eagle]');
-  if (!button) return;
+  const card = event.target.closest('[data-asset]');
+  if (!card || !canEditProjectAssets()) return;
   event.preventDefault();
-  parseStoredEagle(button);
+  const modal = $('#assetActionsModal');
+  modal.dataset.assetId = card.dataset.asset;
+  $('#cardParseEagle').hidden = !card.querySelector('[data-parse-eagle]');
+  openModal(modal);
+});
+
+$('#cardAddVersion').addEventListener('click', () => {
+  const modal = $('#assetActionsModal');
+  closeModal(modal);
+  openVersionForm(modal.dataset.assetId);
+});
+$('#cardParseEagle').addEventListener('click', () => {
+  const modal = $('#assetActionsModal');
+  const id = Number(modal.dataset.assetId);
+  closeModal(modal);
+  const button = $(`#projectAssets [data-asset="${id}"] [data-parse-eagle]`);
+  if (button) parseStoredEagle(button);
 });
 
 $('#eagleImportForm').addEventListener('submit', async event => {
@@ -5335,14 +5425,7 @@ document.addEventListener('click', async event => {
     {version:Number(review.dataset.reviewVersion) || null, comment:Number(review.dataset.reviewCommentId) || null});
   if (event.target.closest('#closeAssetReview')) return closeReview();
   if (event.target.closest('#compareVersions')) return toggleVersionCompare();
-  if (event.target.closest('#openVersionModal')) {
-    const form = $('#versionForm');
-    form.reset();
-    form.elements.file_id.value = '';
-    $('#versionFileSelection').textContent = '尚未选择版本文件';
-    openModal($('#versionModal'));
-    return loadVersionPickerResults('');
-  }
+  if (event.target.closest('#openVersionModal')) return openVersionForm(state.currentAsset.id);
   if (event.target.closest('#applyLook')) {
     const form = $('#lookForm');
     form.reset();
@@ -5357,6 +5440,7 @@ document.addEventListener('click', async event => {
   }
   const versionFile = event.target.closest('[data-version-file]');
   if (versionFile) {
+    $('#versionForm').elements.local_file.value = '';
     $('#versionForm').elements.file_id.value = versionFile.dataset.versionFile;
     $('#versionFileSelection').innerHTML = `<b>已选择</b><span>${esc(versionFile.dataset.versionName)}</span>`;
     $$('#versionPickerResults [data-version-file]').forEach(button => {
@@ -6572,21 +6656,48 @@ $('#assetDetailForm').addEventListener('submit', async event => {
   } catch (error) { toast(error.message, true); }
 });
 
+$('#versionForm [name=local_file]').addEventListener('change', event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  $('#versionForm').elements.file_id.value = '';
+  $('#versionFileSelection').textContent = file.name;
+});
+
 $('#versionForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
+  const assetId = form.dataset.assetId;
+  const opened = form.dataset.openCount;
+  const sameForm = () => form.dataset.openCount === opened && $('#versionModal').classList.contains('open');
+  const local = form.elements.local_file.files[0];
   const values = Object.fromEntries(new FormData(form));
-  if (!values.file_id) return toast('请先选择版本文件', true);
+  if (!values.file_id && !local) return toast('请先选择版本文件', true);
+  const submit = form.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  submit.disabled = true;
   try {
-    const version = await api(`/api/assets/${form.dataset.assetId}/versions`, {
-      method: 'POST',
-      body: JSON.stringify({ file_id: Number(values.file_id), label: values.label, notes: values.notes }),
+    if (local) {
+      const uploaded = await uploadOne(local, fraction => {
+        if (sameForm()) $('#versionFileSelection').textContent = `${local.name} · 正在上传 ${Math.round(fraction * 100)}%`;
+      });
+      values.file_id = uploaded.file.id;
+      if (sameForm()) {
+        form.elements.file_id.value = values.file_id;
+        form.elements.local_file.value = '';
+        $('#versionFileSelection').textContent = local.name;
+      }
+    }
+    const version = await api(`/api/assets/${assetId}/versions`, {
+      method:'POST', body:JSON.stringify({file_id:Number(values.file_id), label:values.label, notes:values.notes}),
     });
-    closeModal($('#versionModal'));
-    form.reset();
     toast(`V${version.version_number} 已添加`);
-    await openAssetReview(form.dataset.assetId);
+    if (sameForm()) {
+      closeModal($('#versionModal'));
+      form.reset();
+      await openAssetReview(assetId);
+    }
   } catch (error) { toast(error.message, true); }
+  finally { if (form.dataset.openCount === opened) submit.disabled = false; }
 });
 
 $('#searchVersionFiles').addEventListener('click', () => {

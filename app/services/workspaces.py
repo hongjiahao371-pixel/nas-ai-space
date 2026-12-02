@@ -644,12 +644,16 @@ class WorkspaceService:
                 connection.execute("UPDATE assets SET cover_version_id = ? WHERE id = ?", (version_id, asset_id))
             connection.execute("UPDATE assets SET updated_at = ? WHERE id = ?", (utc_now(), asset_id))
 
-    def reorder_versions(self, asset_id: int, ordered_ids: list[int]) -> None:
+    def reorder_versions(self, asset_id: int, ordered_ids: list[int], expected_order: list[int] | None = None) -> None:
         with self.database.transaction() as connection:
             versions = connection.execute(
-                "SELECT id FROM asset_versions WHERE asset_id = ? AND archived_at IS NULL", (asset_id,),
+                """SELECT id FROM asset_versions WHERE asset_id = ? AND archived_at IS NULL
+                   ORDER BY COALESCE(sort_order, version_number) DESC, version_number DESC""", (asset_id,),
             ).fetchall()
-            if len(versions) != len(ordered_ids) or {v["id"] for v in versions} != set(ordered_ids):
+            current = [v["id"] for v in versions]
+            if expected_order is not None and expected_order != current:
+                raise ValueError("其他成员已调整版本，请刷新后重新排序")
+            if len(current) != len(ordered_ids) or set(current) != set(ordered_ids):
                 raise ValueError("版本列表已有变动，请刷新后重新排序")
             connection.executemany(
                 "UPDATE asset_versions SET sort_order = ? WHERE id = ?",

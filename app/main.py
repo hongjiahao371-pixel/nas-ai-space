@@ -322,6 +322,7 @@ class AssetVersionUpdate(BaseModel):
 
 
 class AssetVersionOrder(BaseModel):
+    expected_order: list[Annotated[int, Field(gt=0)]] | None = None
     version_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1)
 
 
@@ -585,7 +586,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.14.3",
+    version="1.14.4",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -2995,7 +2996,7 @@ def update_version(version_id: int, payload: AssetVersionUpdate, principal: Auth
 def reorder_versions(asset_id: int, payload: AssetVersionOrder, principal: Auth) -> dict[str, bool]:
     _asset_context(asset_id, principal, EDIT_ROLES)
     try:
-        state.workspaces.reorder_versions(asset_id, payload.version_ids)
+        state.workspaces.reorder_versions(asset_id, payload.version_ids, payload.expected_order)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     _audit(principal, "asset.version.reorder", "asset", str(asset_id))

@@ -2,6 +2,8 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
+v1.14.4 支持在项目素材上右键添加新版本，可上传本机文件或选择资料库文件。在版本管理中拖动手柄即可调整顺序。
+
 v1.14.3 支持在项目文件夹中导入 Eagle 素材包，也可以直接解析已保存的素材包。
 
 v1.14.2 支持管理员在创建项目时选择全员可见，也可在项目的成员页变更可见范围。
@@ -62,7 +64,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.14.3
+VERSION=v1.14.4
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```
