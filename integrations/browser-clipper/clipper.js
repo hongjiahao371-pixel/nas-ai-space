@@ -23,10 +23,18 @@ async function sourceTab() {
 }
 function currentOptions() {
   return {destination:$('#destination').value,metadata:$('#saveMetadata').checked,
-    tags:parseTags($('#tags').value),folderId:Number($('#folder').value)||null};
+    tags:parseTags($('#tags').value),folderId:Number($('#folder').value)||null,
+    folderName:$('#folder').selectedOptions[0]?.textContent || '',
+    endpoint:connection?.endpoint,projectId:connection?.projectId,projectName:connection?.projectName};
 }
 async function remember() {
-  preferences=currentOptions();await extension.storage.local.set({captureOptions:preferences});
+  const options=currentOptions();
+  if (options.destination==='nas' && connection) {
+    const saved=(await extension.storage.local.get('connection')).connection;
+    if (saved?.endpoint!==connection.endpoint || saved?.token!==connection.token)
+      throw new Error('其他采集窗口已更换目标项目，请重新打开此窗口。');
+  }
+  preferences=options;await extension.storage.local.set({captureOptions:preferences});
 }
 function updateDestination() {
   const nas=$('#destination').value==='nas';
@@ -76,6 +84,7 @@ async function loadContext(candidate) {
 function renderContext(context) {
   $('#folder').replaceChildren(new Option('项目根目录',''));
   if (context) {
+    connection.projectId=context.project.id;connection.projectName=context.project.name;
     const folders=new Map(context.folders.map(folder=>[folder.id,folder]));
     for (const folder of context.folders) {
       const names=[folder.name];let parent=folders.get(folder.parent_id);const seen=new Set([folder.id]);
@@ -97,8 +106,10 @@ form.addEventListener('submit',async event=>{
     setBusy(true);const candidate={endpoint:url.origin,token};
     const context=await loadContext(candidate);
     if (connection?.token!==token||connection?.endpoint!==url.origin) preferences.folderId=null;
-    connection=candidate;renderContext(context);contextLoaded=true;
-    $('#destination').value='nas';await extension.storage.local.set({connection});await remember();
+    connection={...candidate, projectId:context?.project.id, projectName:context?.project.name};
+    renderContext(context);contextLoaded=true;
+    $('#destination').value='nas';preferences=currentOptions();
+    await extension.storage.local.set({connection,captureOptions:preferences});
     $('#connectionDetails').open=false;say(context?'连接成功，请选择目标文件夹后采集。':'连接已保存，当前使用项目根目录。');
   } catch(error) {say(error.message);} finally {setBusy(false);updateDestination();}
 });
@@ -241,10 +252,71 @@ async function autoScroll() {
     setBusy(false);
   }
 }
+const uploadStates = {queued:'等待上传', reading:'准备素材', sending:'正在上传', saved:'已入库',
+  failed:'失败', unknown:'待核对', cancelled:'已取消'};
+let recordsRender = 0;
+async function refreshUploads() {
+  const render = ++recordsRender;
+  let rows;
+  try { rows = await NASUploadQueue.list(); }
+  catch {
+    if (render === recordsRender) {
+      $('#uploadEmpty').hidden = false;
+      $('#uploadEmpty').textContent = '无法读取本机上传记录，请检查浏览器存储权限。';
+    }
+    return 0;
+  }
+  if (render !== recordsRender) return;
+  const active = rows.filter(row => ['queued','reading','sending'].includes(row.status)).length;
+  $('#uploadCount').textContent = active ? '（处理中 '+active+'）' : rows.length ? '（'+rows.length+'）' : '';
+  $('#uploadEmpty').textContent = '还没有上传记录。';
+  $('#uploadEmpty').hidden = rows.length > 0;
+  const nodes = rows.map(row => {
+    const li = document.createElement('li'); li.className = 'upload-row';
+    const name = document.createElement('strong'); name.textContent = row.title;
+    const state = document.createElement('span'); state.dataset.status = row.status;
+    state.textContent = uploadStates[row.status];
+    const dest = document.createElement('span'); dest.className = 'upload-path';
+    const project = row.project || (row.projectId ? '项目 #'+row.projectId : '已连接的项目');
+    dest.textContent = [row.endpoint, project, row.folder || (row.folderId ? '文件夹 #'+row.folderId : '项目根目录')].join(' · ');
+    li.append(name, state, dest);
+    if (row.message) {
+      const note = document.createElement('span'); note.className = 'upload-note';
+      note.textContent = row.message; li.append(note);
+    }
+    if (['queued','reading'].includes(row.status)) {
+      const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '取消';
+      cancel.onclick = () => NASUploadQueue.cancel(row.id).then(refreshUploads).catch(error=>say(error.message));
+      li.append(cancel);
+    } else if (row.projectId && ['saved','unknown'].includes(row.status)) {
+      const url = new URL(webUrl(row.endpoint).origin);
+      const params = new URLSearchParams({project:String(row.projectId)});
+      if (row.folderId) params.set('folder',String(row.folderId));
+      if (row.status==='saved' && row.assetId) params.set('asset',String(row.assetId));
+      url.hash = 'project?'+params;
+      const link = document.createElement('a');
+      link.textContent = row.status==='saved' ? '查看素材' : '打开目标文件夹';
+      link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; li.append(link);
+    }
+    return li;
+  });
+  $('#uploadList').replaceChildren(...nodes);
+  return active;
+}
+const uploadUpdates = new BroadcastChannel('nas-upload-records');
+uploadUpdates.onmessage = () => refreshUploads().catch(error=>say(error.message));
+$('#uploads').addEventListener('toggle', () => {
+  if ($('#uploads').open) refreshUploads().catch(error=>say(error.message));
+});
+
+let submitting = false;
 async function saveSelection(event) {
   event.preventDefault();
+  if (submitting || busy) return;
   const items=pageMaterials?.items.filter(item=>selected.has(item.url))||[];
   if(!items.length||items.length>maximum()) {say(`请选择 1–${maximum()} 项素材`);return;}
+  submitting = true;
+  setBusy(true);
   try {
     const origins=items.flatMap(item=>permission(webUrl(item.url)).origins);
     await grantSave(origins);
@@ -252,6 +324,18 @@ async function saveSelection(event) {
     const options=currentOptions(),target=connection&&{...connection},materials=pageMaterials;
     rememberPrompt();
     const prompt=$('#promptText').value.trim()||(batch.elements.include_prompt.checked?materials.prompt:'');
+    if (options.destination==='nas') {
+      setBusy(true);
+      await NASUploadQueue.enqueue(target, options, items.map(item => ({
+        url:item.url, title:item.name, kind:item.kind, page:materials.url,
+        prompt:itemPrompts.get(item.url)??prompt, author:materials.author,
+      })));
+      items.forEach(item=>selected.delete(item.url));
+      $('#uploads').open=true;
+      say('已加入上传队列，共 '+items.length+' 项。');
+      NASUploadQueue.kick().catch(error=>say(error.message));
+      return;
+    }
     setBusy(true,true);const failures=[];let saved=0;
     for(const [index,item] of items.entries()) {
       if(stopRequested) break;
@@ -264,7 +348,7 @@ async function saveSelection(event) {
       } catch(error){failures.push(`${item.name}：${error.message}`);}
     }
     say(`${stopRequested?'已停止。':''}已完成 ${saved} 项${failures.length?'，失败 '+failures.length+' 项。\n'+failures.join('\n'):''}。${options.destination==='local'?'可在浏览器下载记录中打开文件。':''}`);
-  }catch(error){say(error.message);}finally{setBusy(false);}
+  }catch(error){say(error.message);}finally{submitting=false;setBusy(false);}
 }
 async function captureVisibleOrPending(interactive=true) {
   try {
@@ -328,8 +412,11 @@ batch.addEventListener('submit',saveSelection);
 document.querySelectorAll('[data-capture-tool]').forEach(button=>button.addEventListener('click',()=>launchPageTool(button.dataset.captureTool).catch(error=>say(error.message))));
 
 async function initialize() {
+  refreshUploads().then(active => active && NASUploadQueue.kick()).catch(error=>say(error.message));
   const saved=await extension.storage.local.get(['connection','captureOptions','promptSettings']);connection=saved.connection;
   preferences={...preferences,destination:connection?'nas':'local',...saved.captureOptions};
+  if ((preferences.endpoint && preferences.endpoint !== connection?.endpoint) ||
+      (preferences.projectId && connection?.projectId && preferences.projectId !== connection.projectId)) preferences.folderId=null;
   $('#destination').value=preferences.destination;$('#saveMetadata').checked=preferences.metadata!==false;$('#tags').value=(preferences.tags||[]).join('，');
   const model=saved.promptSettings||{};
   $('#promptProvider').value=model.provider==='custom'?'custom':'nas';$('#promptEndpoint').value=model.endpoint||'';$('#promptModel').value=model.model||'';$('#promptPreference').value=model.preference||'';showModelSettings();

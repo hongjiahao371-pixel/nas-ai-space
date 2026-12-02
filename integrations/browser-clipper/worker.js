@@ -1,6 +1,16 @@
-if (typeof importScripts === 'function') importScripts('shared.js');
+if (typeof importScripts === 'function') importScripts('shared.js', 'upload-queue.js');
 
 const {extension, webUrl, permission, readMedia, saveMedia, pendingStorage} = NASClipper;
+
+globalThis.NASUploadWorker = true;
+extension.runtime.onMessage.addListener((request, sender, reply) => {
+  if (request?.action !== 'nas-process-uploads' || sender.id !== extension.runtime.id ||
+      !sender.url?.startsWith(extension.runtime.getURL(''))) return false;
+  NASUploadQueue.drain().then(() => reply({ok:true}), () => reply({ok:false}));
+  return true;
+});
+extension.runtime.onStartup.addListener(() => NASUploadQueue.drain().catch(console.error));
+NASUploadQueue.drain().catch(console.error);
 
 async function startTool(tool) {
   const [tab] = await extension.tabs.query({active:true, currentWindow:true});

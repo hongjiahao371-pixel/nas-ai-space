@@ -61,9 +61,9 @@
 
 在项目中打开「网页采集」，选择对应的浏览器包。
 
-运行 v1.14.5 的 NAS 可以单独使用 0.6.2 扩展。原服务「网页采集」提供的是随服务发布的 0.6.1，请从这里获取新版。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/v1.14.6/nas-ai-space-clipper-0.6.2.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/v1.14.6/nas-ai-space-clipper-firefox-0.6.2.xpi)
+运行 v1.14.5 的 NAS 内置 0.6.1。使用带上传队列的 0.7.0，只需更新浏览器扩展。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.7.0/nas-ai-space-clipper-0.7.0.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.7.0/nas-ai-space-clipper-firefox-0.7.0.xpi)
 
-- Chrome / Edge 可解压后在「管理扩展程序」开启开发者模式并加载目录。
+- Chrome / Edge 可解压后在「管理扩展程序」开启开发者模式，加载含有 `manifest.json` 的目录。更新已有扩展时，把文件解压到原扩展目录，在管理页点「重新加载」，核对版本为 0.7.0。
 - Firefox 提供 XPI 测试包，可从 `about:debugging` 的「此 Firefox」临时加载。浏览器重启后需要重新加载。长期安装需要 Mozilla 签名。 [Mozilla 临时安装指南](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 - Safari 提供 Web Extension 源码 ZIP。用 Xcode 的 Safari Web Extension Packager 生成 macOS 宿主应用。宿主与扩展的标识应一致，例如应用为 `org.nasaispace.NAS-AI-Space-Clipper`、扩展为 `org.nasaispace.NAS-AI-Space-Clipper.Extension`。正式分发使用 Apple 的签名流程。 [Apple 打包指南](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)
 
@@ -72,6 +72,8 @@
 需要入库时，在项目里创建有效期为 7 天的采集密钥，填入扩展并授权访问 NAS 地址，再选择该项目中的文件夹。密钥仅可查看本项目文件夹、提交素材和调用图片提示词分析，可随时撤销；不能浏览其他项目。选择“这台电脑”后，本地采集不依赖 NAS 在线。
 
 点击扩展按钮可截图、拖图收集或框选可见区域。网页右键菜单可以保存单张图片或链接。通过「查找本页素材」可按图片、视频或 SVG 筛选，调整缩略图大小，按 Shift 连续选择；每次最多保存 50 项到电脑，或 20 项到 NAS。标签用逗号分隔，最多 20 个、每个 40 字。
+
+保存到 NAS 后，打开扩展里的「上传队列」，每一行都会显示服务地址、项目和目标文件夹。可以关闭采集窗口，稍后再打开核对。显示「已入库」时，点「查看素材」可用项目成员账号打开它。显示「待核对」时，点「打开目标文件夹」检查是否已有这份素材，再决定是否重新采集。等待上传或准备素材时可以取消。记录保存在当前浏览器的扩展内，保留最近 100 条已结束记录。
 
 「自动滚动收集」在原网页加载更多内容，最多 30 屏、500 项；点停止按钮或按 Esc 结束，完成后恢复原位置。「整页截图」最多 30,000 个网页像素、60 屏、4000 万输出像素或 20 MB，动态变高、切换页面或调整窗口时会停止，不保存残缺图片。截图会临时隐藏重复的固定元素，结束后恢复。Firefox 重新加载网页后需要再次点击扩展图标或快捷键，授予当前页面截图权限。
 

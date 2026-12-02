@@ -1,4 +1,6 @@
+import io
 import json
+import zipfile
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,6 +8,29 @@ from urllib.parse import quote
 
 
 class CaptureValidationTests(unittest.TestCase):
+    def test_capture_installers_include_the_queue_for_the_popup_and_background(self):
+        from app.main import download_capture_extension
+
+        for browser in ("chromium", "firefox"):
+            with self.subTest(browser=browser):
+                prefix = "nas-ai-space-clipper/" if browser == "chromium" else ""
+                package = download_capture_extension(browser)
+                with zipfile.ZipFile(io.BytesIO(package.body)) as archive:
+                    def content(name):
+                        return archive.read(prefix + name).decode()
+
+                    manifest = json.loads(content("manifest.json"))
+                    self.assertNotIn("host_permissions", manifest)
+                    popup = content(manifest["action"]["default_popup"])
+                    self.assertLess(popup.index('src="shared.js"'), popup.index('src="upload-queue.js"'))
+                    self.assertLess(popup.index('src="upload-queue.js"'), popup.index('src="clipper.js"'))
+                    self.assertIn("NASUploadQueue", content("upload-queue.js"))
+                    background = manifest["background"]
+                    if browser == "firefox":
+                        self.assertEqual(background["scripts"], ["shared.js", "upload-queue.js", "worker.js"])
+                    else:
+                        self.assertIn("importScripts('shared.js', 'upload-queue.js')", content(background["service_worker"]))
+
     def test_metadata_normalizes_tags_and_rejects_oversized_or_invalid_targets(self):
         from app.services.capture import capture_metadata
         tags, folder = capture_metadata({'x-capture-tags':quote(json.dumps(['  产品  摄影 ', 'Light', 'light'])), 'x-capture-folder':'42'})

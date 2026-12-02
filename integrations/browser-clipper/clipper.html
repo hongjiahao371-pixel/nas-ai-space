@@ -20,6 +20,11 @@
       <label>目标文件夹<select id="folder"><option value="">项目根目录</option></select></label>
     </div>
   </section>
+  <details id="uploads">
+    <summary>上传队列<span id="uploadCount" aria-live="polite"></span></summary>
+    <p class="hint" id="uploadEmpty">还没有上传记录。</p>
+    <ul id="uploadList"></ul>
+  </details>
   <div class="tools">
     <button id="scan" type="button">查找本页素材</button>
     <button id="capture" type="button">可见区域截图</button>
@@ -67,6 +72,7 @@
   <p id="status" role="status" aria-live="polite"></p>
 </main>
 <script src="shared.js"></script>
+<script src="upload-queue.js"></script>
 <script src="collector.js"></script>
 <script src="capture-page.js"></script>
 <script src="prompt.js"></script>

@@ -50,7 +50,7 @@ function parseTags(value) {
   return tags;
 }
 
-async function upload(connection, media, title, page, prompt = '', kind = 'image', author = '', options = {}) {
+async function uploadReceipt(connection, media, title, page, prompt = '', kind = 'image', author = '', options = {}) {
   const response = await fetch(connection.endpoint + '/api/capture/' + ({video: 'videos', link: 'links', image: 'images'}[kind]), {
     method: 'POST',
     headers: {
@@ -65,9 +65,15 @@ async function upload(connection, media, title, page, prompt = '', kind = 'image
     },
     body: media, credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(120000),
   });
+  if (!response.ok) {
+    const error = new Error('入库失败（' + response.status + '）');
+    error.status = response.status;
+    throw error;
+  }
   const result = await response.json();
-  if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : `入库失败（${response.status}）`);
-  return result.title;
+  if (!Number.isSafeInteger(result.asset_id) || result.asset_id < 1 ||
+      !Number.isSafeInteger(result.project_id) || result.project_id < 1) throw new Error('缺少 NAS 入库回执');
+  return result;
 }
 
 function safeFilename(title, suffix) {
@@ -115,7 +121,7 @@ async function downloadBlob(blob, filename) {
 async function saveMedia(connection, options, media, title, page, prompt = '', kind = 'image', author = '') {
   if (options.destination === 'nas') {
     if (!connection) throw new Error('请先连接 NAS 项目，或切换为保存到电脑');
-    return upload(connection, media, title, page, prompt, kind === 'svg' ? 'image' : kind, author, options);
+    return NASUploadQueue.saveOne(connection, options, media, title, page, prompt, kind, author);
   }
   const suffixes = {'image/png':'.png','image/jpeg':'.jpg','image/webp':'.webp','image/gif':'.gif','image/svg+xml':'.svg','video/mp4':'.mp4'};
   const blob = kind === 'link' ? new Blob([webUrl(media).href + '\n'],{type:'text/plain;charset=utf-8'}) : media;
@@ -129,5 +135,5 @@ async function saveMedia(connection, options, media, title, page, prompt = '', k
   return name;
 }
 
-return { extension, webUrl, permission, sourcePage, readMedia, upload, pendingStorage, parseTags, safeFilename, downloadBlob, saveMedia };
+return { extension, webUrl, permission, sourcePage, readMedia, uploadReceipt, pendingStorage, parseTags, safeFilename, downloadBlob, saveMedia };
 })();

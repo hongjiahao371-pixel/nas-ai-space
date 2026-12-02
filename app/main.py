@@ -5733,7 +5733,7 @@ def download_capture_extension(browser: Literal["chromium", "firefox", "safari"]
     try:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         if browser != "chromium":
-            manifest["background"] = {"scripts": ["shared.js", "worker.js"]}
+            manifest["background"] = {"scripts": ["shared.js", "upload-queue.js", "worker.js"]}
         if browser == "firefox":
             manifest["browser_specific_settings"] = {"gecko": {
                 "id": "clipper@nas-ai-space.local", "strict_min_version": "128.0",
@@ -5742,7 +5742,7 @@ def download_capture_extension(browser: Literal["chromium", "firefox", "safari"]
         prefix = "nas-ai-space-clipper/" if browser == "chromium" else ""
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(prefix + "manifest.json", json.dumps(manifest, ensure_ascii=False))
-            for name in ("worker.js", "clipper.html", "clipper.css", "clipper.js", "shared.js", "page-tools.js", "collector.js", "capture-page.js", "prompt.js",
+            for name in ("worker.js", "clipper.html", "clipper.css", "clipper.js", "shared.js", "upload-queue.js", "page-tools.js", "collector.js", "capture-page.js", "prompt.js",
                          "icon-16.png", "icon-48.png", "icon-128.png", "icon-512.png"):
                 archive.writestr(prefix + name, (directory / name).read_bytes())
     except FileNotFoundError as exc:
