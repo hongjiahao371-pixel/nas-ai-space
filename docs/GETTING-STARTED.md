@@ -61,9 +61,9 @@
 
 在项目中打开「网页采集」，选择对应的浏览器包。
 
-运行 v1.14.5 的 NAS 内置 0.6.1。使用支持逐项标签和上传队列的 0.8.1，只需更新浏览器扩展。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.1/nas-ai-space-clipper-0.8.1.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.1/nas-ai-space-clipper-firefox-0.8.1.xpi)
+运行 v1.14.5 的 NAS 内置 0.6.1。使用支持逐项标签和上传队列的 0.8.2，只需更新浏览器扩展。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-0.8.2.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-firefox-0.8.2.xpi)
 
-- Chrome / Edge 可解压后在「管理扩展程序」开启开发者模式，加载含有 `manifest.json` 的目录。更新已有扩展时，把文件解压到原扩展目录，在管理页点「重新加载」，核对版本为 0.8.1。
+- Chrome / Edge 可解压后在「管理扩展程序」开启开发者模式，加载含有 `manifest.json` 的目录。更新已有扩展时，把文件解压到原扩展目录，在管理页点「重新加载」，核对版本为 0.8.2。
 - Firefox 提供 XPI 测试包，可从 `about:debugging` 的「此 Firefox」临时加载。浏览器重启后需要重新加载。长期安装需要 Mozilla 签名。 [Mozilla 临时安装指南](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 - Safari 提供 Web Extension 源码 ZIP。用 Xcode 的 Safari Web Extension Packager 生成 macOS 宿主应用。宿主与扩展的标识应一致，例如应用为 `org.nasaispace.NAS-AI-Space-Clipper`、扩展为 `org.nasaispace.NAS-AI-Space-Clipper.Extension`。正式分发使用 Apple 的签名流程。 [Apple 打包指南](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)
 
@@ -76,6 +76,8 @@
 使用独立扩展 0.8.0 或更高版本时，可在顶部填写整批共用的「通用标签」，再勾选一项或多项素材，在卡片的「此项追加标签」里分别填写。例如采集一张照片和一段视频，两项都加「春季活动」，照片另加「海报」，视频另加「花絮」。同名标签自动合并。选择保存到电脑时，勾选「同时保存来源、标签和提示词说明文件」，即可在对应素材旁找到这些信息。
 
 在 Pinterest 上，先打开具体作品，等作品图片或视频显示后再点「查找本页素材」。0.8.1 会核对当前 Pin 的编号及正文。若网页要求登录或已跳到其他作品，扩展会提示重新打开详情，并清空上次的选择。
+
+在移动版微博打开具体正文。想采集大图时，先在微博点开图片，再到扩展重新扫描。0.8.2 会在当前作品里选取已加载的对应大图。若上传记录显示来源拒绝读取，可用浏览器的「图片另存为」保存自己有权使用的文件，在扩展选择「NAS 项目」、重新勾选这一项，点击「用已下载文件入库」。文件会进入所选文件夹，并保留标签和网页来源。移动版微博提供相同作品编号的标准链接时，扩展使用该链接记录来源和作者。
 
 网页标示了提示词时，勾选「一并保存网页标示的提示词」即可查看和复制。只选一项时，编辑后的提示词随这项素材保存。回到「上传队列」，可从成功记录打开素材或目标文件夹。存入根目录的记录提供「打开项目」入口。
 

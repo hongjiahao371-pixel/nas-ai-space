@@ -131,6 +131,7 @@ function updateSelection() {
   syncPromptSelection();
   const item=selected.size===1?pageMaterials?.items.find(row=>selected.has(row.url)):null;
   $('#generatePrompt').disabled=busy||item?.kind!=='image';
+  $('#fileImport').hidden=!item||$('#destination').value!=='nas';
 }
 function rememberPrompt() {
   const value=$('#promptText').value.trim();
@@ -349,8 +350,14 @@ $('#uploads').addEventListener('toggle', () => {
   if ($('#uploads').open) refreshUploads().catch(error=>say(error.message));
 });
 
+function fileSourceUrl(value) {
+  const url=new URL(value);
+  // PhotoSwipe opens or closes a viewer within the same mobile Weibo post.
+  if (url.hostname==='m.weibo.cn' && /^#&?gid=\d+&pid=\d+$/.test(url.hash)) url.hash='';
+  return url.href;
+}
 let submitting = false;
-async function saveSelection(event) {
+async function saveSelection(event, file=null) {
   event.preventDefault();
   if (submitting || busy) return;
   const items=pageMaterials?.items.filter(item=>selected.has(item.url))||[];
@@ -359,19 +366,29 @@ async function saveSelection(event) {
   setBusy(true);
   try {
     const options=currentOptions(),target=connection&&{...connection},materials=pageMaterials;
+    if (file) {
+      if (options.destination!=='nas' || items.length!==1) throw new Error('请选择一项素材和目标 NAS 项目。');
+      const kind=items[0].kind;
+      const formats=kind==='video'?/\.mp4$/i:kind==='svg'?/\.svg$/i:/\.(?:jpe?g|png|gif|webp|svg)$/i;
+      const limit=kind==='video'?100:20;
+      if (!formats.test(file.name)) throw new Error('所选文件格式与这项素材不符。');
+      if (!file.size || file.size>limit*1024*1024) throw new Error('请选择非空且不超过 '+limit+' MB 的文件。');
+      if (fileSourceUrl((await sourceTab()).url)!==fileSourceUrl(materials.url)) throw new Error('来源网页已切换，请重新扫描。');
+    }
     const batchItems=items.map(item=>{
       try {
         const tags=parseTags([...options.tags,itemTags.get(item.url)||''].join('，'));
         return {...item,tags,prompt:promptFor(item.url)};
       } catch(error) {throw new Error(item.name+'：'+error.message);}
     });
-    const origins=batchItems.flatMap(item=>permission(webUrl(item.url)).origins);
+    const origins=file?[]:batchItems.flatMap(item=>permission(webUrl(item.url)).origins);
     await grantSave(origins);
     if(await openWorkbench('batch')) return;
     if (options.destination==='nas') {
       setBusy(true);
       await NASUploadQueue.enqueue(target, options, batchItems.map(item => ({
-        url:item.url, title:item.name, kind:item.kind, page:materials.url,
+        ...(file ? {media:file.slice(0,file.size,file.type),title:file.name} : {url:item.url,title:item.name}),
+        kind:item.kind, page:materials.sourceUrl || materials.url,
         prompt:item.prompt, tags:item.tags, author:materials.author,
       })));
       items.forEach(item=>selected.delete(item.url));
@@ -453,6 +470,25 @@ $('#copyPrompt').addEventListener('click',copyPrompt);
 batch.elements.include_prompt.addEventListener('change',syncPromptSelection);
 for(const id of ['#promptProvider','#promptEndpoint','#promptModel','#promptPreference'])$(id).addEventListener('change',()=>{
   showModelSettings();extension.storage.local.set({promptSettings:modelSettings()}).catch(error=>say(error.message));
+});
+let fileChoice=null;
+$('#chooseFile').addEventListener('click',()=>{
+  const item=pageMaterials?.items.find(row=>selected.has(row.url));
+  if (busy || selected.size!==1 || !item || $('#destination').value!=='nas') return;
+  fileChoice={item:item.url,page:pageMaterials.url,connection,folder:$('#folder').value};
+  const input=$('#mediaFile');
+  input.value='';input.accept=item.kind==='video'?'.mp4':item.kind==='svg'?'.svg':'.jpg,.jpeg,.png,.gif,.webp,.svg';
+  input.click();
+});
+$('#mediaFile').addEventListener('change',event=>{
+  const input=event.currentTarget,file=input.files[0],choice=fileChoice;
+  fileChoice=null;input.value='';
+  if (!file) return;
+  if (!choice || selected.size!==1 || !selected.has(choice.item) || choice.page!==pageMaterials?.url ||
+      connection!==choice.connection || choice.folder!==$('#folder').value) {
+    say('素材或目标已切换，请重新选择对应文件。');return;
+  }
+  saveSelection(event,file);
 });
 batch.addEventListener('submit',saveSelection);
 document.querySelectorAll('[data-capture-tool]').forEach(button=>button.addEventListener('click',()=>launchPageTool(button.dataset.captureTool).catch(error=>say(error.message))));

@@ -112,6 +112,10 @@ globalThis.NASUploadQueue = (() => {
       media = payload.media;
       if (payload.url) {
         const response = await fetch(webUrl(payload.url), {credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)});
+        if ([401,403].includes(response.status)) {
+          await change(row.id, ['reading'], 'failed', {message:'来源网站拒绝扩展读取（'+response.status+'）。如果已取得文件，请在采集页选中对应素材，点击「用已下载文件入库」。'});
+          return;
+        }
         media = await readMedia(response, row.kind);
       }
     } catch {

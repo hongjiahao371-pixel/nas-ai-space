@@ -68,6 +68,11 @@
     <div id="candidates" class="candidate-list"></div>
     <p class="hint">按住 Shift 可连续选择。滚动收集最多 30 屏、500 项，完成后恢复原来的位置。</p>
     <label id="promptOption" class="check" hidden><input name="include_prompt" type="checkbox">一并保存网页标示的提示词</label>
+    <div id="fileImport" hidden>
+      <button id="chooseFile" type="button">用已下载文件入库</button>
+      <input id="mediaFile" type="file" hidden>
+      <span class="hint">选择这项素材对应的本机文件。入库时保留网页来源、标签及支持站点的作者信息。</span>
+    </div>
     <button id="saveSelection" class="primary" type="submit" disabled>保存所选素材</button>
   </form>
   <p id="status" role="status" aria-live="polite"></p>

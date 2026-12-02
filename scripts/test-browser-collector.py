@@ -111,10 +111,53 @@ pin_case('video_only', closeup(clip) + metadata, ['pin.mp4'])
 pin_case('title_without_numeric_id', closeup(pic), 'invalid', '/pin/not-a-work/')
 pin_case('nested_path', closeup(pic), 'invalid', '/pin/123/related/')
 
+mobile_url = 'http://m.weibo.cn/detail/123'
+mobile_pic = '<div class="weibo-media"><img width="80" height="80" src="http://media.test/mobile.jpg"></div>'
+mobile_clip = '<video src="http://media.test/mobile.mp4"></video>'
+mobile_extras = '<div class="weibo-text"><img src="http://media.test/location.png">Post title</div>'
+def mobile_card(body, mid=None):
+    attr = f' data-id="{mid}"' if mid else ''
+    return ('<div class="card f-weibo"' + attr + '><div class="card-wrap"><header class="weibo-top">'
+            '<img src="http://media.test/avatar.jpg"><h3>Post author</h3></header></div>'
+            '<article class="weibo-main"><div class="weibo-og">' + mobile_extras + body + '</div></article></div>')
+def mobile(name, cards, expected, url=mobile_url, head=''):
+    cases.append(('mobile_weibo_' + name, url, head + '<div class="lite-page-wrap"><div class="main">'+cards+'</div></div>', expected))
+mobile('only_post_media', mobile_card(mobile_pic + mobile_clip), ['mobile.jpg','mobile.mp4'])
+mobile('uid_permalink', mobile_card(mobile_pic), ['mobile.jpg'], 'http://m.weibo.cn/999/123')
+mobile('status_permalink', mobile_card(mobile_pic), ['mobile.jpg'], 'http://m.weibo.cn/status/AbC123')
+mobile('home_is_not_work', mobile_card(mobile_pic), 'invalid', 'http://m.weibo.cn/u/')
+mobile('text_only', mobile_card(''), 'unavailable')
+mobile('wrong_canonical',mobile_card(mobile_pic),'unavailable',head='<link rel="canonical" href="https://weibo.com/detail/999">')
+mobile('foreign_canonical',mobile_card(mobile_pic),'unavailable',head='<link rel="canonical" href="https://example.org/detail/123">')
+mobile('canonical_desktop',mobile_card(mobile_pic),['mobile.jpg'],head='<link rel="canonical" href="https://weibo.com/detail/123">')
+mobile('multiple_without_id',mobile_card(mobile_pic)+mobile_card(mobile_pic),'unavailable')
+mobile('known_current_id',mobile_card(mobile_clip,999)+mobile_card(mobile_pic,123),['mobile.jpg'])
+mobile('nested_and_quote_excluded',mobile_card('<blockquote>'+mobile_pic+'</blockquote>'+mobile_clip+'<div class="weibo-rp">'+mobile_pic+'</div>'),['mobile.mp4'])
+mobile('only_comment_media',mobile_card('')+'<aside>'+mobile_pic+'</aside>','unavailable')
+
+# Only image loading state is supplied here. The live acceptance used the actual viewer.
+photo_id = 'c460e0dbjw1f1775hec50j22tc420qva.jpg'
+def viewer_case(name, viewer_host='ww1.sinaimg.cn', viewer_name=photo_id, opened=True):
+    thumb_url = 'https://ww1.sinaimg.cn/orj360/' + photo_id
+    big_url = 'https://' + viewer_host + '/mw2000/' + viewer_name
+    card = mobile_card(f'<div class="weibo-media"><img data-qa-width="360" src="{thumb_url}"></div>')
+    viewer = '<div class="' + ('pswp--open' if opened else 'pswp') + f'"><img class="pswp__img" data-qa-width="2000" src="{big_url}"></div>'
+    mobile(name, card+viewer, [photo_id])
+    return big_url if opened and viewer_name == photo_id and viewer_host == 'ww1.sinaimg.cn' else thumb_url
+viewer_expectations = {
+    'mobile_weibo_viewer_larger':viewer_case('viewer_larger'),
+    'mobile_weibo_viewer_other_photo':viewer_case('viewer_other_photo', viewer_name='other0123456789abcd.jpg'),
+    'mobile_weibo_viewer_other_host':viewer_case('viewer_other_host', viewer_host='other.sinaimg.cn'),
+    'mobile_weibo_viewer_closed':viewer_case('viewer_closed', opened=False),
+}
+load_test_images = """for (const im of document.querySelectorAll('img[data-qa-width]')) {
+    Object.defineProperties(im,{naturalWidth:{value:Number(im.dataset.qaWidth)},complete:{value:true}});
+}"""
+
 state = {'html': ''}
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        raw = state['html'].encode() if '/status/' in self.path or any('/' + p in self.path for p in ['NASA', 'gallery', 'video/', 'explore/', 'pin/', '123/', 'p/']) else b''
+        raw = state['html'].encode() if '/status/' in self.path or any('/' + p in self.path for p in ['NASA', 'gallery', 'video/', 'detail/', '999/', 'explore/', 'pin/', '123/', 'p/']) else b''
         self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
     def do_CONNECT(self):
         self.send_error(403)
@@ -148,15 +191,25 @@ try:
         head = '<meta name="prompt" content="Declared prompt">' if name in ('pin_identified_head_prompt','pin_scoped_prompt_over_head','pin_unverified_head_prompt') else ''
         state['html'] = '<!doctype html><html><head><title>Controlled collector test</title>' + head + '</head><body>' + body + '</body></html>'
         if driver:
-            driver.get(url); result = driver.execute_script(code + '\nreturn NASCollector.readPageMaterials();')
+            driver.get(url)
+            if name in viewer_expectations: driver.execute_script(load_test_images)
+            result = driver.execute_script(code + '\nreturn NASCollector.readPageMaterials();')
         else:
-            page.goto(url, wait_until='domcontentloaded'); page.evaluate(code); result = page.evaluate('NASCollector.readPageMaterials()')
+            page.goto(url, wait_until='domcontentloaded')
+            if name in viewer_expectations: page.evaluate('()=>{'+load_test_images+'}')
+            page.evaluate(code); result = page.evaluate('NASCollector.readPageMaterials()')
         if isinstance(expected, str):
             passed = bool(result.get(expected)) and not result.get('items')
         else:
             actual = [item['url'].rsplit('/', 1)[-1] for item in result['items']]
             passed = actual == expected
             if '/status/111' in url: passed = passed and result['author'] == '@NASA' and result['prompt'] == ''
+        if name in viewer_expectations:
+            passed = passed and [item['url'] for item in result.get('items',[])] == [viewer_expectations[name]]
+        if name == 'mobile_weibo_canonical_desktop':
+            passed = passed and result.get('sourceUrl') == 'https://weibo.com/detail/123'
+        if name == 'mobile_weibo_only_post_media':
+            passed = passed and result.get('author') == 'Post author' and result.get('site') == '微博'
         if name in ('pin_only_scoped_prompt', 'pin_unverified_head_prompt'):
             passed = passed and not result.get('prompt')
         if name in ('pin_identified_head_prompt', 'pin_scoped_prompt_over_head'):

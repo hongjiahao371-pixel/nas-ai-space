@@ -4,6 +4,7 @@ function readPageMaterials() {
     { hosts: ['douyin.com'], name: '抖音', path: /^\/(?:video|note)\/\d+\/?$/, root: '[data-e2e="video-detail"], [data-e2e="video-player"], [data-e2e="feed-active-video"], main', images: 'img' },
     { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
     { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/(?:[^/]+-)?(\d+)\/?$/, root: '[data-test-id="pin-closeup"]', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
+    { hosts: ['m.weibo.cn'], name: '微博', path: /^\/(?:(?:detail|status)|\d+)\/([A-Za-z0-9]+)\/?$/, root: '.lite-page-wrap .main > .f-weibo' },
     { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)(?:\/|$)/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
     { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/[\w]+\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
     { hosts: ['instagram.com'], name: 'Instagram', path: /^\/(p|reel|tv)\/[\w-]+/, root: 'main article, article', images: 'img[srcset], img[alt]' },
@@ -22,6 +23,63 @@ function readPageMaterials() {
       candidates.set(url.href, { url: url.href, poster: safePoster, kind: kind === 'image' && /\.svg$/i.test(url.pathname) ? 'svg' : kind, name: String(name || url.pathname.split('/').pop() || '网页图片').slice(0, 100) });
     } catch {}
   }
+  function visible(node) {
+    return node.getClientRects().length > 0 && (!node.checkVisibility ||
+      node.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}));
+  }
+  if (location.hostname === 'm.weibo.cn') {
+    const id = platform.path.exec(location.pathname)[1];
+    const unavailable = () => ({url:location.href, site:platform.name, items:[], unavailable:true,
+      discardPrevious:true, reason:'尚未找到这条微博的图片或视频。请打开微博正文，等素材显示后重新扫描。'});
+    const canonical = document.querySelector('link[rel~="canonical"][href]');
+    let sourceUrl;
+    if (canonical) {
+      let url;
+      try {url=new URL(canonical.href);} catch {return unavailable();}
+      if (!['http:','https:'].includes(url.protocol) || url.username || url.password) return unavailable();
+      if (!['weibo.com','www.weibo.com','m.weibo.cn'].includes(url.hostname) ||
+          platform.path.exec(url.pathname)?.[1] !== id) return unavailable();
+      sourceUrl=url.origin+url.pathname;
+    }
+    const cards = [...document.querySelectorAll(platform.root)].filter(visible);
+    const matched = cards.filter(card => card.getAttribute('data-id') === id);
+    const card = matched.length === 1 ? matched[0] :
+      cards.length === 1 && !cards[0].hasAttribute('data-id') ? cards[0] : null;
+    const article = card?.querySelector(':scope > article.weibo-main');
+    if (!article) return unavailable();
+    const owns = node => visible(node) && node.closest('article.weibo-main') === article &&
+      !node.closest('blockquote, aside, footer, header, .weibo-rp, .weibo-repost, .comment-content, [aria-hidden="true"], [inert]');
+    const title = article.querySelector('.weibo-og .weibo-text')?.textContent.trim() || '微博正文';
+    const author = card.querySelector(':scope > .card-wrap header.weibo-top h3, :scope > header.weibo-top h3')?.textContent.trim() || '';
+    // The viewer can preload several posts. Only substitute a loaded, larger rendition of a photo already in this post.
+    const viewer = new Map();
+    function photoKey(value) {
+      try {
+        const url = new URL(value);
+        if (url.protocol !== 'https:' || !/(^|\.)sinaimg\.cn$/.test(url.hostname) || url.username || url.password) return null;
+        const file = url.pathname.split('/').pop();
+        return /^[a-z0-9]{16,90}\.(?:jpe?g|png|gif|webp)$/i.test(file) ? url.hostname+'/'+file : null;
+      } catch {return null;}
+    }
+    for (const photo of document.querySelectorAll('.pswp--open img.pswp__img:not(.pswp__img--placeholder)')) {
+      const url = photo.currentSrc || photo.src;
+      const key = photoKey(url);
+      if (key && visible(photo) && photo.complete && photo.naturalWidth > (viewer.get(key)?.width || 0))
+        viewer.set(key,{url,width:photo.naturalWidth});
+    }
+    for (const photo of article.querySelectorAll('.weibo-og .weibo-media img')) {
+      if (!owns(photo)) continue;
+      const url = photo.currentSrc || photo.src, large = viewer.get(photoKey(url));
+      addCandidate(large && large.width > photo.naturalWidth ? large.url : url, photo.alt || title, 'image');
+    }
+    for (const video of article.querySelectorAll('.weibo-og video')) {
+      if (!owns(video)) continue;
+      addCandidate(video.poster, title + ' · 封面', 'image');
+      addCandidate(video.currentSrc || video.src || video.querySelector('source[type="video/mp4"]')?.src, title, 'video', video.poster);
+    }
+    if (!candidates.size) return unavailable();
+    return {url:location.href, sourceUrl, site:platform.name, author:author.slice(0,120), prompt:'', items:[...candidates.values()]};
+  }
   if (platform?.name === 'Pinterest') {
     const pinId = platform.path.exec(location.pathname)[1];
     const unavailable = () => ({url:location.href, site:platform.name, items:[], unavailable:true,
@@ -37,10 +95,6 @@ function readPageMaterials() {
       .map(node => node.getAttribute('href') || node.getAttribute('content')).filter(Boolean);
     if (identities.some(value => linkedPin(value) !== pinId)) return unavailable();
 
-    function visible(node) {
-      return node.getClientRects().length > 0 && (!node.checkVisibility ||
-        node.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}));
-    }
     const loginLayers = document.querySelectorAll('[data-test-id="login-modal-redesign"], [data-test-id="fullPageSignupModal"], [aria-modal="true"] input[type="password"], dialog[open] input[type="password"]');
     if ([...loginLayers].some(visible)) return unavailable();
     function belongs(node) {
