@@ -2474,6 +2474,7 @@ async function loadProjectMemberManagement(offset = 0) {
   const form = $('#projectMemberForm');
   const previous = form.elements.user_id.value;
   form.hidden = true;
+  $('#projectVisibilityButton').hidden = true;
   $('#projectMemberPages').hidden = true;
   $('#projectMemberHint').hidden = false;
   $('#projectMemberHint').textContent = '正在读取成员…';
@@ -2484,6 +2485,9 @@ async function loadProjectMemberManagement(offset = 0) {
     if (request !== projectMembersRequest || !modal.classList.contains('open') || String(state.currentProjectId) !== projectId) return;
     modal.dataset.offset = data.offset;
     modal.dataset.allMembers = data.all_members;
+    const visibilityButton = $('#projectVisibilityButton');
+    visibilityButton.textContent = data.all_members ? '改为仅授权成员可见' : '设为全员可见';
+    visibilityButton.hidden = !isAdmin();
     $('#projectMemberAccessNote').textContent = '系统管理员拥有全部项目的管理权限，在用户管理中调整。' + (data.all_members ? '本项目全员可见；移除单独授权后仍可查看。' : '本项目仅向已授权账号开放。');
     form.elements.user_id.innerHTML = data.candidates.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(item.username)}</option>`).join('');
     if (data.candidates.some(item => String(item.id) === previous)) form.elements.user_id.value = previous;
@@ -2506,6 +2510,28 @@ async function loadProjectMemberManagement(offset = 0) {
     $('#projectMemberList').innerHTML = '<button class="secondary" type="button" id="projectMemberRetry">重新读取成员</button>';
   }
 }
+
+$('#projectVisibilityButton').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const modal = $('#projectMemberModal');
+  const projectId = modal.dataset.projectId;
+  const allMembers = modal.dataset.allMembers !== 'true';
+  button.disabled = true;
+  try {
+    if (!await confirmDialog({
+      title: allMembers ? '让所有成员查看项目？' : '收回全员查看权限？',
+      body: allMembers ? '全部已登录账号都可查看此项目的素材。' : '仅通过全员可见获得权限的成员将无法访问此项目。',
+      confirmText: allMembers ? '允许查看' : '收回权限',
+    })) return;
+    await api(`/api/projects/${projectId}/visibility`, {method:'PUT', body:JSON.stringify({all_members:allMembers})});
+    if (String(state.currentProjectId) === projectId) {
+      await loadProjectWorkspace(Number(projectId), true);
+      await loadProjectMemberManagement();
+    }
+    toast('项目可见范围已保存');
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; }
+});
 
 $('#projectMemberSearchForm').addEventListener('submit', event => { event.preventDefault(); loadProjectMemberManagement(); });
 
@@ -5163,7 +5189,11 @@ document.addEventListener('click', async event => {
     if (comment) return copyWorkspaceLink({project:state.currentAsset.project_id, asset:state.currentAsset.id,
       version:comment.version_id || state.currentVersionId, comment:comment.id, time:anchor?.time_start});
   }
-  if (event.target.closest('#createProject')) return openModal($('#projectModal'));
+  if (event.target.closest('#createProject')) {
+    $('#projectCreateVisibility').hidden = !isAdmin();
+    $('#projectForm').elements.all_members.checked = false;
+    return openModal($('#projectModal'));
+  }
   const project = event.target.closest('.project-card[data-project]');
   if (project) return openProject(project.dataset.project);
   if (event.target.closest('#backToProjects')) return showView('projects');
@@ -6224,6 +6254,7 @@ $('#projectForm').addEventListener('submit', async event => {
   const form = event.currentTarget;
   const values = Object.fromEntries(new FormData(form));
   try {
+    values.all_members = isAdmin() && form.elements.all_members.checked;
     const project = await api('/api/projects', { method: 'POST', body: JSON.stringify(values) });
     closeModal($('#projectModal'));
     form.reset();

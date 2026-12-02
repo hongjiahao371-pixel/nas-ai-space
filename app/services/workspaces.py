@@ -123,6 +123,13 @@ class WorkspaceService:
         )
         return {"items": rows, "total": total, "limit": limit, "offset": offset}
 
+    def set_visibility(self, project_id: int, all_members: bool) -> None:
+        self.database.execute(
+            """INSERT INTO project_nas_settings(project_id, all_members) VALUES (?, ?)
+               ON CONFLICT(project_id) DO UPDATE SET all_members=excluded.all_members""",
+            (project_id, int(all_members)),
+        )
+
     def nas_settings(self, project_id: int) -> dict[str, Any]:
         return self.database.fetchone(
             "SELECT all_members, exclude_ai, library_id, directory FROM project_nas_settings WHERE project_id=?",
@@ -233,6 +240,7 @@ class WorkspaceService:
         description: str,
         color: str,
         user_id: int | None,
+        *, all_members: bool = False,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.database.transaction() as connection:
@@ -242,6 +250,8 @@ class WorkspaceService:
                 (name.strip(), description.strip(), color, user_id, user_id, now, now),
             )
             project_id = int(cursor.lastrowid)
+            if all_members:
+                connection.execute("INSERT INTO project_nas_settings(project_id, all_members) VALUES (?, 1)", (project_id,))
             if user_id is not None:
                 connection.execute(
                     """INSERT INTO project_members(project_id, user_id, role, created_at)

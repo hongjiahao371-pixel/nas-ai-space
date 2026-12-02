@@ -225,13 +225,21 @@ class IndexControllerReport(BaseModel):
     free_swap_bytes: int = Field(default=0, ge=0)
 
 
-class ProjectCreate(BaseModel):
+class ProjectFields(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=4000)
     color: str = Field(default="#7c8cff", pattern=r"^#[0-9A-Fa-f]{6}$")
 
 
-class ProjectUpdate(ProjectCreate):
+class ProjectCreate(ProjectFields):
+    all_members: bool = False
+
+
+class ProjectVisibility(BaseModel):
+    all_members: bool
+
+
+class ProjectUpdate(ProjectFields):
     status: str = Field(default="active", pattern=r"^(active|archived)$")
 
 
@@ -577,7 +585,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.14.1",
+    version="1.14.2",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -2520,13 +2528,16 @@ def list_projects(principal: Auth) -> list[dict[str, Any]]:
 def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
     if principal.get("user_id") is None and principal.get("auth_type") != "local":
         raise HTTPException(status_code=409, detail="请使用本地账号创建项目")
+    if payload.all_members:
+        _require_admin(principal)
     project = state.workspaces.create_project(
         payload.name,
         payload.description,
         payload.color,
         int(principal["user_id"]) if principal.get("user_id") is not None else None,
+        all_members=payload.all_members,
     )
-    _audit(principal, "project.create", "project", str(project["id"]), {"name": project["name"]})
+    _audit(principal, "project.create", "project", str(project["id"]), {"name": project["name"], "all_members": payload.all_members})
     return project
 
 
@@ -2550,6 +2561,15 @@ def project_details(project_id: int, principal: Auth) -> dict[str, Any]:
                 "directory": nas["directory"] if _is_admin(principal) else "",
                 "online": bool(nas["directory"] and nas["library_id"] and Path(nas["directory"]).is_dir())},
     }
+
+
+@app.put("/api/projects/{project_id}/visibility")
+def update_project_visibility(project_id: int, payload: ProjectVisibility, principal: Auth) -> dict[str, bool]:
+    _require_admin(principal)
+    _project_context(project_id, principal, MANAGE_ROLES)
+    state.workspaces.set_visibility(project_id, payload.all_members)
+    _audit(principal, "project.visibility.update", "project", str(project_id), {"all_members": payload.all_members})
+    return {"all_members": payload.all_members}
 
 
 @app.put("/api/projects/{project_id}/nas")
