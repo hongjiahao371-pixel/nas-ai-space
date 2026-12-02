@@ -20,6 +20,7 @@
 | 媒体库音视频预览及 VCD | 按文件内容区分 MPEG／RIFF-CDXA 视频和普通 DAT。媒体库详情自动准备浏览器播放预览 | 两类 VCD 和 AIFF 在媒体库、项目和客户链接中实测播放定位，见 [v1.14.5 验收](ACCEPTANCE-v1.14.5.md) |
 | 相机原生视频 | FFmpeg 可解码的专业格式及外部解码入口已有 | BRAW 原生画面、X-OCN、部分 RED、CRM、NEV 尚无完整原片验收，不能声称全对齐 |
 | 剪辑软件交换 | EDL、Premiere 标记等已有 | Resolve 25 fps／29.97 DF 的既有验收保留；Premiere 桌面环境仍缺少。本轮另完成两组 ProRes Proxy 的 Resolve 桌面关联／播放，不能据此推定 Premiere 或 Final Cut Pro 通过 |
+| 抖音作品播放器 | 扩展 0.6.2 在独立浏览器中识别当前作品，过滤页头和推荐区域 | 两种浏览器实站识别成功，原件入库用自制 MP4 验证。[验收](ACCEPTANCE-v1.14.6.md) |
 | 网页采集 | Chromium／Firefox 图片、视频、SVG、本地保存、批量、区域／整页截图、滚动、标签与文件夹、图片生成提示词已有 | Chromium／Firefox 三组实体快捷键及批量原图、框选截图入库已实测；所有社媒真实下载和正式签名分发仍有边界；Safari 按用户要求跳过 |
 | 平台远程访问 | 支持自行配置 HTTPS／反代／VPN；v1.12.1 增加地址提示及独立检查页 | 飞牛账号与 FN Connect 属于平台服务；没有实现等价的托管远程网络服务 |
 
