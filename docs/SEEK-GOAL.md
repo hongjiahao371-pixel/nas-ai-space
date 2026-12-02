@@ -21,6 +21,7 @@
 | 项目成员权限来源与普通经理管理 | 已复现并修复旧版弹窗 403，固定展示系统管理员，本地浏览器流程已通过 | 正式 NAS 已验收 |
 | 项目公开范围 | 默认私有，管理员可在创建和成员管理时设置范围，已通过独立账号及正式 NAS 验收 | 见 [v1.14.2 验收](ACCEPTANCE-v1.14.2.md) |
 | 已保存的 Eagle 素材包 | 支持上传与项目内解析两种入口，保留层级和元数据 | 已完成 Chromium、Firefox、NAS 原生和生产验收 |
+| 媒体库播放与 VCD | 两类 DAT 视频与 AIFF 在三个入口完成真实播放、定位及原件验证；NEV／CRM 识别和失败路径已验收 | [v1.14.5 验收](ACCEPTANCE-v1.14.5.md)，相机原片解码继续待验 |
 | 版本管理快捷操作 | 已支持右键添加、本机上传、库内选择、鼠标／触摸拖动及按钮排序 | [v1.14.4 正式验收](ACCEPTANCE-v1.14.4.md) |
 
 官方对照：[插件](https://help.fnnas.com/articles/v1/seek/seek-browser-extension)、[格式](https://help.fnnas.com/articles/v1/seek/seek-format)、[交付](https://help.fnnas.com/articles/v1/seek/seek-share)。当前实现及既有验收见 [总对照](SEEK-ALIGNMENT.md)。
