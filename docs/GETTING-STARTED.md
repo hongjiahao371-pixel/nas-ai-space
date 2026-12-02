@@ -61,6 +61,8 @@
 
 在项目中打开「网页采集」，选择对应的浏览器包。
 
+运行 v1.14.5 的 NAS 可以单独使用 0.6.2 扩展。原服务「网页采集」提供的是随服务发布的 0.6.1，请从这里获取新版。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/v1.14.6/nas-ai-space-clipper-0.6.2.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/v1.14.6/nas-ai-space-clipper-firefox-0.6.2.xpi)
+
 - Chrome / Edge 可解压后在「管理扩展程序」开启开发者模式并加载目录。
 - Firefox 提供 XPI 测试包，可从 `about:debugging` 的「此 Firefox」临时加载。浏览器重启后需要重新加载。长期安装需要 Mozilla 签名。 [Mozilla 临时安装指南](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 - Safari 提供 Web Extension 源码 ZIP。用 Xcode 的 Safari Web Extension Packager 生成 macOS 宿主应用。宿主与扩展的标识应一致，例如应用为 `org.nasaispace.NAS-AI-Space-Clipper`、扩展为 `org.nasaispace.NAS-AI-Space-Clipper.Extension`。正式分发使用 Apple 的签名流程。 [Apple 打包指南](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)

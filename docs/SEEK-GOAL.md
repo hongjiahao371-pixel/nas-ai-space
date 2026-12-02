@@ -24,6 +24,8 @@
 | 媒体库播放与 VCD | 两类 DAT 视频与 AIFF 在三个入口完成真实播放、定位及原件验证；NEV／CRM 识别和失败路径已验收 | [v1.14.5 验收](ACCEPTANCE-v1.14.5.md)，相机原片解码继续待验 |
 | 版本管理快捷操作 | 已支持右键添加、本机上传、库内选择、鼠标／触摸拖动及按钮排序 | [v1.14.4 正式验收](ACCEPTANCE-v1.14.4.md) |
 
+当前交付采用 v1.14.5 正式服务和 0.6.2 独立采集扩展。抖音作品识别已在两个浏览器验证，原件入库用自制 MP4 核对。尼康 NEV／佳能 CRM 相机原片、部分社媒实站下载、Premiere／Final Cut 桌面及平台托管服务仍待相应素材或环境。BRAW 保留，Safari 跳过。[独立扩展验收](ACCEPTANCE-v1.14.6.md)
+
 官方对照：[插件](https://help.fnnas.com/articles/v1/seek/seek-browser-extension)、[格式](https://help.fnnas.com/articles/v1/seek/seek-format)、[交付](https://help.fnnas.com/articles/v1/seek/seek-share)。当前实现及既有验收见 [总对照](SEEK-ALIGNMENT.md)。
 
 ## 本阶段状态
