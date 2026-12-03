@@ -347,6 +347,7 @@ class TaskManager:
                         int(task["payload"]["version_id"]),
                         lambda value, text: self.database.update_task(task_id, value, text),
                         lambda: self.database.is_task_cancelled(task_id),
+                        task["payload"].get("source_revision"),
                     )
                     message = f"代理媒体已生成：版本 {result['version_id']}"
                 elif task["type"] == "generate_look_preview":
