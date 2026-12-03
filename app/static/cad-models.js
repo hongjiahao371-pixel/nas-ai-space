@@ -1,11 +1,11 @@
 import * as THREE from './vendor/three/three.module.js';
-import {makeDimensionLabels} from './cad-annotations.js?v=1';
+import {makeCadLabels} from './cad-annotations.js?v=2';
 import {dxfSplinePaths} from './dxf-splines.js?v=1';
 
 export function decodeCad(buffer,format,signal) {
   if(buffer.byteLength>40*1024*1024) throw new Error('模型交互预览限制为 40 MB，请先简化');
   return new Promise((resolve,reject)=>{
-    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=5');
+    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=6');
     let timer;
     const finish=(error,result)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);worker.terminate();error?reject(error):resolve(result)};
     const abort=()=>finish(new Error('预览已关闭'));
@@ -43,7 +43,7 @@ export async function parseCad(buffer,format,signal) {
 
 export function buildDxfDrawing(data) {
   const group=new THREE.Group(),warnings=new Set();let total=0,entities=0,labels=0;
-  const dimensionLabel=makeDimensionLabels();
+  const cadLabel=makeCadLabels();
   const legacyTxtStyles=new Set(data.legacyTxtStyles||[]);
   const blocks=new Map(Object.entries(data.blocks||{}).map(([name,block])=>[name.toUpperCase(),block]));
   const layers=new Map(Object.entries(data.tables?.layer?.layers||{}).map(([name,layer])=>[name.toUpperCase(),layer]));
@@ -87,38 +87,86 @@ export function buildDxfDrawing(data) {
       const e={...original,previewColor:explicit ?? inherited ?? layer?.color ?? 0xb8cdf0};
       if(e.type==='INSERT' || e.type==='DIMENSION'){
         const dimension=e.type==='DIMENSION', name=String((dimension?e.block:e.name)||'');
-        const key=name.toUpperCase(), block=blocks.get(key);
-        if(!block?.entities?.length){
+        const key=name.toUpperCase(), block=blocks.get(key), attributes=e.attributes||[];
+        if(!block || (dimension && !block.entities?.length)){
           warnings.add(dimension?'尺寸标注缺少内嵌绘图块':'未找到块 '+name);
-          continue;
+          if (!attributes.length) continue;
         }
         if(chain.includes(key) || chain.length>=12){
           warnings.add(chain.includes(key)?'DXF 块包含循环引用':'DXF 块嵌套过深');continue;
         }
-        const g=new THREE.Group();g.name=name;
+        const instance=new THREE.Group();instance.name=name;
+        const content=new THREE.Group(), transform=new THREE.Group();
+        const matrix=ocs(e), firstEntity=entities, firstVertex=total;
+        const child={
+          dimension:dimension || context.dimension, color:color(e),
+          layer:layerName==='0'?context.layer||'0':layerName,
+          attributeTags:new Set(attributes.map(a=>String(a.tag||'').toUpperCase())),
+        };
         if(dimension){
-          // Saved picture primitives already contain the dimension's position. Group 10
-          // defines the measurement, not an extra displacement. Group 12 places clones.
+          // Saved picture primitives already contain the dimension's position.
           const offset=vec(e.insertionPoint);
           const tilted=e.extrusionDirection && (e.extrusionDirection.x || e.extrusionDirection.y || e.extrusionDirection.z<0);
           if(tilted) offset.z+=e.middleOfText?.z||0;
-          g.position.copy(offset);g.applyMatrix4(ocs(e));
+          transform.position.copy(offset);
         }else{
-          g.position.copy(vec(e.position));g.rotation.z=THREE.MathUtils.degToRad(e.rotation||0);
-          g.scale.set(e.xScale??1,e.yScale??1,e.zScale??1);g.applyMatrix4(ocs(e));
+          transform.position.copy(vec(e.position));transform.rotation.z=THREE.MathUtils.degToRad(e.rotation||0);
+          transform.scale.set(e.xScale??1,e.yScale??1,e.zScale??1);
+          content.position.copy(vec(block?.position)).negate();
         }
-        const content=new THREE.Group();
-        if(!dimension) content.position.copy(vec(block.position)).negate();
-        add(block.entities,content,[...chain,key],{
-          dimension:dimension || context.dimension,color:color(e),
-          layer:layerName==='0'?context.layer||'0':layerName,
-        });
-        if(content.children.length){g.add(content);parent.add(g);}
+        transform.applyMatrix4(matrix);
+        add(block?.entities,content,[...chain,key],child);
+        if(content.children.length){transform.add(content);instance.add(transform);}
+        // An attached attribute is already transformed by its own INSERT.
+        // A label in a nested block still inherits all outer block transforms.
+        if(attributes.length) add(attributes,instance,[...chain,key],child);
+        if(!instance.children.length) continue;
+        parent.add(instance);
+        const cols=e.columnSpacing?Math.max(1,e.columnCount||1):1;
+        const rows=e.rowSpacing?Math.max(1,e.rowCount||1):1;
+        const extra=cols*rows-1;
+        if(extra){
+          entities+=extra*(1+entities-firstEntity);
+          if(entities>100000) throw new Error('DXF 图元过多');
+          countVertices(extra*(total-firstVertex));
+          const rotation=new THREE.Matrix4().makeRotationZ(THREE.MathUtils.degToRad(e.rotation||0));
+          for(let row=0;row<rows;row++) for(let col=0;col<cols;col++){
+            if(!row && !col) continue;
+            const copy=instance.clone();
+            copy.position.set(col*(e.columnSpacing||0),row*(e.rowSpacing||0),0).applyMatrix4(rotation).applyMatrix4(matrix);
+            parent.add(copy);
+          }
+        }
+        continue;
+      }
+      if(e.type==='ATTRIB' || e.type==='ATTDEF'){
+        const definition=e.type==='ATTDEF', tag=String(e.tag||'').toUpperCase();
+        if(e.invisible || (definition && context.attributeTags && (!e.constant || context.attributeTags.has(tag)))) continue;
+        if(e.attributeWarning){warnings.add(e.attributeWarning);continue;}
+        const standalone=definition && !context.attributeTags;
+        const multiline=!standalone && e.mtext;
+        const text=multiline || {...e,type:'TEXT',text:standalone?e.tag:e.text};
+        try{
+          const legacy=legacyTxtStyles.has(String(text.styleName||e.styleName||'STANDARD').toUpperCase());
+          const label=cadLabel(text,color(e),legacy,!!multiline);
+          if(!label) continue;
+          if(multiline){
+            // MTEXT insertion and direction are already world coordinates.
+            const basis=ocs(text);
+            const normal=new THREE.Vector3().setFromMatrixColumn(basis,2);
+            const x=text.directionVector?vec(text.directionVector).projectOnPlane(normal):new THREE.Vector3();
+            if(x.lengthSq()>0){
+              x.normalize();basis.makeBasis(x,new THREE.Vector3().crossVectors(normal,x),normal);
+              label.quaternion.setFromRotationMatrix(basis);
+            }else label.quaternion.premultiply(new THREE.Quaternion().setFromRotationMatrix(basis));
+          }else label.applyMatrix4(ocs(e));
+          parent.add(label);
+        }catch(error){warnings.add(error.message);}
         continue;
       }
       if(['TEXT','MTEXT'].includes(e.type)){
         if(context.dimension) {
-          try {const label=dimensionLabel(e,color(e),legacyTxtStyles.has(String(e.styleName||'STANDARD').toUpperCase()));if(label)parent.add(label);}
+          try {const label=cadLabel(e,color(e),legacyTxtStyles.has(String(e.styleName||'STANDARD').toUpperCase()));if(label)parent.add(label);}
           catch(error){warnings.add(error.message);}
         }else text(e,parent);
         continue;
@@ -208,6 +256,10 @@ export function buildDxfDrawing(data) {
     }
   };
   add(data.entities,group);
+  // Additional paper layouts are stored in separate, unreferenced blocks.
+  const otherSheets=[...blocks.entries()].filter(([name,block])=>
+    /^[*$]PAPER_SPACE.+$/.test(name) && block.entities?.length);
+  if (otherSheets.length) warnings.add(`另有 ${otherSheets.length} 个图纸布局未展开`);
   if (warnings.size) {
     let hasGeometry = false;
     group.traverse(object => { if (object.geometry) hasGeometry = true; });

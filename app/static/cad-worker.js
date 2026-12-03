@@ -1,9 +1,11 @@
 /* One disposable worker per CAD file. No source data leaves this origin. */
 async function readDrawing(text,legacyModule) {
-  importScripts('./vendor/cad/dxf-parser/dxf-parser.js?v=4');
+  importScripts('./vendor/cad/dxf-parser/dxf-parser.js?v=5');
   const {default:HatchHandler} = await import('./vendor/cad/dxf-hatch/hatch.js');
   const {buildHatch} = await import('./dxf-hatches.js?v=1');
+  const {registerBlockAttributes} = await import('./dxf-attributes.js?v=1');
   const parser = new DxfParser();
+  registerBlockAttributes(parser);
   parser.registerEntityHandler(HatchHandler);
   const savedBlocks = [];
   if (legacyModule) parser.onBlockParsed = block => savedBlocks.push(block);
