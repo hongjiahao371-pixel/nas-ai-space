@@ -2295,6 +2295,17 @@ function renderDocumentPreview(preview, url) {
   </article>`;
 }
 
+function seekReviewTime(media, value) {
+  const seconds = Number(value);
+  if (!media || value == null || value === '' || !Number.isFinite(seconds)) return;
+  const seek = () => {
+    const end = Number.isFinite(media.duration) ? media.duration : Infinity;
+    media.currentTime = Math.min(end, Math.max(0, seconds));
+  };
+  if (media.readyState >= 1) seek();
+  else media.addEventListener('loadedmetadata', seek, { once: true });
+}
+
 async function openFileViewer(fileId, matchTime = null) {
   if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
   currentMomentRevision = ''; $('#confirmedMomentTime').value = '';
@@ -2387,12 +2398,13 @@ async function openFileViewer(fileId, matchTime = null) {
     } else if (details.kind === 'video') {
       $('#filePreview').innerHTML = `<video controls preload="metadata" src="${esc(ticket.preview_url || ticket.url)}"></video>`;
       const video = $('#filePreview video');
-      if (matchTime != null && Number.isFinite(Number(matchTime))) video.addEventListener('loadedmetadata', () => { video.currentTime = Number(matchTime); }, { once: true });
+      seekReviewTime(video, matchTime);
       $('#videoMoments').hidden = false;
       $('#videoMomentQuery').value = state.searchQuery || '';
       loadVideoMoments(fileId, $('#videoMomentQuery').value);
     } else if (details.kind === 'audio') {
-      $('#filePreview').innerHTML = `<div class="audio-preview">${icon('audio')}<audio controls src="${esc(ticket.preview_url || ticket.url)}"></audio></div>`;
+      $('#filePreview').innerHTML = `<div class="audio-preview">${icon('audio')}<audio controls preload="metadata" src="${esc(ticket.preview_url || ticket.url)}"></audio></div>`;
+      seekReviewTime($('#filePreview audio'), matchTime);
     } else if (details.mime_type === 'application/pdf') {
       $('#filePreview').innerHTML = `<iframe src="${esc(ticket.url)}" title="${esc(details.name)}"></iframe>`;
     } else {
@@ -3653,7 +3665,9 @@ async function loadReviewVersion(versionId, seekTime = null) {
     if (!current()) return;
     if (ticket.preview_status === 'processing') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>正在准备预览</b><p>完成后将自动显示，可在任务中心查看进度。</p></div>');
-      watchAutomaticPreview(state.currentAsset.id, Number(version.id)).catch(error => toast(error.message, true));
+      watchAutomaticPreview(asset, Number(version.id), seekTime, current).catch(error => {
+        if (current()) toast(error.message, true);
+      });
     } else if (ticket.preview_status === 'error') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>预览生成失败</b><p>请到任务中心查看原因并重试。</p></div>');
     } else if (ticket.variant === 'office') {
@@ -3708,11 +3722,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     const media = reviewMedia();
     if (media) {
       media.addEventListener('timeupdate', updateReviewTimecode);
-      if (seekTime != null && Number.isFinite(Number(seekTime))) {
-        const seek = () => { media.currentTime = Math.max(0, Math.min(Number(seekTime), media.duration || Infinity)); };
-        if (media.readyState >= 1) seek();
-        else media.addEventListener('loadedmetadata', seek, { once: true });
-      }
+      seekReviewTime(media, seekTime);
     }
     const artifacts = [];
     if (version.filmstrip_path) artifacts.push('filmstrip');
@@ -3803,24 +3813,19 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
   }
 }
 
-const automaticPreviewWatchers = new Set();
-async function watchAutomaticPreview(assetId, versionId) {
-  const key = `${assetId}:${versionId}`;
-  if (automaticPreviewWatchers.has(key)) return;
-  automaticPreviewWatchers.add(key);
-  try {
-    for (let attempt = 0; attempt < 120; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 2500));
-      if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
-      const ticket = await api(`/api/asset-versions/${versionId}/ticket?auto_prepare=true`, {method:'POST'});
-      if (ticket.preview_status === 'processing') continue;
-      const asset = await api(`/api/assets/${assetId}`);
-      if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
-      state.currentAsset.versions = asset.versions;
-      await loadReviewVersion(versionId);
-      return;
-    }
-  } finally { automaticPreviewWatchers.delete(key); }
+async function watchAutomaticPreview(asset, versionId, seekTime, current) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    if (!current()) return;
+    const ticket = await api(`/api/asset-versions/${versionId}/ticket?auto_prepare=true`, { method: 'POST' });
+    if (!current()) return;
+    if (ticket.preview_status === 'processing') continue;
+    const refreshed = await api(`/api/assets/${asset.id}`);
+    if (!current()) return;
+    asset.versions = refreshed.versions;
+    await loadReviewVersion(versionId, seekTime);
+    return;
+  }
 }
 
 async function watchReviewProxy(assetId, versionId) {
@@ -4279,7 +4284,7 @@ function publicStage(version) {
     const cloud = version.cloud_quality && version.qualities?.[version.cloud_quality];
     return `<video controls playsinline preload="metadata" src="${esc(cloud || version.media_url)}"${cloud ? ' data-cloud-playback' : ''}></video>`;
   }
-  if (version.kind === 'audio') return `<audio controls src="${esc(version.media_url)}"></audio>`;
+  if (version.kind === 'audio') return `<audio controls preload="metadata" src="${esc(version.media_url)}"></audio>`;
   if (version.mime_type === 'application/pdf') return layoutPreviewMarkup(version.media_url, version.file_name);
   return `<a class="secondary" href="${esc(version.media_url)}" target="_blank" rel="noopener">打开 ${esc(version.file_name)}</a>`;
 }
@@ -4381,6 +4386,8 @@ function resetPublicCommentContext(card) {
   $('[data-public-cancel-context]', form).hidden = true;
   $('[data-public-comment-context]', form).textContent = '';
   form.elements.time_start.disabled = false;
+  const cueButton = $('[data-public-current-time]', form);
+  if (cueButton) cueButton.disabled = false;
 }
 
 function publicStageContent(version, share) {
@@ -4394,8 +4401,10 @@ function updatePublicVersion(card, asset, version, share) {
   stage.innerHTML = publicStageContent(version, share);
   $('.public-comment-list', card).innerHTML = publicComments(asset, version.id, share);
   resetPublicCommentContext(card);
-  const model = MODEL_PREVIEW_PATTERN.test(version.file_name || '');
-  for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = model;
+  const noCanvas = version.kind === 'audio' || MODEL_PREVIEW_PATTERN.test(version.file_name || '');
+  for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = noCanvas;
+  const cueButton = $('[data-public-current-time]', card);
+  if (cueButton) cueButton.hidden = !['video', 'audio'].includes(version.kind);
   renderPublicPins(card);
   $('.public-download', card).innerHTML = publicDownload(version, share);
   $('.public-quality-slot', card).innerHTML = publicQuality(version);
@@ -4441,7 +4450,7 @@ function renderPublicShare(data, append = false) {
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-anchor aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="视频时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-current-time${['audio','video'].includes(current?.kind) ? '' : ' hidden'}>使用当前播放时间</button><button type="button" class="secondary" data-public-anchor aria-pressed="false"${(current?.kind === 'audio' || MODEL_PREVIEW_PATTERN.test(current?.file_name||''))?' hidden':''}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${(current?.kind === 'audio' || MODEL_PREVIEW_PATTERN.test(current?.file_name||''))?' hidden':''}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="播放时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
     </article>`;
   }).join('');
   if (append) $('#publicAssets').insertAdjacentHTML('beforeend', markup);
@@ -5530,7 +5539,7 @@ document.addEventListener('click', async event => {
     const media = reviewMedia();
     if (media && comment?.time_start != null) {
       media.pause();
-      media.currentTime = comment.time_start;
+      seekReviewTime(media, comment.time_start);
     }
     const layer = $('#reviewCanvas .comment-pin-layer');
     if (layer) layer.highlightedComment = id;
@@ -6850,10 +6859,10 @@ $('#publicAssets').addEventListener('click', event => {
   if (jump) {
     const id = Number(jump.dataset.jumpPublicComment || jump.dataset.focusComment);
     const comment = currentPublicAsset(card)?.comments.find(item => item.id === id);
-    const video = $('video', stage);
-    if (video && comment?.time_start != null) {
-      video.pause();
-      video.currentTime = comment.time_start;
+    const media = $('video, audio', stage);
+    if (media && comment?.time_start != null) {
+      media.pause();
+      seekReviewTime(media, comment.time_start);
     }
     const layer = $('.comment-pin-layer', stage);
     if (layer) layer.highlightedComment = id;
@@ -6863,6 +6872,13 @@ $('#publicAssets').addEventListener('click', event => {
     return;
   }
   if (!form) return;
+  if (event.target.closest('[data-public-current-time]')) {
+    const media = $('video, audio', stage);
+    if (form.elements.time_start.disabled) return;
+    if (!(media?.readyState >= 1) || !Number.isFinite(media.currentTime)) return toast('请在预览就绪后取用播放时间');
+    form.elements.time_start.value = media.currentTime.toFixed(2);
+    return;
+  }
   const context = $('[data-public-comment-context]', form);
   const cancel = $('[data-public-cancel-context]', form);
   if (reply) {
@@ -6871,6 +6887,8 @@ $('#publicAssets').addEventListener('click', event => {
     resetPublicCommentContext(card);
     form.dataset.replyTo = comment.id;
     form.elements.time_start.disabled = true;
+    const cueButton = $('[data-public-current-time]', form);
+    if (cueButton) cueButton.disabled = true;
     context.textContent = `回复 ${reviewCommentAuthor(comment)}`;
     cancel.hidden = false;
     renderPublicPins(card);

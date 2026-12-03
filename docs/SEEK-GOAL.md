@@ -24,6 +24,7 @@
 | 项目公开范围 | 默认私有，管理员可在创建和成员管理时设置范围，已通过独立账号及正式 NAS 验收 | 见 [v1.14.2 验收](ACCEPTANCE-v1.14.2.md) |
 | 已保存的 Eagle 素材包 | 支持上传与项目内解析两种入口，保留层级和元数据 | 已完成 Chromium、Firefox、NAS 原生和生产验收 |
 | 媒体库播放与 VCD | 两类 DAT 视频与 AIFF 在三个入口完成真实播放、定位及原件验证；NEV／CRM 识别和失败路径已验收 | [v1.14.5 验收](ACCEPTANCE-v1.14.5.md)，新的佳能 C70 原片检查见[逐项验收](ACCEPTANCE-canon-raw-preview.md) |
+| 音频审阅时间点 | APE、AMR-NB、AIFC 和 WMA v2 在 v1.14.5 的三个入口已实测；音频链接和评论定位已在候选版验证 | [样片、原件与外链撤销验收](ACCEPTANCE-audio-review-cues.md) |
 | 版本管理快捷操作 | 已支持右键添加、本机上传、库内选择、鼠标／触摸拖动及按钮排序 | [v1.14.4 正式验收](ACCEPTANCE-v1.14.4.md) |
 
 当前交付采用 v1.14.5 正式服务和 0.8.2 独立采集扩展。Chromium 和 Firefox 均用相同服务版本逐项核对了原件、不同标签和提示词，并验证本地下载。[逐项验收](ACCEPTANCE-clipper-0.8.0.md)
