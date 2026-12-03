@@ -3319,15 +3319,89 @@ function updateReviewTimecode() {
   $('#reviewTimecode').textContent = [hours, minutes, secs, frames].map(value => String(value).padStart(2, '0')).join(':');
 }
 
+function reviewTimeLabel(seconds) {
+  const millis = Math.round(Number(seconds) * 1000);
+  const fraction = String(millis % 1000).padStart(3, '0').replace(/0+$/, '');
+  return fmtDuration(Math.floor(millis / 1000)) + (fraction ? '.' + fraction : '');
+}
+
+function commentJumpLabel(comment) {
+  const labels = [];
+  if (comment.x != null) labels.push('查看画面标记');
+  if (comment.time_start != null) {
+    let cue = reviewTimeLabel(comment.time_start);
+    if (comment.time_end != null) cue += ' – ' + reviewTimeLabel(comment.time_end);
+    labels.push(cue);
+  }
+  return labels.join(' · ');
+}
+
+function captureAnnotationTime(form, media) {
+  if (media && !form.elements.time_start.value) {
+    form.elements.time_start.value = String(Number(media.currentTime.toFixed(3)));
+  }
+}
+
+function commentAtPlaybackTime(comment, time) {
+  if (time == null || comment.time_start == null) return true;
+  if (comment.time_end != null) {
+    const position = Math.round(time * 1000);
+    return position >= Math.round(comment.time_start * 1000) && position <= Math.round(comment.time_end * 1000);
+  }
+  // Leave instant markers visible briefly while playing.
+  return time >= comment.time_start - .12 && time <= comment.time_start + .20;
+}
+
+function annotationPlaybackTime(media) {
+  if (media?.tagName !== 'VIDEO') return null;
+  return !media.paused && !media.seeking && media.reviewFrameClock?.time != null
+    ? media.reviewFrameClock.time : media.currentTime;
+}
+
+function watchAnnotationFrames(stage, video, comments) {
+  if (video?.tagName !== 'VIDEO' || !video.requestVideoFrameCallback) return;
+  const cues = comments.filter(item => item.time_start != null && (item.x != null || item.drawing?.length));
+  const clock = video.reviewFrameClock;
+  if (!cues.length || video.paused || video.seeking || video.ended) {
+    if (clock) {
+      video.cancelVideoFrameCallback(clock.handle);
+      delete video.reviewFrameClock;
+    }
+    return;
+  }
+  if (clock) {
+    clock.cues = cues;
+    return;
+  }
+  const next = {cues, time: null, handle: null};
+  video.reviewFrameClock = next;
+  function tick(_, frame) {
+    if (video.reviewFrameClock !== next) return;
+    if (!video.isConnected || video.paused || video.ended) {
+      delete video.reviewFrameClock;
+      return;
+    }
+    const previous = next.time;
+    next.time = frame.mediaTime;
+    next.handle = video.requestVideoFrameCallback(tick);
+    // Rebuild the SVG only when crossing a cue boundary.
+    if (previous != null && !next.cues.some(cue =>
+      commentAtPlaybackTime(cue, previous) !== commentAtPlaybackTime(cue, frame.mediaTime))) return;
+    if (stage.id === 'reviewCanvas') renderReviewPins();
+    else renderPublicPins(stage.closest('[data-public-asset]'));
+  }
+  next.handle = video.requestVideoFrameCallback(tick);
+}
+
 function renderDrawingLayer(stage, comments, drafts = []) {
   const layer = $('#annotationLayer, [data-public-drawing]', stage);
   if (!layer) return;
   const frame = mediaFrame(stage);
   const bounds = stage.getBoundingClientRect();
-  const time = frame?.media.tagName === 'VIDEO' ? frame.media.currentTime : null;
+  watchAnnotationFrames(stage, frame?.media, comments);
+  const time = annotationPlaybackTime(frame?.media);
   const strokes = [
-    ...comments.filter(item => time == null || item.time_start == null ||
-      time >= item.time_start - .12 && time <= (item.time_end ?? item.time_start) + .20).flatMap(item => item.drawing || []),
+    ...comments.filter(item => commentAtPlaybackTime(item, time)).flatMap(item => item.drawing || []),
     ...drafts, ...(stage.activeStroke ? [stage.activeStroke] : []),
   ];
   const markup = strokes.map(stroke => {
@@ -3421,9 +3495,8 @@ function renderCommentPins(stage, items, draft = null) {
   const bounds = stage.getBoundingClientRect();
   Object.assign(layer.style, {left: (frame.left - bounds.left) + 'px', top: (frame.top - bounds.top) + 'px',
     width: frame.width + 'px', height: frame.height + 'px'});
-  const current = frame.media.tagName === 'VIDEO' ? frame.media.currentTime : null;
-  const visible = items.filter(item => item.x != null && item.y != null && (current == null || item.time_start == null ||
-    (current >= item.time_start - .12 && current <= (item.time_end ?? item.time_start) + .20)));
+  const current = annotationPlaybackTime(frame.media);
+  const visible = items.filter(item => item.x != null && item.y != null && commentAtPlaybackTime(item, current));
   const markup = visible.map(item => `<button type="button" class="comment-pin${layer.highlightedComment === item.id ? ' highlighted' : ''}" data-focus-comment="${item.id}" style="left:${100 * item.x}%;top:${100 * item.y}%" aria-label="查看 ${esc(reviewCommentAuthor(item))} 的画面标记"></button>`).join('') +
     (draft ? `<span class="comment-pin pending" style="left:${100 * draft.x}%;top:${100 * draft.y}%"></span>` : '');
   if (layer.pinMarkup !== markup) {
@@ -3436,6 +3509,14 @@ function renderReviewPins() {
   if (!state.currentAsset) return;
   renderCommentPins($('#reviewCanvas'), commentThreads(state.currentAsset.comments, state.currentVersionId), state.reviewAnchor);
   renderAnnotations();
+}
+
+function setReviewDrawingMode(active) {
+  state.drawingActive = active;
+  $('#toggleDraw').setAttribute('aria-pressed', String(active));
+  $('#toggleDraw').classList.toggle('active', active);
+  $('#annotationLayer')?.classList.toggle('drawing', active);
+  if (!active) $('#reviewCanvas').activeStroke = null;
 }
 
 function setReviewAnchorMode(active) {
@@ -3455,6 +3536,8 @@ function setReviewReply(comment = null) {
   form.elements.external.disabled = Boolean(comment);
   for (const field of ['time_start', 'time_end']) form.elements[field].disabled = Boolean(comment);
   if (comment) {
+    state.annotationStrokes = [];
+    setReviewDrawingMode(false);
     setReviewAnchorMode(false);
     state.reviewAnchor = null;
     $('#clearReviewAnchor').hidden = true;
@@ -3479,7 +3562,7 @@ function renderReviewComments() {
   const itemMarkup = (item, isReply = false) => {
     const attachments = (item.attachments || []).map(commentAttachmentHtml).join('');
     const canDelete = canComment && !item.replies?.length && (manager || (state.user?.username && item.username === state.user.username));
-    const jumpLabel = item.x != null ? '查看画面标记' : item.time_start != null ? fmtDuration(item.time_start) : '';
+    const jumpLabel = commentJumpLabel(item);
     return `<article class="review-comment${isReply ? ' comment-reply' : ''}${item.resolved ? ' resolved' : ''}" data-review-comment="${item.id}">
       <div class="review-comment-head"><b>${esc(reviewCommentAuthor(item))}</b>${jumpLabel ? `<button type="button" class="secondary" data-jump-review-comment="${item.id}">${esc(jumpLabel)}</button>` : ''}</div>
       <p>${esc(item.body)}</p>${attachments ? `<div class="comment-attachments">${attachments}</div>` : ''}
@@ -3639,6 +3722,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
   const current = () => request === reviewVersionRequest && assetRequest === assetReviewRequest &&
     state.currentAsset === asset && state.currentVersionId === Number(version.id) &&
     !state.versionCompare && $('#assetReviewModal').classList.contains('open');
+  const versionChanged = state.currentVersionId !== Number(version.id);
   state.currentVersionId = Number(version.id);
   $('#searchReviewFrame').hidden = version.kind !== 'video';
   state.versionCompare = false;
@@ -3646,14 +3730,17 @@ async function loadReviewVersion(versionId, seekTime = null) {
   $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
   updateReviewActions(version);
   if (!version.look_path) state.lookPreviewEnabled = false;
-  state.annotationStrokes = [];
-  state.drawingActive = false;
-  state.reviewAnchor = null;
-  setReviewReply();
+  if (versionChanged) {
+    state.annotationStrokes = [];
+    state.reviewAnchor = null;
+    setReviewReply();
+    const form = $('#reviewCommentForm');
+    form.elements.time_start.value = '';
+    form.elements.time_end.value = '';
+  }
+  setReviewDrawingMode(false);
   setReviewAnchorMode(false);
-  $('#toggleDraw').classList.remove('active');
-  $('#toggleDraw').setAttribute('aria-pressed', 'false');
-  $('#clearReviewAnchor').hidden = true;
+  $('#clearReviewAnchor').hidden = !state.reviewAnchor;
   $('#reviewVersionSelect').value = String(version.id);
   $('#reviewFilmstrip').innerHTML = eipPreviewNote(version.file_name);
   // 切换版本 / 素材前先释放上一个 3D 查看器的 WebGL 上下文
@@ -3743,6 +3830,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
 async function openAssetReview(assetId, seekTime = null, target = {}) {
   const request = ++assetReviewRequest;
   state.currentAsset = null;
+  state.currentVersionId = null;
   disposeReviewViewer();
   $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在读取素材…</div>';
   $('#reviewComments').replaceChildren();
@@ -3791,8 +3879,6 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     $('#toggleAnchor').hidden = !canComment;
     $('#toggleDraw').hidden = !canComment;
     $('#clearDrawing').hidden = !canComment;
-    state.drawingActive = false;
-    $('#toggleDraw').classList.remove('active');
     await loadReviewVersion(requestedVersion || asset.cover_version_id || asset.versions[0]?.id, linkedAnchor?.time_start ?? seekTime);
     if (request !== assetReviewRequest || state.currentAsset?.id !== asset.id) return;
     if (linkedComment) focusReviewComment(linkedComment);
@@ -4349,7 +4435,7 @@ function publicComments(asset, versionId, share) {
     const replyMarkup = item.replies.map(reply => `<article class="public-comment comment-reply"><b>${esc(reviewCommentAuthor(reply))}</b>
       <p>${esc(reply.body)}</p>${(reply.attachments || []).map(commentAttachmentHtml).join('')}</article>`).join('');
     return `<article class="public-comment" data-public-review="${item.id}"><b>${esc(reviewCommentAuthor(item))}</b>
-      ${item.time_start != null || item.x != null ? `<button type="button" class="secondary" data-jump-public-comment="${item.id}">${item.x != null ? '查看画面标记' : esc(fmtDuration(item.time_start))}</button>` : ''}
+      ${item.time_start != null || item.x != null ? `<button type="button" class="secondary" data-jump-public-comment="${item.id}">${esc(commentJumpLabel(item))}</button>` : ''}
       <p>${esc(item.body)}</p>${(item.attachments || []).map(commentAttachmentHtml).join('')}
       ${share.can_comment ? `<button type="button" class="secondary" data-reply-public="${item.id}">回复</button>` : ''}
       ${replyMarkup ? `<div class="review-comment-replies">${replyMarkup}</div>` : ''}
@@ -4386,9 +4472,11 @@ function resetPublicCommentContext(card) {
   $('[data-public-anchor]', form).setAttribute('aria-pressed', 'false');
   $('[data-public-cancel-context]', form).hidden = true;
   $('[data-public-comment-context]', form).textContent = '';
-  form.elements.time_start.disabled = false;
-  const cueButton = $('[data-public-current-time]', form);
-  if (cueButton) cueButton.disabled = false;
+  for (const field of [form.elements.time_start, form.elements.time_end]) {
+    field.disabled = false;
+    field.value = '';
+  }
+  for (const button of $$('[data-public-current-time], [data-public-end-time]', form)) button.disabled = false;
 }
 
 function publicStageContent(version, share) {
@@ -4401,14 +4489,21 @@ function publicFrameToolsVisible(version) {
 
 function updatePublicVersion(card, asset, version, share) {
   if(publicModelDispose){publicModelDispose();publicModelDispose=null;}
+  const versionChanged = state.publicVersionIds[asset.id] !== Number(version.id);
   state.publicVersionIds[asset.id] = Number(version.id);
   const stage = $('.public-asset-stage', card);
+  const drawing = !versionChanged && $('[data-public-drawing]', stage)?.classList.contains('drawing');
+  stage.activeStroke = null;
   stage.innerHTML = publicStageContent(version, share);
   $('.public-comment-list', card).innerHTML = publicComments(asset, version.id, share);
-  resetPublicCommentContext(card);
+  for (const button of $$('[data-public-version]', card)) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.publicVersion) === Number(version.id)));
+  }
+  if (versionChanged) resetPublicCommentContext(card);
+  else if (drawing) $('[data-public-drawing]', stage).classList.add('drawing');
   for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = !publicFrameToolsVisible(version);
-  const cueButton = $('[data-public-current-time]', card);
-  if (cueButton) cueButton.hidden = !['video', 'audio'].includes(version.kind);
+  const timed = ['video', 'audio'].includes(version.kind);
+  for (const control of $$('[data-public-cue-fields], [data-public-current-time], [data-public-end-time]', card)) control.hidden = !timed;
   renderPublicPins(card);
   $('.public-download', card).innerHTML = publicDownload(version, share);
   $('.public-quality-slot', card).innerHTML = publicQuality(version);
@@ -4454,7 +4549,7 @@ function renderPublicShare(data, append = false) {
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-current-time${['audio','video'].includes(current?.kind) ? '' : ' hidden'}>使用当前播放时间</button><button type="button" class="secondary" data-public-anchor aria-pressed="false"${publicFrameToolsVisible(current) ? '' : ' hidden'}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${publicFrameToolsVisible(current) ? '' : ' hidden'}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="播放时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}" aria-pressed="${version.id === current?.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-current-time${['audio','video'].includes(current?.kind) ? '' : ' hidden'}>设为开始时间</button><button type="button" class="secondary" data-public-end-time${['audio','video'].includes(current?.kind) ? '' : ' hidden'}>设为结束时间</button><button type="button" class="secondary" data-public-anchor aria-pressed="false"${publicFrameToolsVisible(current) ? '' : ' hidden'}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${publicFrameToolsVisible(current) ? '' : ' hidden'}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><div class="public-cue-fields" data-public-cue-fields${['audio','video'].includes(current?.kind) ? '' : ' hidden'}><label>开始（秒）<input name="time_start" type="number" min="0" step="0.001"></label><label>结束（秒，可选）<input name="time_end" type="number" min="0" step="0.001"></label></div><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
     </article>`;
   }).join('');
   if (append) $('#publicAssets').insertAdjacentHTML('beforeend', markup);
@@ -5568,10 +5663,7 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#toggleAnchor')) {
     if (!state.placingReviewAnchor && !mediaFrame($('#reviewCanvas'))) return toast('此素材还没有可标记的画面', true);
     if (state.reviewReply) setReviewReply();
-    state.drawingActive = false;
-    $('#toggleDraw').classList.remove('active');
-    $('#toggleDraw').setAttribute('aria-pressed', 'false');
-    $('#annotationLayer')?.classList.remove('drawing');
+    setReviewDrawingMode(false);
     reviewMedia()?.pause();
     setReviewAnchorMode(!state.placingReviewAnchor);
     return;
@@ -5587,7 +5679,7 @@ document.addEventListener('click', async event => {
     if (!point) return;
     state.reviewAnchor = point;
     const form = $('#reviewCommentForm');
-    if (reviewMedia()) form.elements.time_start.value = reviewMedia().currentTime.toFixed(2);
+    captureAnnotationTime(form, reviewMedia());
     $('#clearReviewAnchor').hidden = false;
     setReviewAnchorMode(false);
     renderReviewPins();
@@ -5634,11 +5726,9 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#toggleDraw')) {
     if (!$('#annotationLayer') || !mediaFrame($('#reviewCanvas'))) return toast('此素材还没有可标记的画面', true);
     reviewMedia()?.pause();
+    if (state.reviewReply) setReviewReply();
     setReviewAnchorMode(false);
-    state.drawingActive = !state.drawingActive;
-    $('#toggleDraw').setAttribute('aria-pressed', String(state.drawingActive));
-    $('#toggleDraw').classList.toggle('active', state.drawingActive);
-    $('#annotationLayer').classList.toggle('drawing', state.drawingActive);
+    setReviewDrawingMode(!state.drawingActive);
     return;
   }
   if (event.target.closest('#clearDrawing')) {
@@ -5772,7 +5862,9 @@ document.addEventListener('click', async event => {
     const assetData = state.publicShareData.assets.find(item => Number(item.id) === Number(publicVersion.dataset.publicAssetId));
     const version = assetData?.versions.find(item => Number(item.id) === Number(publicVersion.dataset.publicVersion));
     const card = publicVersion.closest('.public-asset');
-    if (version && card) updatePublicVersion(card, assetData, version, state.publicShareData.share);
+    if (version && card && state.publicVersionIds[assetData.id] !== Number(version.id)) {
+      updatePublicVersion(card, assetData, version, state.publicShareData.share);
+    }
   }
   if (event.target.closest('[data-refresh-watermark]')) {
     return refreshPublicWatermark(event.target.closest('[data-refresh-watermark]'));
@@ -5979,7 +6071,7 @@ function refreshDrawingContext(layer) {
 
 document.addEventListener('pointerdown', event => {
   const layer = event.target.closest?.('#annotationLayer, [data-public-drawing]');
-  if (!layer?.classList.contains('drawing') || event.button !== 0) return;
+  if (!layer?.classList.contains('drawing') || event.button !== 0 || !event.isPrimary) return;
   const {stage, drafts} = drawingContext(layer);
   const point = pointOnFrame(stage, event);
   if (!point) return;
@@ -6008,13 +6100,12 @@ for (const name of ['pointerup','pointercancel']) document.addEventListener(name
   const stroke = stage.activeStroke;
   if (!stroke || stroke.pointerId !== event.pointerId) return;
   delete stroke.pointerId;
-  if (name === 'pointerup' && stroke.points.length > 1) drafts.push(stroke);
-  stage.activeStroke = null;
-  if (!internal) {
-    const form = $('[data-public-comment-form]', stage.closest('[data-public-asset]'));
-    const video = $('video', stage);
-    if (video) form.elements.time_start.value = video.currentTime.toFixed(3);
+  if (name === 'pointerup' && stroke.points.length > 1) {
+    drafts.push(stroke);
+    const form = internal ? $('#reviewCommentForm') : $('[data-public-comment-form]', stage.closest('[data-public-asset]'));
+    captureAnnotationTime(form, $('video', stage));
   }
+  stage.activeStroke = null;
   refreshDrawingContext(layer);
 });
 
@@ -6646,6 +6737,7 @@ $('#reviewCommentForm').addEventListener('submit', async event => {
     $('#clearReviewAnchor').hidden = true;
     setReviewAnchorMode(false);
     state.annotationStrokes = [];
+    setReviewDrawingMode(false);
     const refreshed = await api(`/api/assets/${assetId}`);
     if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
     state.currentAsset = refreshed;
@@ -6876,11 +6968,13 @@ $('#publicAssets').addEventListener('click', event => {
     return;
   }
   if (!form) return;
-  if (event.target.closest('[data-public-current-time]')) {
+  const cueButton = event.target.closest('[data-public-current-time], [data-public-end-time]');
+  if (cueButton) {
     const media = $('video, audio', stage);
     if (form.elements.time_start.disabled) return;
     if (!(media?.readyState >= 1) || !Number.isFinite(media.currentTime)) return toast('请在预览就绪后取用播放时间');
-    form.elements.time_start.value = media.currentTime.toFixed(2);
+    const field = cueButton.hasAttribute('data-public-end-time') ? form.elements.time_end : form.elements.time_start;
+    field.value = String(Number(media.currentTime.toFixed(3)));
     return;
   }
   const context = $('[data-public-comment-context]', form);
@@ -6890,9 +6984,8 @@ $('#publicAssets').addEventListener('click', event => {
     if (!comment) return;
     resetPublicCommentContext(card);
     form.dataset.replyTo = comment.id;
-    form.elements.time_start.disabled = true;
-    const cueButton = $('[data-public-current-time]', form);
-    if (cueButton) cueButton.disabled = true;
+    form.elements.time_start.disabled = form.elements.time_end.disabled = true;
+    for (const button of $$('[data-public-current-time], [data-public-end-time]', form)) button.disabled = true;
     context.textContent = `回复 ${reviewCommentAuthor(comment)}`;
     cancel.hidden = false;
     renderPublicPins(card);
@@ -6913,9 +7006,15 @@ $('#publicAssets').addEventListener('click', event => {
     const frame = mediaFrame(stage);
     if (!frame) return toast('此素材还没有可标记的画面', true);
     const wasPlacing = stage.classList.contains('placing-pin');
-    resetPublicCommentContext(card);
-    renderPublicPins(card);
-    if (wasPlacing) return;
+    if (form.dataset.replyTo) resetPublicCommentContext(card);
+    $('[data-public-drawing]', stage)?.classList.remove('drawing');
+    $('[data-public-draw]', form).setAttribute('aria-pressed', 'false');
+    if (wasPlacing) {
+      stage.classList.remove('placing-pin');
+      anchor.setAttribute('aria-pressed', 'false');
+      context.textContent = '';
+      return;
+    }
     if (frame.media.tagName === 'VIDEO') frame.media.pause();
     stage.classList.add('placing-pin');
     anchor.setAttribute('aria-pressed', 'true');
@@ -6930,7 +7029,7 @@ $('#publicAssets').addEventListener('click', event => {
     form.dataset.anchorX = point.x;
     form.dataset.anchorY = point.y;
     const video = $('video', stage);
-    if (video) form.elements.time_start.value = video.currentTime.toFixed(2);
+    captureAnnotationTime(form, video);
     stage.classList.remove('placing-pin');
     $('[data-public-anchor]', form).setAttribute('aria-pressed', 'false');
     context.textContent = '已标记画面位置';
@@ -6939,7 +7038,7 @@ $('#publicAssets').addEventListener('click', event => {
   }
 });
 
-for (const name of ['load', 'loadedmetadata', 'timeupdate']) {
+for (const name of ['load', 'loadedmetadata', 'timeupdate', 'seeking', 'seeked', 'playing', 'pause', 'ended']) {
   $('#publicAssets').addEventListener(name, event => {
     const card = event.target.closest?.('[data-public-asset]');
     if (card && event.target.matches('.public-asset-stage > img, .public-asset-stage > video')) renderPublicPins(card);
@@ -7066,6 +7165,12 @@ document.addEventListener('submit', async event => {
   event.preventDefault();
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
   const values = Object.fromEntries(new FormData(form));
+  const start = values.time_start ? Number(values.time_start) : null;
+  const end = values.time_end ? Number(values.time_end) : null;
+  if (end != null && (start == null || end < start)) {
+    (start == null ? form.elements.time_start : form.elements.time_end).focus();
+    return toast(start == null ? '请先设置开始时间' : '结束时间不能早于开始时间', true);
+  }
   const button = $('button.primary', form);
   button.disabled = true;
   try {
@@ -7079,7 +7184,8 @@ document.addEventListener('submit', async event => {
         guest_name: values.guest_name,
         body: values.body,
         parent_id: form.dataset.replyTo ? Number(form.dataset.replyTo) : null,
-        time_start: !values.time_start ? null : Number(values.time_start),
+        time_start: start,
+        time_end: end,
         x: form.dataset.anchorX == null ? null : Number(form.dataset.anchorX),
         y: form.dataset.anchorY == null ? null : Number(form.dataset.anchorY),
         drawing: $('.public-asset-stage', form.closest('[data-public-asset]')).draftDrawing || [],
