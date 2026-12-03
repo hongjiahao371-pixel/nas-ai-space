@@ -73,7 +73,7 @@ def verify(client, base, chromium, output):
                     control.select_option(value)
                 assert write.value.ok, write.value.status
             assert refresh.value.ok
-            page.wait_for_function("document.querySelector('#projectAssets').getAttribute('aria-busy')==='false'")
+            expect(page.locator("#projectAssets")).to_have_attribute("aria-busy", "false")
             expect(page.locator("#assetReviewModal")).to_be_hidden()
 
         for score in (1, 2, 3, 4, 5, 0, 5):
@@ -102,7 +102,7 @@ def verify(client, base, chromium, output):
         expect(status).to_have_value("")
         expect(rating).to_have_value("5")
         page.locator("#projectStatusFilter").select_option(label="无状态")
-        page.locator("#projectAssetSearch").evaluate("form=>form.requestSubmit()")
+        page.locator("#projectAssetSearch button[type=submit]").click()
         expect(page.locator("#projectAssets .asset-card")).to_have_count(1)
         page.locator("#toggleProjectAssetFilters").click()
         page.locator("#saveProjectSmartFolder").click()
