@@ -2654,6 +2654,8 @@ async function openProject(projectId, folderId = null, fromLink = false) {
   state.projectAssetFilters = new URLSearchParams();
   $('#projectAssetSearch').reset();
   for (const group of $$('.project-filter-group')) group.open = false;
+  $('#projectFilterPreferences').open = false;
+  loadProjectFilterLayout();
   $('#projectBatchForm').reset();
   setProjectAssetFilterPanel(false);
   $('#projectTitle').textContent = '正在载入项目…';
@@ -2936,9 +2938,129 @@ function projectFilterTimezone() {
   return state.projectAssetFilters.get('date_timezone') || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
 
+const quickFilterArea = $('#projectQuickFilters');
+const defaultQuickFields = [...quickFilterArea.querySelectorAll('[name]')].map(field => field.name);
+const projectFilterFields = new Map();
+for (const field of $$('#projectAssetFilters [form="projectAssetSearch"][name]')) {
+  const label = field.closest('label');
+  projectFilterFields.set(field.name, {
+    label, title: label.firstChild.textContent.trim(),
+    home: field.closest('.project-filter-group > div') || $('#projectGeneralFilters > div'),
+  });
+}
+let quickProjectFields = [...defaultQuickFields];
+const projectLayoutKey = () => 'nasAiProjectFilterLayout:' + (state.user?.id ?? 'local');
+
+function loadProjectFilterLayout() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(projectLayoutKey())); } catch {}
+  quickProjectFields = Array.isArray(saved)
+    ? [...new Set(saved.filter(name => projectFilterFields.has(name)))] : [...defaultQuickFields];
+  renderProjectFilterLayout();
+}
+
+function syncProjectDateHint() {
+  const pinnedDate = projectDateFields.some(name => quickProjectFields.includes(name));
+  $('#projectFilterZone').hidden = !pinnedDate && !$('#projectDateFilters').open;
+  $('#projectFilterZone').textContent = '日期时区 · ' + projectFilterTimezone();
+}
+
+function renderProjectFilterLayout() {
+  for (const name of quickProjectFields) quickFilterArea.append(projectFilterFields.get(name).label);
+  for (const [name, field] of projectFilterFields) {
+    if (quickProjectFields.includes(name)) continue;
+    field.home.append(field.label);
+    if (field.label.querySelector('[name]').value) field.home.closest('details').open = true;
+  }
+  for (const group of $$('.project-filter-group')) group.hidden = !group.querySelector('label');
+  const available = [...projectFilterFields.keys()].filter(name => !quickProjectFields.includes(name));
+  $('#projectFilterChoices').innerHTML = [...quickProjectFields, ...available].map((name, index) => {
+    const title = esc(projectFilterFields.get(name).title);
+    const pinned = index < quickProjectFields.length;
+    const arrows = pinned
+      ? `<span data-filter-grip aria-hidden="true" title="拖动调整顺序">⠿</span><button type="button" class="secondary" data-shift="-1" aria-label="上移${title}" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" class="secondary" data-shift="1" aria-label="下移${title}" ${index + 1 === quickProjectFields.length ? 'disabled' : ''}>↓</button>` : '';
+    return `<div class="project-filter-choice" data-field="${name}"><label><input type="checkbox" ${pinned ? 'checked' : ''}>${title}</label>${arrows}</div>`;
+  }).join('');
+  syncProjectDateHint();
+}
+
+function storeProjectFilterLayout(name, focusSelector = 'input') {
+  try { localStorage.setItem(projectLayoutKey(), JSON.stringify(quickProjectFields)); } catch {}
+  renderProjectFilterLayout();
+  if (name) {
+    const row = $('#projectFilterChoices [data-field="' + name + '"]');
+    (row.querySelector(focusSelector + ':not(:disabled)') || row.querySelector('input')).focus();
+  }
+}
+
+function moveQuickProjectField(name, index, focusSelector) {
+  const from = quickProjectFields.indexOf(name);
+  if (from < 0 || index < 0 || index >= quickProjectFields.length || from === index) return;
+  quickProjectFields.splice(from, 1);
+  quickProjectFields.splice(index, 0, name);
+  storeProjectFilterLayout(name, focusSelector);
+}
+
+const filterChoices = $('#projectFilterChoices');
+filterChoices.addEventListener('change', event => {
+  if (!event.target.matches('input[type=checkbox]')) return;
+  const name = event.target.closest('[data-field]').dataset.field;
+  quickProjectFields = quickProjectFields.filter(key => key !== name);
+  if (event.target.checked) quickProjectFields.push(name);
+  storeProjectFilterLayout(name);
+});
+filterChoices.addEventListener('click', event => {
+  const arrow = event.target.closest('[data-shift]');
+  if (!arrow) return;
+  const name = arrow.closest('[data-field]').dataset.field;
+  moveQuickProjectField(name, quickProjectFields.indexOf(name) + Number(arrow.dataset.shift), '[data-shift="' + arrow.dataset.shift + '"]');
+});
+let quickFilterDrag = null;
+function finishQuickFilterDrag() {
+  quickFilterDrag?.target?.classList.remove('filter-drop-target');
+  quickFilterDrag = null;
+}
+filterChoices.addEventListener('pointerdown', event => {
+  const grip = event.target.closest('[data-filter-grip]');
+  if (!grip || event.button !== 0 || !event.isPrimary) return;
+  const name = grip.closest('[data-field]').dataset.field;
+  quickFilterDrag = {id:event.pointerId, name, target:null};
+  grip.setPointerCapture(event.pointerId);
+  event.preventDefault();
+});
+function quickFilterDropTarget(event) {
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest('#projectFilterChoices [data-field]');
+  return row && quickProjectFields.includes(row.dataset.field) ? row : null;
+}
+filterChoices.addEventListener('pointermove', event => {
+  if (quickFilterDrag?.id !== event.pointerId) return;
+  const row = quickFilterDropTarget(event);
+  if (row === quickFilterDrag.target) return;
+  quickFilterDrag.target?.classList.remove('filter-drop-target');
+  quickFilterDrag.target = row;
+  if (row && row.dataset.field !== quickFilterDrag.name) row.classList.add('filter-drop-target');
+});
+filterChoices.addEventListener('pointerup', event => {
+  if (quickFilterDrag?.id !== event.pointerId) return;
+  const name = quickFilterDrag.name;
+  const index = quickProjectFields.indexOf(quickFilterDropTarget(event)?.dataset.field);
+  finishQuickFilterDrag();
+  moveQuickProjectField(name, index);
+});
+for (const eventName of ['pointercancel', 'lostpointercapture']) {
+  filterChoices.addEventListener(eventName, event => {
+    if (quickFilterDrag?.id === event.pointerId) finishQuickFilterDrag();
+  });
+}
+$('#resetProjectFilterLayout').addEventListener('click', () => {
+  quickProjectFields = [...defaultQuickFields];
+  storeProjectFilterLayout();
+});
+$('#projectDateFilters').addEventListener('toggle', syncProjectDateHint);
+
 function setProjectAssetFilterPanel(open) {
   $('#projectAssetFilters').hidden = !open;
-  if (open) $('#projectFilterZone').textContent = '日期时区 · ' + projectFilterTimezone();
+  if (open) syncProjectDateHint();
   $('#toggleProjectAssetFilters').setAttribute('aria-expanded', String(open));
 }
 
@@ -2992,7 +3114,7 @@ function applyProjectAssetFilters() {
 }
 
 function updateProjectFolderSelection() {
-  $('#projectFilterZone').textContent = '日期时区 · ' + projectFilterTimezone();
+  syncProjectDateHint();
   $$('[data-project-folder]', $('#view-project')).forEach(item => item.classList.toggle(
     'active', !state.projectSmartFolderId && (item.dataset.projectFolder === '' ? null : Number(item.dataset.projectFolder)) === state.projectFolderId,
   ));
