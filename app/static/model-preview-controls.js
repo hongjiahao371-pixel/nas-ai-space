@@ -37,3 +37,50 @@ export function bindPreviewControls(canvas, apply, rotate) {
     controls.hidden = true;
   };
 }
+
+// Mouse drags rotate or pan. Two touch contacts move and scale the same
+// view. Keep each contact's last position so lifting a finger cannot jump.
+export function bindModelGestures(canvas, orbit, panZoom) {
+  const controller = new AbortController();
+  const {signal} = controller;
+  const contacts = new Map();
+
+  function pair() {
+    const [a, b] = contacts.values();
+    return {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y)};
+  }
+  canvas.addEventListener('pointerdown', event => {
+    if (event.button !== 0 && event.button !== 2) return;
+    if (contacts.size && (contacts.size >= 2 || event.pointerType !== 'touch' ||
+        contacts.values().next().value.type !== 'touch')) return;
+    contacts.set(event.pointerId, {x: event.clientX, y: event.clientY, type: event.pointerType,
+      pan: event.button === 2 || event.shiftKey});
+    canvas.setPointerCapture(event.pointerId);
+  }, {signal});
+  canvas.addEventListener('pointermove', event => {
+    const contact = contacts.get(event.pointerId);
+    if (!contact) return;
+    const before = contacts.size === 2 ? pair() : null;
+    const dx = event.clientX - contact.x, dy = event.clientY - contact.y;
+    contact.x = event.clientX;
+    contact.y = event.clientY;
+    if (before) {
+      const after = pair();
+      const zoom = before.distance > 1 && after.distance > 1 ? after.distance / before.distance : 1;
+      const rect = canvas.getBoundingClientRect();
+      const anchor = {x: before.x - rect.left - rect.width / 2, y: before.y - rect.top - rect.height / 2};
+      panZoom(after.x - before.x, after.y - before.y, zoom, anchor);
+    } else if (contact.pan) {
+      panZoom(dx, dy, 1, {x: 0, y: 0});
+    } else {
+      orbit(dx, dy);
+    }
+  }, {signal});
+  const end = event => contacts.delete(event.pointerId);
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(name, end, {signal});
+  canvas.addEventListener('contextmenu', event => event.preventDefault(), {signal});
+  return {
+    get active() { return contacts.size > 0; },
+    dispose() { controller.abort(); contacts.clear(); },
+  };
+}

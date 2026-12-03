@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {USDCParser} from '../app/static/vendor/usd/USDCParser.js';
 import {USDComposer} from '../app/static/vendor/usd/USDComposer.js';
+import {bindModelGestures} from '../app/static/model-preview-controls.js';
 import {decodeModelText, parseObj, prepareGeometry} from '../app/static/obj-geometry.js';
 import {parseBlend} from '../app/static/vendor/blend/jsblender.js';
 import {checkModelArchive,validateModel} from '../app/static/model-formats.js';
@@ -57,3 +58,27 @@ for (const [order, sign] of [[contour, 1], [[...contour].reverse(), -1]]) {
   assert.equal(area, sign * 7);
 }
 console.log('OBJ colors, normals, points, polyline separation, concave faces and UTF-16: PASS');
+
+const canvas = new EventTarget();
+canvas.setPointerCapture = () => {};
+canvas.getBoundingClientRect = () => ({left: 0, top: 0, width: 100, height: 100});
+const orbit = [], combined = [];
+const gestures = bindModelGestures(canvas, (...args) => orbit.push(args), (...args) => combined.push(args));
+function touch(type, pointerId, clientX, clientY) {
+  const event = Object.assign(new Event(type), {pointerId, clientX, clientY, pointerType: 'touch', button: 0});
+  canvas.dispatchEvent(event);
+}
+touch('pointerdown', 1, 25, 50);
+touch('pointerdown', 2, 75, 50);
+touch('pointermove', 2, 85, 50);
+assert.deepEqual(combined.pop(), [5, 0, 1.2, {x: 0, y: 0}]);
+assert.equal(orbit.length, 0);
+touch('pointercancel', 2, 85, 50);
+touch('pointermove', 1, 27, 54);
+assert.deepEqual(orbit.pop(), [2, 4]);
+touch('lostpointercapture', 1, 27, 54);
+assert.equal(gestures.active, false);
+gestures.dispose();
+touch('pointerdown', 1, 25, 50);
+assert.equal(gestures.active, false);
+console.log('Model gestures: pinch center, zoom, cancellation, orbit handoff and disposal: PASS');

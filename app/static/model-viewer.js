@@ -1,4 +1,4 @@
-import { bindPreviewControls } from './model-preview-controls.js?v=1';
+import { bindPreviewControls, bindModelGestures } from './model-preview-controls.js?v=2';
 import { decodeModelText, parseObj, prepareGeometry } from './obj-geometry.js?v=1';
 
 function parsePly(text) {
@@ -189,7 +189,6 @@ export async function mountModelViewer(canvas, url, fileName) {
   let angleX = -0.25;
   let angleY = 0.55;
   let distance = 4.5;
-  let drag = null;
   let ambient = 1;
   let wire = false;
   let wireMesh = null;
@@ -220,30 +219,19 @@ export async function mountModelViewer(canvas, url, fileName) {
   };
   const controller = new AbortController();
   const {signal} = controller;
-  canvas.addEventListener('pointerdown', event => {
-    if (event.button !== 0 && event.button !== 2) return;
-    drag = {
-      id: event.pointerId, x: event.clientX, y: event.clientY, angleX, angleY, panX, panY,
-      pan: event.button === 2 || event.shiftKey,
-    };
-    canvas.setPointerCapture(event.pointerId);
-  }, {signal});
-  canvas.addEventListener('pointermove', event => {
-    if (!drag || drag.id !== event.pointerId) return;
-    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-    if (drag.pan) {
-      panX = drag.panX + 2 * dx / canvas.clientWidth;
-      panY = drag.panY - 2 * dy / canvas.clientHeight;
-    } else {
-      angleY = drag.angleY + dx * 0.01;
-      angleX = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, drag.angleX + dy * 0.01));
-    }
+  const gestures = bindModelGestures(canvas, (dx, dy) => {
+    angleY += dx * 0.01;
+    angleX = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, angleX + dy * 0.01));
     draw();
-  }, {signal});
-  canvas.addEventListener('lostpointercapture', event => {
-    if (drag?.id === event.pointerId) drag = null;
-  }, {signal});
-  canvas.addEventListener('contextmenu', event => event.preventDefault(), {signal});
+  }, (dx, dy, zoom, anchor) => {
+    const previous = distance;
+    distance = Math.max(2.6, Math.min(9, distance / zoom));
+    const scale = previous / distance;
+    const x = 2 / canvas.clientWidth, y = -2 / canvas.clientHeight;
+    panX = panX * scale + x * (anchor.x * (1 - scale) + dx);
+    panY = panY * scale + y * (anchor.y * (1 - scale) + dy);
+    draw();
+  });
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
     distance = Math.max(2.6, Math.min(9, distance + event.deltaY * 0.003));
@@ -265,7 +253,7 @@ export async function mountModelViewer(canvas, url, fileName) {
     }
     draw();
   }, amount => {
-    if (!drag) { angleY += amount; draw(); }
+    if (!gestures.active) { angleY += amount; draw(); }
   });
 
   const controls = canvas.parentElement?.querySelector('.model-preview-controls');
@@ -285,6 +273,7 @@ export async function mountModelViewer(canvas, url, fileName) {
     if (disposed) return;
     disposed = true;
     controller.abort();
+    gestures.dispose();
     disposeControls();
     observer.disconnect();
     buffers.forEach(buffer => gl.deleteBuffer(buffer));

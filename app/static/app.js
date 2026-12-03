@@ -4230,12 +4230,13 @@ const MODEL_PREVIEW_PATTERN = /\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|v
 let publicModelDispose = null;
 let fileModelDispose = null;
 async function modelPreviewLoader(name) {
-  if (/\.obj$/i.test(name)) return (await import('/assets/model-viewer.js?v=4')).mountModelViewer;
-  return (await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer;
+  if (/\.obj$/i.test(name)) return (await import('/assets/model-viewer.js?v=5')).mountModelViewer;
+  return (await import('/assets/gltf-viewer.js?v=8')).mountGltfViewer;
 }
 
 function modelPreviewMarkup() {
-  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">拖动旋转 · 滚轮缩放 · 右键或 Shift 拖动平移</span><div class="model-preview-controls" hidden><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
+  const help = matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '拖动旋转 · 滚轮缩放 · 右键或 Shift 拖动平移';
+  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
 }
 async function openPublicModel(button) {
   const card = button.closest('[data-public-asset]'), asset=currentPublicAsset(card);
