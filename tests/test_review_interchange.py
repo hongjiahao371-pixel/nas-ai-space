@@ -16,6 +16,7 @@ class ReviewInterchangeTests(unittest.TestCase):
         return dict(title='样片 & "版本"', file_name='sample 25.mov', version_number=1,
                     kind='video', version_id=1, asset_id=2, duration=90, frame_rate=25,
                     width=1280, height=720, source_timecode='00:10:00:00', audio_codec='pcm_s16le',
+                    audio_streams=[{'channels': 1, 'sample_rate': 48000, 'layout': 'mono'}],
                     time_start=2, time_end=3, visibility='team', author='客户', body='修改 <这里>\x00', **changes)
 
     def test_fcpxml_real_timeline_and_frame_aligned_markers(self):
@@ -100,6 +101,64 @@ class ReviewInterchangeTests(unittest.TestCase):
         # An offline marker-only exchange does not require a media reference.
         offline = row | {"duration": None, "timecode_conflict": True}
         self.assertEqual(export_review_markers([offline], "edl", "01:00:00:00", False)[0], data)
+
+    def test_premiere_links_streams_without_merging_channels(self):
+        streams = [
+            {"channels": 1, "layout": "mono", "sample_rate": 48000, "offset": .4, "duration": 1.2},
+            {"channels": 2, "layout": "stereo", "sample_rate": 48000, "offset": 0, "duration": 3.5},
+        ]
+        row = self.row() | {"audio_streams": json.dumps(streams), "duration": 3.5, "video_frame_count": 75}
+        xml, _, _ = export_review_markers([row], "premiere", "00:00:00:00", False)
+        sequence = ET.fromstring(xml).find("sequence")
+        self.assertEqual(sequence.findtext("duration"), "88")
+        video = sequence.find("media/video/track/clipitem")
+        self.assertEqual(video.findtext("end"), "75")
+        self.assertEqual(video.findtext("file/duration"), "88")
+        self.assertEqual(video.findtext("file/media/audio/channelcount"), "3")
+        self.assertEqual(video.findtext("file/media/audio/samplecharacteristics/samplerate"), "48000")
+        tracks = sequence.findall("media/audio/track")
+        self.assertEqual([t.findtext("outputchannelindex") for t in tracks], ["1", "2", "3"])
+        self.assertEqual([t.findtext("clipitem/sourcetrack/trackindex") for t in tracks], ["1", "2", "3"])
+        self.assertEqual([t.get("currentExplodedTrackIndex") for t in tracks], [None, "0", "1"])
+        self.assertEqual([(t.findtext("clipitem/start"), t.findtext("clipitem/end")) for t in tracks],
+                         [("10", "40"), ("0", "88"), ("0", "88")])
+        ids = {clip.get("id") for clip in sequence.findall("media/*/track/clipitem")}
+        for clip in sequence.findall("media/*/track/clipitem"):
+            self.assertEqual({link.text for link in clip.findall("link/linkclipref")}, ids)
+
+    def test_premiere_silent_and_unknown_channels(self):
+        for streams, codec, ok in [([], None, True), (None, "aac", False),
+                                    ([{}], "aac", False), ([{"channels": None}], "pcm", False),
+                                    ([{"channels": 0}], "aac", False), ([{"channels": 33}], "pcm", False)]:
+            row = self.row() | {"audio_streams": streams, "audio_codec": codec}
+            with self.subTest(streams=streams):
+                if ok:
+                    xml, _, _ = export_review_markers([row], "premiere", "00:00:00:00", False)
+                    self.assertIsNone(ET.fromstring(xml).find(".//audio"))
+                else:
+                    with self.assertRaises(ValueError):
+                        export_review_markers([row], "premiere", "00:00:00:00", False)
+
+    def test_probe_normalizes_stream_offsets_and_preserves_sample_precision(self):
+        from app.services.extractors import _probe_media
+        streams = [
+            {"codec_type": "video", "start_time": "42.4", "nb_frames": "75", "duration": "3.0"},
+            {"codec_type": "audio", "codec_name": "pcm_s24le", "start_time": "42", "duration": "3.4",
+             "channels": 2, "sample_rate": "48000", "bits_per_raw_sample": "24", "channel_layout": "stereo"},
+            {"codec_type": "audio", "codec_name": "aac", "channels": 1, "sample_rate": "44100"},
+        ]
+        for format_info in ({}, {"start_time": "42.0"}):
+            payload = {"format": format_info, "streams": streams}
+            with patch("app.services.extractors.shutil.which", return_value="ffprobe"), patch(
+                "app.services.extractors.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(payload))
+            ):
+                metadata = _probe_media(Path("streams.mov"))["metadata"]
+                self.assertEqual(metadata["video_frame_count"], 75)
+                self.assertAlmostEqual(metadata["video_offset"], 0.4)
+                first, second = metadata["audio_streams"]
+                self.assertEqual(first, {"channels": 2, "sample_rate": 48000, "layout": "stereo", "depth": 24,
+                                         "offset": 0, "duration": 3.4})
+                self.assertEqual((second["depth"], second["duration"]), (0, None))
 
     def test_probe_reads_stream_timecode_and_detects_conflict(self):
         from app.services.extractors import _probe_media

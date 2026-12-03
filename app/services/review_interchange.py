@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 import zipfile
 from collections import defaultdict
+from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import quote
@@ -73,6 +75,81 @@ def _reviewed_video_frames(rows: list[dict], fps: Fraction) -> int:
     return duration
 
 
+def _premiere_audio(
+    media: ET.Element, file_media: ET.Element, video_clip: ET.Element, first: dict,
+    fps: Fraction, duration: int, add_clip: Callable[[ET.Element, str, int, int], ET.Element],
+) -> None:
+    streams = first.get("audio_streams") or []
+    if isinstance(streams, str):
+        streams = json.loads(streams)
+    if not streams:
+        if first.get("audio_codec"):
+            raise ValueError("缺少原片音轨信息，请先重建素材索引")
+        return
+
+    if not isinstance(streams, list) or any(not isinstance(stream, dict) for stream in streams):
+        raise ValueError("原片音轨信息无效，请先重建素材索引")
+    channel_counts = [stream.get("channels") for stream in streams]
+    if any(type(count) is not int or count <= 0 for count in channel_counts) or sum(channel_counts) > 32:
+        raise ValueError("独立声道导出需要明确的声道数，单个时间线支持 1 至 32 个输出声道")
+
+    total = sum(channel_counts)
+    source_audio = ET.SubElement(file_media, "audio")
+    _element(source_audio, "channelcount", total)
+    characteristics = ET.SubElement(source_audio, "samplecharacteristics")
+    for key, tag in (("sample_rate", "samplerate"), ("depth", "depth")):
+        values = {stream.get(key) for stream in streams}
+        if len(values) == 1 and (value := values.pop()):
+            _element(characteristics, tag, value)
+    if not len(characteristics):
+        source_audio.remove(characteristics)
+
+    audio = ET.SubElement(media, "audio")
+    _element(audio, "numOutputChannels", total)
+    outputs = ET.SubElement(audio, "outputs")
+    links = [(video_clip, "video", 1, None)]
+    channel = 0
+    stereo_group_count = 0
+    for stream in streams:
+        offset = stream.get("offset") or 0
+        start = max(0, round(offset * fps))
+        length = stream.get("duration")
+        end = duration if length is None else min(duration, round((offset + length) * fps))
+        stereo = stream["channels"] == 2 and stream.get("layout") == "stereo"
+        if stereo and start < end:
+            stereo_group_count += 1
+        for index in range(stream["channels"]):
+            channel += 1
+            output = ET.SubElement(outputs, "group")
+            _element(output, "index", channel)
+            _element(output, "numchannels", 1)
+            _element(output, "downmix", 0)
+            _element(ET.SubElement(output, "channel"), "index", channel)
+            track = ET.SubElement(audio, "track")
+            if stereo:
+                track.attrib.update(currentExplodedTrackIndex=str(index), totalExplodedTrackCount="2", premiereTrackType="Stereo")
+            if start < end:
+                audio_clip = add_clip(track, f"review-audio-{channel}", start, end)
+                audio_clip.set("premiereChannelType", "stereo" if stereo else "mono")
+                ET.SubElement(audio_clip, "file", id="review-file")
+                source = ET.SubElement(audio_clip, "sourcetrack")
+                _element(source, "mediatype", "audio")
+                _element(source, "trackindex", channel)
+                links.append((audio_clip, "audio", channel, stereo_group_count if stereo else None))
+            _element(track, "outputchannelindex", channel)
+
+    # XMEML links describe the same edit group from each member, including itself.
+    for clip, _, _, _ in links:
+        for other, kind, track_index, stereo_group in links:
+            link = ET.SubElement(clip, "link")
+            _element(link, "linkclipref", other.get("id"))
+            _element(link, "mediatype", kind)
+            _element(link, "trackindex", track_index)
+            _element(link, "clipindex", 1)
+            if stereo_group is not None:
+                _element(link, "groupindex", stereo_group)
+
+
 def _premiere(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     first = rows[0]
     fps, base, ntsc = _rate(first["frame_rate"])
@@ -109,12 +186,21 @@ def _premiere(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     media = ET.SubElement(sequence, "media")
     video = ET.SubElement(media, "video")
     video_format(ET.SubElement(video, "format"))
-    track = ET.SubElement(video, "track")
-    clip = ET.SubElement(track, "clipitem", id="review-clip")
-    _element(clip, "name", first["file_name"])
-    rate(clip)
-    for key, value in (("duration", duration), ("start", 0), ("end", duration), ("in", 0), ("out", duration)):
-        _element(clip, key, value)
+
+    def add_clip(track: ET.Element, clip_id: str, begin: int, end: int) -> ET.Element:
+        clip = ET.SubElement(track, "clipitem", id=clip_id)
+        _element(clip, "name", first["file_name"])
+        rate(clip)
+        for key, value in (("duration", duration), ("start", begin), ("end", end), ("in", begin), ("out", end)):
+            _element(clip, key, value)
+        return clip
+
+    video_start = max(0, round(float(first.get("video_offset") or 0) * fps))
+    video_frames = first.get("video_frame_count") or round(float(first.get("video_duration") or 0) * fps)
+    video_end = min(duration, video_start + video_frames) if video_frames else duration
+    if video_end <= video_start:
+        raise ValueError("原片画面时间范围无效，请先核对素材索引")
+    clip = add_clip(ET.SubElement(video, "track"), "review-clip", video_start, video_end)
     file = ET.SubElement(clip, "file", id="review-file")
     filename = Path(first["file_name"]).name
     _element(file, "name", filename)
@@ -123,7 +209,9 @@ def _premiere(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     _element(file, "duration", duration)
     source_start, source_dropped = _source_timecode(first, base, ntsc)
     put_timecode(file, source_start, source_dropped)
-    video_format(ET.SubElement(ET.SubElement(file, "media"), "video"))
+    file_media = ET.SubElement(file, "media")
+    video_format(ET.SubElement(file_media, "video"))
+    _premiere_audio(media, file_media, clip, first, fps, duration, add_clip)
     for row in rows:
         start_frame = round(float(row["time_start"]) * fps)
         marker = ET.SubElement(sequence, "marker")

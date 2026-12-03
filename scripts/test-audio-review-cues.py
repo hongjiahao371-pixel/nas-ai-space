@@ -146,7 +146,8 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     subprocess.run([
         "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
         "-i", "testsrc2=size=320x180:rate=30000/1001:duration=4",
-        "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-timecode", "01:00:59;00", str(clip),
+        "-f", "lavfi", "-i", "aevalsrc=sin(2*PI*431*t)|sin(2*PI*683*t):s=48000:d=4:c=stereo",
+        "-c:a", "aac", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-timecode", "01:00:59;00", str(clip),
     ], check=True)
     fid = request("POST", "/api/uploads", headers={"X-Filename": clip.name}, content=clip.read_bytes())["file"]["id"]
     asset = request("POST", f"/api/projects/{pid}/assets", json={"file_id": fid, "title": "Time range"})
@@ -222,6 +223,10 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     reference = sequence.find(".//file")
     assert Path(unquote(urlsplit(reference.findtext("pathurl")).path)).samefile(clip)
     assert reference.findtext("timecode/string") == "01:00:59;00"
+    tracks = sequence.findall("media/audio/track")
+    assert [track.findtext("clipitem/sourcetrack/trackindex") for track in tracks] == ["1", "2"]
+    assert all(track.get("premiereTrackType") == "Stereo" for track in tracks)
+    assert all(track.find("clipitem/file").get("id") == reference.get("id") for track in tracks)
     assert sequence.findtext("timecode/frame") == "0"
     assert [(m.findtext("in"), m.findtext("out")) for m in sequence.findall("marker")] == [("37", "66")]
 

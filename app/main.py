@@ -3471,7 +3471,8 @@ def _fill_review_media_metadata(rows: list[dict], format: str) -> None:
         # EDL addresses only the timeline. Both XML formats also describe the
         # original media, including its independent start timecode.
         has_source_timing = row["timecode_conflict"] is not None and bool(row["duration"])
-        if row["frame_rate"] and (format == "edl" or has_source_timing):
+        has_audio_layout = format != "premiere" or row["audio_streams"] is not None
+        if row["frame_rate"] and (format == "edl" or (has_source_timing and has_audio_layout)):
             continue
         file_id = row["source_file_id"]
         if file_id not in probed:
@@ -3491,7 +3492,10 @@ def _fill_review_media_metadata(rows: list[dict], format: str) -> None:
                 raise ValueError("无法读取原片帧率，请检查文件或先重建素材索引")
             probed[file_id] = {**metadata, **{key: info.get(key) for key in ("duration", "width", "height")}}
         info = probed[file_id]
-        row.update({key: info.get(key) for key in ("frame_rate", "timecode_conflict", "audio_codec", "duration", "width", "height")})
+        row.update({key: info.get(key) for key in (
+            "frame_rate", "timecode_conflict", "audio_codec", "audio_streams",
+            "video_frame_count", "video_offset", "video_duration", "duration", "width", "height",
+        )})
         row["source_timecode"] = info.get("timecode")
 
 
@@ -3534,6 +3538,11 @@ def export_project_review(
            COALESCE(json_extract(f.metadata_json, '$.timecode'), json_extract(f.metadata_json, '$.tags.timecode')) AS source_timecode,
            json_extract(f.metadata_json, '$.timecode_conflict') AS timecode_conflict,
            json_extract(f.metadata_json, '$.audio_codec') AS audio_codec,
+           COALESCE(json_extract(f.metadata_json, '$.audio_streams'),
+                    CASE WHEN json_type(f.metadata_json, '$.audio_codec') = 'null' THEN '[]' END) AS audio_streams,
+           json_extract(f.metadata_json, '$.video_frame_count') AS video_frame_count,
+           json_extract(f.metadata_json, '$.video_offset') AS video_offset,
+           json_extract(f.metadata_json, '$.video_duration') AS video_duration,
            rc.id AS comment_id, rc.x, rc.y, rc.drawing_json,
            (SELECT json_group_array(json_object('评论编号', ca.comment_id, '文件名', ca.original_name,
                    '类型', ca.mime, '字节数', ca.size_bytes))

@@ -211,6 +211,19 @@ def _extract_pdf_sections(
     return sections, errors, ocr_pages
 
 
+def _stream_seconds(stream: dict, key: str) -> float | None:
+    try:
+        seconds = float(stream[key])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
+def _stream_integer(stream: dict, key: str) -> int:
+    value = str(stream.get(key, ""))
+    return int(value) if value.isascii() and value.isdigit() and len(value) <= 12 else 0
+
+
 def _probe_media(path: Path, *, timeout: float = 30) -> dict[str, Any]:
     if not shutil.which("ffprobe"):
         return {}
@@ -228,6 +241,24 @@ def _probe_media(path: Path, *, timeout: float = 30) -> dict[str, Any]:
     video = next((stream for stream in payload.get("streams", []) if stream.get("codec_type") == "video"), {})
     audio = next((stream for stream in payload.get("streams", []) if stream.get("codec_type") == "audio"), {})
     format_data = payload.get("format", {})
+    media_start = _stream_seconds(format_data, "start_time")
+    if media_start is None:
+        starts = [_stream_seconds(s, "start_time") for s in payload.get("streams", [])
+                  if s.get("codec_type") in {"video", "audio"}]
+        media_start = min((start for start in starts if start is not None), default=0)
+    video_start = _stream_seconds(video, "start_time")
+    audio_streams = []
+    for stream in payload.get("streams", []):
+        if stream.get("codec_type") == "audio":
+            start = _stream_seconds(stream, "start_time")
+            audio_streams.append({
+                "channels": _stream_integer(stream, "channels"),
+                "sample_rate": _stream_integer(stream, "sample_rate"),
+                "depth": _stream_integer(stream, "bits_per_raw_sample") or _stream_integer(stream, "bits_per_sample"),
+                "layout": stream.get("channel_layout", ""),
+                "offset": start - media_start if start is not None else 0,
+                "duration": _stream_seconds(stream, "duration"),
+            })
     tags = format_data.get("tags", {})
     timecodes = {str(value) for stream in payload.get("streams", [])
                  if (value := stream.get("tags", {}).get("timecode"))}
@@ -255,6 +286,10 @@ def _probe_media(path: Path, *, timeout: float = 30) -> dict[str, Any]:
             "timecode": next(iter(timecodes)) if len(timecodes) == 1 else None,
             "timecode_conflict": len(timecodes) > 1,
             "audio_codec": audio.get("codec_name"),
+            "audio_streams": audio_streams,
+            "video_frame_count": _stream_integer(video, "nb_frames") or None,
+            "video_offset": video_start - media_start if video_start is not None else 0,
+            "video_duration": _stream_seconds(video, "duration"),
             "bit_rate": int(format_data.get("bit_rate", 0) or 0),
             "format": format_data.get("format_name"),
             "tags": tags,

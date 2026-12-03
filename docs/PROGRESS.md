@@ -1,3 +1,7 @@
+## 2026-12-04 Premiere 审阅时间线的原片音轨
+
+修复带声视频导出 Premiere XML 后缺失音轨的问题。两款浏览器各导出九份 MOV，逐个回读 17 个声道并核对画面与声音的起止帧。另测了 29.97 丢帧立体声 MP4。正式服务保留 v1.14.5。[逐项验收](ACCEPTANCE-review-source-audio.md)
+
 ## 2026-12-04 剪辑原片时间码与可选目录
 
 修正 Premiere XML 中缺失的原片起始码及片尾多一帧。单个视频版本可由剪辑电脑的浏览器把本地原片目录写入 Premiere XML 和 FCPXML。两种帧率、两款浏览器的实际导出和独立读取结果详见[验收记录](ACCEPTANCE-review-source-timecode.md)。本阶段为候选改动。
