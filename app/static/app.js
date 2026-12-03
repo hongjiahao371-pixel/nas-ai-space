@@ -7271,6 +7271,10 @@ $('#reviewCommentForm').addEventListener('submit', async event => {
   finally { button.disabled = false; }
 });
 
+function changedAssetFields(asset, values) {
+  return Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== asset[key]));
+}
+
 $('#assetDetailForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (!state.currentAsset) return;
@@ -7279,7 +7283,7 @@ $('#assetDetailForm').addEventListener('submit', async event => {
   const raw = Object.fromEntries(new FormData(form));
   const values = {...raw, rating:Number(raw.rating), folder_id:raw.folder_id ? Number(raw.folder_id) : null,
                   assignee_id:raw.assignee_id ? Number(raw.assignee_id) : null};
-  const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== asset[key]));
+  const changes = changedAssetFields(asset, values);
   const request = assetReviewRequest;
   const button = form.querySelector('button.primary');
   if (button.disabled) return;
@@ -7593,15 +7597,20 @@ $('#publicAssets').addEventListener('submit', async event => {
   const form = event.target.closest('[data-public-edit]');
   if (!form) return;
   event.preventDefault();
-  const changes = Object.fromEntries(new FormData(form));
-  if ('rating' in changes) changes.rating = Number(changes.rating);
+  const asset = currentPublicAsset(form.closest('[data-public-asset]'));
+  if (!asset) return;
+  const values = Object.fromEntries(new FormData(form));
+  if ('rating' in values) values.rating = Number(values.rating);
+  const changes = changedAssetFields(asset, values);
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
   const endpoint = `/api/public/shares/${encodeURIComponent(token)}/assets/${form.dataset.publicEdit}`;
   const button = $('button', form);
   button.disabled = true;
   try {
-    await api(endpoint, {method: 'PATCH', body: JSON.stringify({...changes, access_code: state.publicAccessCode})});
-    toast('素材信息已保存');
+    if (Object.keys(changes).length) {
+      await api(endpoint, {method: 'PATCH', body: JSON.stringify({...changes, access_code: state.publicAccessCode})});
+      toast('素材信息已保存');
+    }
     await loadPublicShare(state.publicAccessCode);
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }

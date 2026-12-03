@@ -65,6 +65,15 @@ def verify(client, base, chromium, output):
         editing.locator(f"#projectAssets [data-asset='{target}'] h3").click()
         editing.locator("[data-review-tab=details]").click()
         editing.locator("#assetDetailForm [name=description]").fill("文案已核对")
+        guest_fields = ["description", "status", "rating"]
+        editable = api("POST", f"/api/projects/{project}/shares", json={
+            "name":"客户可编辑", "asset_ids":[target], "visible_fields":guest_fields, "editable_fields":guest_fields,
+        })
+        guest_editor = browser.new_page()
+        guest_editor.goto(base+"/share/"+editable["token"])
+        guest_editor.locator(".public-field-editor summary").click()
+        guest_form = guest_editor.locator("[data-public-edit]")
+        guest_form.locator("textarea").fill("客户确认文案")
         card.locator("input[type=checkbox]").check()
 
         def change(control, value):
@@ -86,6 +95,13 @@ def verify(client, base, chromium, output):
         expect(editing.locator("#assetDetailForm [name=status]")).to_have_value("grading")
         expect(editing.locator("#assetDetailForm [name=rating]")).to_have_value("5")
         editing.close()
+        with guest_editor.expect_response(lambda r: r.request.method == "PATCH") as guest_write:
+            guest_form.locator("button").click()
+        assert guest_write.value.ok
+        assert set(guest_write.value.request.post_data_json) == {"description", "access_code"}
+        expect(guest_editor.locator("#publicAssets")).to_contain_text("调色待确认")
+        expect(guest_editor.locator("#publicAssets")).to_contain_text("评级：5 / 5")
+        guest_editor.close()
         expect(card.locator("input[type=checkbox]")).to_be_checked()
         expect(page.locator("#workflowSummary .workflow-row").filter(has_text="调色待确认")).to_contain_text("1")
         expect(card).to_contain_text("1 条待处理")
@@ -97,7 +113,7 @@ def verify(client, base, chromium, output):
         expect(page.locator("#workflowSummary .workflow-row").filter(has_text="无状态")).to_contain_text("1")
         details = api("GET", f"/api/assets/{target}")
         assert (details["status"],details["rating"],details["description"],details["tags"],details["folder_id"]) == (
-            "",5,"文案已核对",["外景"],folder)
+            "",5,"客户确认文案",["外景"],folder)
         page.reload()
         expect(status).to_have_value("")
         expect(rating).to_have_value("5")
