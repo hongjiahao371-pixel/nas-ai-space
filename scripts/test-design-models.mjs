@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
+import {registerBlockAttributes} from '../app/static/dxf-attributes.js';
 import {dimensionTextRows} from '../app/static/cad-annotations.js';
 import {restoreDimensionBlocks} from '../app/static/legacy-dwg-blocks.js';
 import {buildDxfDrawing} from '../app/static/cad-models.js';
@@ -133,6 +134,44 @@ assert.deepEqual(dimensionTextRows(String.raw`%%c18 {\H0.7x;\S+0.1^-0.2;}\P\U+00
 assert.deepEqual(dimensionTextRows('%%1292.0000 90%%127',true),[[{text:'Ø2.0000 90°'}]]);
 assert.deepEqual(dimensionTextRows('%%1292.0000'),[[{text:'%%1292.0000'}]]);
 console.log('CAD dimension pictures, transformed endpoints, filled arrows, tolerances and legacy block identity: PASS');
+
+const attributeParser=new DxfParser();
+registerBlockAttributes(attributeParser);
+const attributeSource=[
+  [0,'SECTION'],[2,'HEADER'],[9,'$ACADVER'],[1,'AC1032'],[0,'ENDSEC'],
+  [0,'SECTION'],[2,'ENTITIES'],[0,'INSERT'],[2,'TITLE'],[10,30],[20,8],[66,1],
+  [0,'ATTRIB'],[100,'AcDbText'],[10,32],[20,10],[1,'A-101'],[71,2],[72,5],[11,46],[21,10],
+  [100,'AcDbAttribute'],[2,'SHEET'],[70,0],[71,1],[72,0],[11,46],[21,10],
+  [0,'ATTRIB'],[10,32],[20,12],[1,'First'],[100,'AcDbAttribute'],[2,'NOTES'],[70,1],
+  [100,'AcDbXrecord'],[70,0],[101,'Embedded Object'],[10,32],[20,12],[40,1],[71,1],[3,'First\\P'],[1,'Second'],
+  [0,'SEQEND'],[0,'ATTRIB'],[2,'UNATTACHED'],[1,'unused'],
+  [0,'INSERT'],[2,'TITLE'],[10,60],[20,8],[0,'ATTRIB'],[2,'SHEET'],[1,'A-205'],[10,62],[20,10],
+  [0,'SEQEND'],[0,'ATTDEF'],[2,'FORM'],[70,2],[1,'Fixed'],[10,5],[20,2],
+  [0,'INSERT'],[2,'TITLE'],[0,'ATTRIB'],[2,'BROKEN'],[1,'missing Y'],[10,12],
+  [0,'LINE'],[10,0],[20,0],[11,1],[21,1],[0,'ENDSEC'],[0,'EOF'],
+];
+const parsedAttributes=attributeParser.parseSync(attributeSource.flat().join('\n')).entities;
+assert.deepEqual(parsedAttributes.map(e=>e.type),['INSERT','INSERT','ATTDEF','INSERT','LINE']);
+const [firstSheet,notes]=parsedAttributes[0].attributes;
+assert.deepEqual([firstSheet.text,firstSheet.generationFlags,firstSheet.halign],['A-101',2,5]);
+assert.deepEqual(firstSheet.endPoint,{x:46,y:10});
+assert.ok(notes.invisible);
+assert.equal(notes.mtext.text,'First\\PSecond');
+assert.deepEqual(parsedAttributes[1].attributes.map(e=>[e.tag,e.text]),[['SHEET','A-205']]);
+assert.ok(parsedAttributes[2].constant);
+assert.match(parsedAttributes[3].attributes[0].attributeWarning,/坐标/);
+
+const gridInsert={type:'INSERT',name:'TITLE',position:{x:3,y:5},xScale:2,rotation:90,columnCount:2,columnSpacing:12,rowCount:2,rowSpacing:7};
+const tile={entities:[{type:'LINE',vertices:[{x:0,y:0},{x:1,y:0}]}]};
+const gridDrawing=buildDxfDrawing({blocks:{TITLE:tile},entities:[gridInsert]});
+gridDrawing.updateMatrixWorld(true);
+const gridStarts=[];
+gridDrawing.traverse(node=>{
+  if (node.isLine) gridStarts.push(new THREE.Vector3().fromBufferAttribute(node.geometry.attributes.position,0)
+    .applyMatrix4(node.matrixWorld).toArray().slice(0,2).map(Math.round));
+});
+assert.deepEqual(gridStarts,[[3,5],[3,17],[-4,5],[-4,17]]);
+console.log('CAD title blocks: distinct insert attributes, R2018 flags, multiline values, record boundaries and grid positions: PASS');
 
 const mixedObj = parseObj([
   'v\t0 0 0 1 0 0', 'v 1 0 0', 'v 1 1 0 0 1 0', 'v 0 1 0',
