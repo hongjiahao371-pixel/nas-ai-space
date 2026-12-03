@@ -674,15 +674,14 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
             if extension == ".gpr" and shutil.which("gpr_tools"):
                 temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-")
                 prepared_path = Path(temporary.name) / "converted.jpg"
-                width, height = render_gpr(path, prepared_path, 2048)
-                try:
-                    result.update(_image_info(path))  # Keep any readable EXIF from the original container.
-                except (OSError, ValueError):
-                    pass
-                if not result.get("captured_at"):
-                    result["captured_at"] = _probe_media(path).get("captured_at")
-                result.update(width=width, height=height)
-                result["metadata"].update(format="GPR", source_format="gpr", decoder="gopro-gpr")
+                original_info = {}
+                width, height = render_gpr(path, prepared_path, 2048, metadata=original_info)
+                captured = (_normalize_datetime(original_info.get("DateTimeOriginal"))
+                            or _normalize_datetime(original_info.get("DateTime")))
+                result.update(width=width, height=height, latitude=original_info.pop("latitude", None),
+                              longitude=original_info.pop("longitude", None),
+                              captured_at=captured or _probe_media(path).get("captured_at"))
+                result["metadata"].update(format="GPR", source_format="gpr", decoder="gopro-gpr", exif=original_info)
             else:
                 try:
                     result.update(_image_info(path))

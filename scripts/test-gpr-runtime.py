@@ -25,6 +25,16 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+CAPTURE = {
+    "GOPR2657": ("HERO5 Black", "2018:12:22 12:55:04", False),
+    "GOPR0024": ("HERO6 Black", "2016:01:01 23:07:27", True),
+    "GOPR9231": ("HERO7 Black", "2018:09:26 08:25:27", True),
+    "GOPR0002": ("HERO9 Black", "2020:10:04 13:31:13", False),
+    "GPBK7066": ("FUSION", "2017:09:21 16:40:10", False),
+    "GPFR7066": ("FUSION", "2017:09:21 16:40:10", True),
+}
+
+
 def fetch(folder):
     for name, checksum, _, _ in CASES:
         target = folder / (name + ".GPR")
@@ -54,14 +64,20 @@ def verify(folder, app_root):
         for name, checksum, expected, signature in CASES:
             source = folder / (name + ".GPR")
             assert digest(source) == checksum, name
-            dims = render_gpr(source, destination, 1024)
+            fields = {}
+            dims = render_gpr(source, destination, 1024, metadata=fields)
             assert dims == expected, (name, dims)
+            model, date, has_location = CAPTURE[source.stem]
+            assert (fields.get("Make"), fields.get("Model"), fields.get("DateTimeOriginal")) == ("GoPro", model, date)
+            assert ("latitude" in fields) == ("longitude" in fields) == has_location
             with Image.open(destination) as im:
                 assert im.format == "JPEG" and im.size == (1024, round(expected[1]*1024/expected[0]))
+                assert not im.getexif(), "Camera EXIF should not be embedded in the preview"
                 actual = im.convert("L").resize((4, 4), Image.Resampling.BOX).tobytes()
                 delta = max(abs(a-b) for a,b in zip(actual, bytes.fromhex(signature)))
                 assert delta <= 5, (name, delta)
                 result["samples"][name] = {"sensor": dims, "preview": im.size, "max_luma_error": delta}
+                result["samples"][name].update(camera=model, date_verified=True, gps_present=has_location)
             assert digest(source) == checksum
         before = digest(destination)
         truncated = Path(d) / "truncated.gpr"

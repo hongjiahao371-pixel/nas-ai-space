@@ -36,6 +36,18 @@ class GprPreviewTest(unittest.TestCase):
                 gpr_preview.render_gpr(self.photo, self.preview, 300)
             worker.assert_not_called()
 
+    def test_coordinate_accepts_both_hemispheres_and_rejects_invalid_fields(self):
+        convert = gpr_preview._coordinate
+        self.assertEqual(convert((2, 30, 0), "S", "N", "S", 90), -2.5)
+        self.assertEqual(convert((2, 30, 0), "W", "E", "W", 180), -2.5)
+        self.assertEqual(convert((0, 0, 0), "N", "N", "S", 90), 0.0)
+        for parts, ref in (((1, 0, 0), "?"), ((91, 0, 0), "N"), ((90, 0, 1), "N"),
+                           ((1, 60, 0), "N"), ((float("nan"), 0, 0), "S"), ((1,), "N")):
+            self.assertIsNone(convert(parts, ref, "N", "S", 90))
+
+    def test_unreadable_optional_metadata_returns_no_location(self):
+        self.assertEqual(gpr_preview._source_metadata(self.photo), {})
+
     def test_failed_decoder_preserves_previous_preview(self):
         self.preview.write_bytes(b'old preview')
         with patch.object(gpr_preview.shutil, 'which', return_value=shutil.which('false') or '/bin/false'):
