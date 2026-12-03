@@ -474,12 +474,28 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS idx_assets_project_folder ON assets(project_id, folder_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(project_id, status, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS project_tags (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    tag_key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY(project_id, tag_key)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS project_asset_tags (
     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     tag_key TEXT NOT NULL,
     name TEXT NOT NULL,
     PRIMARY KEY(asset_id, tag_key)
 );
+
+-- Keep the project dictionary even when its last asset assignment is removed.
+CREATE TRIGGER IF NOT EXISTS remember_project_asset_tag AFTER INSERT ON project_asset_tags
+BEGIN
+    INSERT INTO project_tags(project_id, tag_key, name)
+    SELECT a.project_id, NEW.tag_key, NEW.name FROM assets a WHERE a.id = NEW.asset_id
+    ON CONFLICT(project_id, tag_key) DO NOTHING;
+END;
+
 
 CREATE TABLE IF NOT EXISTS asset_versions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1022,6 +1038,13 @@ class Database:
             event_columns = {row[1] for row in connection.execute("PRAGMA table_info(events)").fetchall()}
             if "hidden" not in event_columns:
                 connection.execute("ALTER TABLE events ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+            if not connection.execute("SELECT 1 FROM app_settings WHERE key='project_tag_catalog_v1'").fetchone():
+                connection.execute("""INSERT INTO project_tags(project_id, tag_key, name)
+                    SELECT a.project_id, t.tag_key, MIN(t.name)
+                    FROM project_asset_tags t JOIN assets a ON a.id = t.asset_id
+                    GROUP BY a.project_id, t.tag_key ON CONFLICT(project_id, tag_key) DO NOTHING""")
+                connection.execute("""INSERT OR IGNORE INTO app_settings(key, value_json, updated_at)
+                    VALUES ('project_tag_catalog_v1', 'true', ?)""", (utc_now(),))
             if stage_migration:
                 self._backfill_index_stages(connection)
             self._normalize_pending_stages(connection)
