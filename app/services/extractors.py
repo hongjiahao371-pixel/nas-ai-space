@@ -26,6 +26,7 @@ from app.config import Settings, settings
 from app.services.braw import braw_preview_frame
 from app.services.hardware import ffmpeg_input_args
 from app.services.local_ai import LocalAIClient
+from app.services.gpr_preview import render_gpr
 from app.services.scanner import RAW_IMAGE_EXTENSIONS, SVG_EXTENSIONS, TEXT_DOCUMENT_EXTENSIONS
 
 
@@ -448,6 +449,9 @@ def _render_svg_preview(path: Path, destination: Path, size: int) -> None:
 
 def _convert_image(path: Path, destination: Path, size: int = 2048) -> str:
     extension = path.suffix.lower()
+    if extension == ".gpr" and shutil.which("gpr_tools"):
+        render_gpr(path, destination, size)
+        return "gopro-gpr"
     if extension == ".eip":
         from app.services.eip_preview import render_eip
         render_eip(path, destination, size)
@@ -667,20 +671,33 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
         prepared_path = path
         temporary: tempfile.TemporaryDirectory[str] | None = None
         try:
-            try:
-                result.update(_image_info(path))
-            except (OSError, ValueError):
+            if extension == ".gpr" and shutil.which("gpr_tools"):
                 temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-")
                 prepared_path = Path(temporary.name) / "converted.jpg"
-                decoder = _convert_image(path, prepared_path)
-                result.update(_image_info(prepared_path))
-                result["metadata"].update({"source_format": extension.lstrip("."), "decoder": decoder})
-                source_probe = _probe_media(path)
-                result["captured_at"] = source_probe.get("captured_at") or result.get("captured_at")
-                if extension in PSD_EXTENSIONS:
-                    # 索引阶段已经完成一次全分辨率合成，直接铺好缩略图缓存，
-                    # 避免首次缩略图请求再合成一次
-                    _cache_psd_thumbnail(path, prepared_path, int(file.get("mtime_ns") or 0))
+                width, height = render_gpr(path, prepared_path, 2048)
+                try:
+                    result.update(_image_info(path))  # Keep any readable EXIF from the original container.
+                except (OSError, ValueError):
+                    pass
+                if not result.get("captured_at"):
+                    result["captured_at"] = _probe_media(path).get("captured_at")
+                result.update(width=width, height=height)
+                result["metadata"].update(format="GPR", source_format="gpr", decoder="gopro-gpr")
+            else:
+                try:
+                    result.update(_image_info(path))
+                except (OSError, ValueError):
+                    temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-")
+                    prepared_path = Path(temporary.name) / "converted.jpg"
+                    decoder = _convert_image(path, prepared_path)
+                    result.update(_image_info(prepared_path))
+                    result["metadata"].update({"source_format": extension.lstrip("."), "decoder": decoder})
+                    source_probe = _probe_media(path)
+                    result["captured_at"] = source_probe.get("captured_at") or result.get("captured_at")
+                    if extension in PSD_EXTENSIONS:
+                        # 索引阶段已经完成一次全分辨率合成，直接铺好缩略图缓存，
+                        # 避免首次缩略图请求再合成一次
+                        _cache_psd_thumbnail(path, prepared_path, int(file.get("mtime_ns") or 0))
             if file["size"] > 24 * 1024 * 1024 and prepared_path == path:
                 temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-large-")
                 prepared_path = Path(temporary.name) / "resized.jpg"
@@ -842,6 +859,10 @@ def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> Non
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".tmp.jpg")
     if kind == "image":
+        if path.suffix.lower() == ".gpr" and shutil.which("gpr_tools"):
+            # The decoder already publishes atomically from a request-private staging directory.
+            render_gpr(path, destination, size)
+            return
         if path.suffix.lower() in PSD_EXTENSIONS | VECTOR_DESIGN_EXTENSIONS | FONT_EXTENSIONS:
             # PSD/AI/EPS/字体等设计文件走各自的专用渲染路径
             _convert_image(path, temporary, size)
