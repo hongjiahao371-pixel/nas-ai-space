@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
+import {dimensionTextRows} from '../app/static/cad-annotations.js';
+import {restoreDimensionBlocks} from '../app/static/legacy-dwg-blocks.js';
+import {buildDxfDrawing} from '../app/static/cad-models.js';
 import HatchHandler from '../app/static/vendor/cad/dxf-hatch/hatch.js';
 import {buildHatch} from '../app/static/dxf-hatches.js';
 import {dxfSplinePaths} from '../app/static/dxf-splines.js';
@@ -97,6 +100,39 @@ const sector = {edges:[{...arc,type:4}, {type:1,start:{x:0,y:10},end:{x:0,y:0}},
   {type:1,start:{x:0,y:0},end:{x:10,y:0}}],isExternal:true};
 assert.ok(Math.abs(meshArea(buildHatch({isSolid:true,boundaryLoops:[sector]})) - 25*Math.PI) < .065);
 console.log('DXF HATCH parsing, holes, island styles, clipped line patterns and weighted edges: PASS');
+
+const dimensionFile = [
+  [0,'SECTION'],[2,'BLOCKS'],[0,'BLOCK'],[2,'*D1'],[10,0],[20,0],[30,0],
+  [0,'LINE'],[8,'0'],[10,2],[20,3],[11,12],[21,3],
+  [0,'SOLID'],[8,'0'],[10,2],[20,3],[11,4],[21,2],[12,4],[22,4],[13,4],[23,4],
+  [0,'ENDBLK'],[0,'ENDSEC'],[0,'SECTION'],[2,'ENTITIES'],[0,'DIMENSION'],
+  [2,'*d1'],[10,100],[20,200],[12,7],[22,4],[32,0],[11,4],[21,5],[31,3],[210,0],[220,1],[230,0],
+  [0,'ENDSEC'],[0,'EOF'],
+];
+const parsedDimension=new DxfParser().parseSync(dimensionFile.flat().join('\n'));
+const builtDimension=buildDxfDrawing(parsedDimension);
+builtDimension.updateMatrixWorld(true);
+const dimensionObjects=[];
+builtDimension.traverse(n=>{if(n.geometry)dimensionObjects.push(n);});
+assert.deepEqual(dimensionObjects.map(n=>n.type),['Line','Mesh']);
+const endpoint=new THREE.Vector3().fromBufferAttribute(dimensionObjects[0].geometry.attributes.position,0);
+endpoint.applyMatrix4(dimensionObjects[0].matrixWorld);
+assert.ok(endpoint.distanceTo(new THREE.Vector3(-9,3,7))<1e-10,'original block coordinates in tilted/translated dimension plane');
+assert.deepEqual(builtDimension.userData.previewWarnings,[]);
+parsedDimension.entities[0].block='missing';
+assert.throws(()=>buildDxfDrawing(parsedDimension),/尺寸标注缺少内嵌绘图块/);
+parsedDimension.entities.push({type:'LINE',vertices:[{x:0,y:0},{x:2,y:4}]});
+assert.deepEqual(buildDxfDrawing(parsedDimension).userData.previewWarnings,['尺寸标注缺少内嵌绘图块']);
+const oldBlocks=[{name:'*D',entities:[1]},{name:'*D',entities:[2]},{name:'Door',entities:[3]}], oldDxf={};
+assert.equal(restoreDimensionBlocks(oldDxf,oldBlocks,['*D1','*D2','Wall']),false);
+assert.deepEqual(oldBlocks.map(b=>b.name),['*D','*D','Door']);
+assert.equal(restoreDimensionBlocks(oldDxf,oldBlocks,['*D5','*D1','Door']),true);
+assert.deepEqual(oldDxf.blocks['*D1'].entities,[2]);
+assert.deepEqual(dimensionTextRows(String.raw`%%c18 {\H0.7x;\S+0.1^-0.2;}\P\U+00B112`),
+  [[{text:'Ø18 '},{top:'+0.1',bottom:'-0.2',separator:'^'}],[{text:'±12'}]]);
+assert.deepEqual(dimensionTextRows('%%1292.0000 90%%127',true),[[{text:'Ø2.0000 90°'}]]);
+assert.deepEqual(dimensionTextRows('%%1292.0000'),[[{text:'%%1292.0000'}]]);
+console.log('CAD dimension pictures, transformed endpoints, filled arrows, tolerances and legacy block identity: PASS');
 
 const mixedObj = parseObj([
   'v\t0 0 0 1 0 0', 'v 1 0 0', 'v 1 1 0 0 1 0', 'v 0 1 0',

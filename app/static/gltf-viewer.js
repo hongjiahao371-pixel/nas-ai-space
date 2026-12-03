@@ -3,7 +3,7 @@ import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
-import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=5';
+import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=6';
 import { bindPreviewControls, bindModelGestures } from './model-preview-controls.js?v=2';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
@@ -162,7 +162,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
   const materials = new Set();
   model.traverse(object => {
     for (const material of [object.material].flat()) {
-      if (material && 'wireframe' in material) materials.add(material);
+      if (!object.userData.cadLabel && material && 'wireframe' in material) materials.add(material);
     }
   });
   const disposeControls = bindPreviewControls(canvas, (wire, intensity) => {
