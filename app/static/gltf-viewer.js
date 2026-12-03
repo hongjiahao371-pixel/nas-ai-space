@@ -3,7 +3,7 @@ import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
-import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=4';
+import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=5';
 import { bindPreviewControls, bindModelGestures } from './model-preview-controls.js?v=2';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
@@ -195,9 +195,10 @@ export async function mountGltfViewer(canvas, url, fileName) {
   if (pointControl) {
     pointControl.parentElement.hidden = !pointMaterials.size;
     pointControl.addEventListener('input', pointChange);
-    if ((pointMaterials.size || drawing) && !materials.size) {
-      canvas.parentElement.querySelector('[data-model-wire]').parentElement.hidden = true;
-      canvas.parentElement.querySelector('[data-model-light]').parentElement.hidden = true;
+    if (pointMaterials.size || drawing) {
+      canvas.parentElement.querySelector('[data-model-wire]').parentElement.hidden = !materials.size;
+      canvas.parentElement.querySelector('[data-model-light]').parentElement.hidden =
+        ![...materials].some(material => !material.isMeshBasicMaterial);
     }
   }
   if (fitPlan) draw();

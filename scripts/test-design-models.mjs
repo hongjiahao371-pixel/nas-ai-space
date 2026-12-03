@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
+import HatchHandler from '../app/static/vendor/cad/dxf-hatch/hatch.js';
+import {buildHatch} from '../app/static/dxf-hatches.js';
 import {dxfSplinePaths} from '../app/static/dxf-splines.js';
 import {USDCParser} from '../app/static/vendor/usd/USDCParser.js';
 import {USDComposer} from '../app/static/vendor/usd/USDComposer.js';
@@ -55,6 +57,46 @@ assert.deepEqual(natural[24].toArray(), [1,1,0]);
 assert.throws(() => dxfSplinePaths({fitPoints, closed:true}), /闭合/);
 assert.throws(() => dxfSplinePaths({fitPoints:[fitPoints[0], fitPoints[0]]}), /重合/);
 console.log('DXF weighted circles, unit weights, knot breaks and fit points: PASS');
+
+// Exercise the production scanner, its HATCH plug-in and the worker geometry builder.
+globalThis.DxfParser = DxfParser;
+const hatchParser = new DxfParser();
+hatchParser.registerEntityHandler(HatchHandler);
+const ringGroups = (flags, vertices) => [
+  [92,flags], [72,0], [73,1], [93,vertices.length],
+  ...vertices.flatMap(([x,y]) => [[10,x],[20,y]]), [97,0],
+];
+const ringSource = [
+  [0,'SECTION'], [2,'ENTITIES'], [0,'HATCH'], [8,'walls'], [10,0],[20,0],[30,0],
+  [2,'SOLID'], [70,1], [71,0], [91,2],
+  ...ringGroups(3, [[0,0],[10,0],[10,10],[0,10]]),
+  ...ringGroups(18, [[3,3],[7,3],[7,7],[3,7]]),
+  [75,0], [76,1], [98,0], [0,'ENDSEC'], [0,'EOF'],
+];
+const hatch = hatchParser.parseSync(ringSource.flat().join('\n')).entities[0];
+assert.equal(hatch.layer, 'walls');
+assert.equal(hatch.boundaryLoops.length, 2);
+function meshArea({vertices, indices}) {
+  let area = 0;
+  for (let i = 0; i < indices.length; i+=3) {
+    const [a,b,c] = indices.slice(i,i+3).map(id => id*2);
+    area += Math.abs((vertices[b]-vertices[a])*(vertices[c+1]-vertices[a+1]) -
+      (vertices[b+1]-vertices[a+1])*(vertices[c]-vertices[a]))/2;
+  }
+  return area;
+}
+assert.equal(meshArea(buildHatch(hatch)), 84);
+assert.equal(meshArea(buildHatch({...hatch,hatchStyle:2})), 100);
+const definition = {angle:0,base:{x:0,y:1},offset:{x:0,y:4}};
+const lines = buildHatch({...hatch,isSolid:false,definitionLines:[definition]}).segments;
+const rounded = [...lines].map(n => Math.round(n*1e9)/1e9);
+assert.deepEqual(rounded, [0,1,10,1, 0,5,3,5, 7,5,10,5, 0,9,10,9]);
+assert.throws(() => buildHatch({...hatch,isSolid:false,definitionLines:[{...definition,offset:{x:0,y:1e-12}}]}), /过于复杂/);
+assert.throws(() => buildHatch({...hatch,gradient:true}), /渐变/);
+const sector = {edges:[{...arc,type:4}, {type:1,start:{x:0,y:10},end:{x:0,y:0}},
+  {type:1,start:{x:0,y:0},end:{x:10,y:0}}],isExternal:true};
+assert.ok(Math.abs(meshArea(buildHatch({isSolid:true,boundaryLoops:[sector]})) - 25*Math.PI) < .065);
+console.log('DXF HATCH parsing, holes, island styles, clipped line patterns and weighted edges: PASS');
 
 const mixedObj = parseObj([
   'v\t0 0 0 1 0 0', 'v 1 0 0', 'v 1 1 0 0 1 0', 'v 0 1 0',

@@ -82,3 +82,5 @@ Exact upstream revisions, package integrity, source links, modifications and reb
 - Scribus and libcdr-tools are distribution packages used as separate executables. Their GPL notices and component-specific copyright files remain under `/usr/share/doc/scribus*/copyright` and `/usr/share/doc/libcdr*/copyright`; their corresponding Debian source packages are available through the Debian source archive for the installed package versions. LibreOffice Draw is also installed under the existing LibreOffice component terms.
 
 Design previews are compatibility renderings, not proprietary vendor runtimes. Originals are preserved; external linked content is removed before IDML layout rendering. These components retain their own licenses.
+
+The CAD fill reader and geometry helpers in app/static/vendor/cad/dxf-hatch come from [dxf-viewer](https://github.com/vagran/dxf-viewer/tree/8faf151086e2e1d116edee3f08d300c1c29d3160) under MPL-2.0. Its license and modified source are distributed in that directory.
