@@ -3471,6 +3471,23 @@ class APITests(unittest.TestCase):
                 self.assertEqual(rejected.status_code, 400)
         self.assertEqual(state.database.get_file(file["id"])["metadata_json"], "{}")
 
+        stored = probed["metadata"] | {"audio_codec": "pcm_s16le"}
+        complete = stored | {"audio_streams": [{"channels": 2, "layout": "stereo", "sample_rate": 48000}]}
+        for metadata, channels, probes in [(stored, 2, 1), (complete, 2, 0), (stored | {"audio_codec": None}, 0, 0)]:
+            with self.subTest(metadata=metadata):
+                snapshot = json.dumps(metadata)
+                state.database.execute("UPDATE files SET metadata_json = ? WHERE id = ?", (snapshot, file["id"]))
+                with patch("app.services.extractors._probe_media", return_value=probed | {"metadata": complete}) as probe:
+                    response = self.client.get(path, params=options | {"format": "premiere"})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(probe.call_count, probes)
+                with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                    self.assertEqual(len(archive.namelist()), 2)
+                    for name in archive.namelist():
+                        xml = ElementTree.fromstring(archive.read(name))
+                        self.assertEqual(len(xml.findall("./sequence/media/audio/track/clipitem")), channels)
+                self.assertEqual(state.database.get_file(file["id"])["metadata_json"], snapshot)
+
     def test_review_reply_visibility_and_filtered_exports(self) -> None:
         project_id = state.workspaces.create_project("评论回复验收", "", "#7c8cff", None)["id"]
         uploaded = self.client.post("/api/uploads", content=b"sample", headers={"X-Filename": "review-thread.txt"})
