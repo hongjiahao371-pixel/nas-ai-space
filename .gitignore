@@ -28,6 +28,7 @@ work/
 *.tgz
 *.tar
 *.tar.gz
+!third_party/gopro-gpr/source.tar.gz
 
 .nas-ai-releases/
 .nas-ai-restores/

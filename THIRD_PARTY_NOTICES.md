@@ -20,6 +20,8 @@ headers; the upstream MIT license applies to the vendored files.
 
 ## Runtime components and models
 
+The GoPro photo preview build uses [`gopro/gpr`](https://github.com/gopro/gpr) revision `446c736a38fb14f51343605c0780d347dc602f89`. The matching buildable source, build instructions, GoPro license, and Adobe DNG/XMP license notices are under [`third_party/gopro-gpr`](third_party/gopro-gpr/) and `/usr/local/share/nas-ai-space/gopro-gpr` in candidate images. The project does not redistribute the camera samples used for validation.
+
 The default Compose stack downloads or runs external components such as
 Ollama, Qdrant and Speaches. It also downloads the models selected in `.env`
 (by default Qwen3 Embedding, Qwen3-VL and faster-whisper). These artifacts are
