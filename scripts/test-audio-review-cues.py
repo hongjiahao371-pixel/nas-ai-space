@@ -18,6 +18,8 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree as ET
 
 import httpx
 from playwright.sync_api import expect, sync_playwright
@@ -144,7 +146,7 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     subprocess.run([
         "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
         "-i", "testsrc2=size=320x180:rate=30000/1001:duration=4",
-        "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(clip),
+        "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-timecode", "01:00:59;00", str(clip),
     ], check=True)
     fid = request("POST", "/api/uploads", headers={"X-Filename": clip.name}, content=clip.read_bytes())["file"]["id"]
     asset = request("POST", f"/api/projects/{pid}/assets", json={"file_id": fid, "title": "Time range"})
@@ -208,6 +210,20 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     saved = next(c for c in request("GET", f"/api/assets/{aid}")["comments"] if "Brush time stays" in c["body"])
     assert saved["time_start"] == 1.235 and len(saved["drawing"]) == 1
     expect(team.locator("#toggleDraw")).to_have_attribute("aria-pressed", "false")
+
+    team.locator("#exportFilteredReview").click()
+    export = team.locator("#reviewExportForm")
+    export.locator("[name=format]").select_option("premiere")
+    export.locator("[name=scope]").select_option("external")
+    export.locator("[name=media_folder]").fill(str(lib))
+    with team.expect_download() as download:
+        export.get_by_role("button", name="导出", exact=True).click()
+    sequence = ET.parse(download.value.path()).getroot().find("sequence")
+    reference = sequence.find(".//file")
+    assert Path(unquote(urlsplit(reference.findtext("pathurl")).path)).samefile(clip)
+    assert reference.findtext("timecode/string") == "01:00:59;00"
+    assert sequence.findtext("timecode/frame") == "0"
+    assert [(m.findtext("in"), m.findtext("out")) for m in sequence.findall("marker")] == [("37", "66")]
 
 
 def verify(c, base, lib, chrome):

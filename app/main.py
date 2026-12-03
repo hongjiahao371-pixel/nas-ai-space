@@ -3460,6 +3460,41 @@ def asset_review_brief(asset_id: int, principal: Auth) -> dict[str, Any]:
     return {"brief": brief, "source_count": len(sources)}
 
 
+def _fill_review_media_metadata(rows: list[dict], format: str) -> None:
+    from app.services.extractors import _probe_media
+
+    probed = {}
+    deadline = time.monotonic() + 15
+    for row in rows:
+        if row["kind"] != "video" or (format != "fcpxml" and row["time_start"] is None):
+            continue
+        # EDL addresses only the timeline. Both XML formats also describe the
+        # original media, including its independent start timecode.
+        has_source_timing = row["timecode_conflict"] is not None and bool(row["duration"])
+        if row["frame_rate"] and (format == "edl" or has_source_timing):
+            continue
+        file_id = row["source_file_id"]
+        if file_id not in probed:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("原片核对超时，请按单个素材导出，或先重建素材索引")
+            source_file = state.database.get_file(file_id) if file_id else None
+            if not source_file:
+                raise ValueError("原片已离线，无法核对剪辑导出信息")
+            try:
+                source = MultimodalService(settings).source_path(source_file)
+                info = _probe_media(source, timeout=min(5, remaining))
+            except (OSError, ValueError) as exc:
+                raise ValueError("原片不可用，无法核对剪辑导出信息") from exc
+            metadata = info.get("metadata", {})
+            if not metadata.get("frame_rate"):
+                raise ValueError("无法读取原片帧率，请检查文件或先重建素材索引")
+            probed[file_id] = {**metadata, **{key: info.get(key) for key in ("duration", "width", "height")}}
+        info = probed[file_id]
+        row.update({key: info.get(key) for key in ("frame_rate", "timecode_conflict", "audio_codec", "duration", "width", "height")})
+        row["source_timecode"] = info.get("timecode")
+
+
 @app.get("/api/projects/{project_id}/review-export")
 def export_project_review(
     project_id: int,
@@ -3525,35 +3560,7 @@ def export_project_review(
     safe_name = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(project["name"])).strip("-") or "project"
     if format in {"premiere", "edl", "fcpxml"}:
         try:
-            if format == "fcpxml":
-                # Older indexes did not inspect stream timecodes. Read only the
-                # missing metadata rather than silently assuming a zero start.
-                from app.services.extractors import _probe_media
-                probed = {}
-                deadline = time.monotonic() + 15
-                for row in rows:
-                    if row["kind"] != "video" or row["timecode_conflict"] is not None:
-                        continue
-                    file_id = row["source_file_id"]
-                    if file_id not in probed:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise ValueError("原片核对超时，请按单个素材导出，或先重建素材索引")
-                        source_file = state.database.get_file(file_id) if file_id else None
-                        if not source_file:
-                            raise ValueError("原片已离线，无法核对 FCPXML 时间码")
-                        try:
-                            source = MultimodalService(settings).source_path(source_file)
-                            info = _probe_media(source, timeout=min(5, remaining))
-                        except (OSError, ValueError) as exc:
-                            raise ValueError("原片不可用，无法核对 FCPXML 时间码") from exc
-                        metadata = info.get("metadata", {})
-                        if not metadata.get("frame_rate"):
-                            raise ValueError("无法读取原片帧率，请检查文件或先重建素材索引")
-                        probed[file_id] = {**metadata, **{key: info.get(key) for key in ("duration", "width", "height")}}
-                    info = probed[file_id]
-                    row.update({key: info.get(key) for key in ("frame_rate", "timecode_conflict", "audio_codec", "duration", "width", "height")})
-                    row["source_timecode"] = info.get("timecode")
+            _fill_review_media_metadata(rows, format)
             data, filename, mime = export_review_markers(rows, format, timeline_start, drop_frame)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

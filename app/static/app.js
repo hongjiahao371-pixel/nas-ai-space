@@ -3589,6 +3589,8 @@ function openReviewExport(filtered = false) {
   fields.status.value = filtered ? $('#reviewCommentStatus').value : 'all';
   fields.sort.value = filtered ? $('#reviewCommentSort').value : 'time';
   $('#reviewExportContext').hidden = !filtered;
+  fields.media_folder.value = '';
+  updateReviewExportFields();
   $('#reviewPromptText').hidden = true;
   $('#reviewPromptText').value = '';
   $('#reviewPromptStatus').textContent = '';
@@ -7079,14 +7081,23 @@ $('#publicAssets').addEventListener('submit', async event => {
 });
 
 const reviewExportForm = $('#reviewExportForm');
-reviewExportForm.elements.format.addEventListener('change', () => {
-  $('#reviewExportTiming').hidden = !['premiere', 'edl', 'fcpxml'].includes(reviewExportForm.elements.format.value);
-});
+function updateReviewExportFields() {
+  const fields = reviewExportForm.elements;
+  const format = fields.format.value;
+  $('#reviewExportTiming').hidden = !['premiere', 'edl', 'fcpxml'].includes(format);
+  const target = state.reviewExportTarget;
+  const version = target && state.currentAsset?.versions?.find(item => item.id === target.version);
+  const allowFolder = version?.kind === 'video' && ['premiere', 'fcpxml'].includes(format);
+  $('#reviewExportFolder').hidden = !allowFolder;
+  fields.media_folder.disabled = !allowFolder;
+}
+reviewExportForm.elements.format.addEventListener('change', updateReviewExportFields);
 async function exportReview(copyPrompt = false) {
   const fields = reviewExportForm.elements;
   const project = state.reviewExportTarget?.project || state.currentProjectId;
   if (!project) return;
   const format = copyPrompt ? 'prompt' : fields.format.value;
+  const mediaFolder = !copyPrompt && !fields.media_folder.disabled ? fields.media_folder.value.trim() : '';
   const params = new URLSearchParams({format, scope: fields.scope.value,
     status: fields.status.value, sort: fields.sort.value});
   if (state.reviewExportTarget) {
@@ -7123,7 +7134,12 @@ async function exportReview(copyPrompt = false) {
       return;
     }
     const encoded = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') || '');
-    const url = URL.createObjectURL(await response.blob());
+    let file = await response.blob();
+    if (mediaFolder) {
+      const {linkReviewMedia} = await import('./review-media-path.js?v=92');
+      file = await linkReviewMedia(file, mediaFolder);
+    }
+    const url = URL.createObjectURL(file);
     const link = Object.assign(document.createElement('a'), {
       href: url, download: encoded ? decodeURIComponent(encoded[1]) : 'project-review',
     });

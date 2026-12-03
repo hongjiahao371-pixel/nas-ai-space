@@ -60,6 +60,47 @@ class ReviewInterchangeTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
                 export_review_markers([self.row() | changes], 'fcpxml', '00:00:00:00', False)
 
+    def test_premiere_preserves_independent_source_and_timeline_timecodes(self):
+        for source_tc, timeline_df, source_display, first_frame in [
+            ("01:00:59;00", False, "DF", 109662),
+            ("01:00:59:00", True, "NDF", 109770),
+            (None, True, "NDF", 0),
+        ]:
+            with self.subTest(source=source_tc, timeline_df=timeline_df):
+                row = self.row() | {"frame_rate": 29.97, "source_timecode": source_tc}
+                data, _, _ = export_review_markers([row], "premiere", "02:00:00:00", timeline_df)
+                sequence = ET.fromstring(data).find("sequence")
+                file = sequence.find(".//file")
+                self.assertEqual(sequence.findtext("timecode/displayformat"), "DF" if timeline_df else "NDF")
+                self.assertEqual(file.findtext("timecode/string"), source_tc or "00:00:00:00")
+                self.assertEqual(file.findtext("timecode/frame"), str(first_frame))
+                self.assertEqual(file.findtext("timecode/displayformat"), source_display)
+                self.assertEqual(file.findtext("timecode/rate/ntsc"), "TRUE")
+                self.assertEqual(sequence.findtext("marker/in"), "60")
+                self.assertEqual(sequence.findtext("marker/out"), "90")
+                self.assertEqual(sequence.findtext(".//clipitem/in"), "0")
+
+    def test_premiere_end_boundary_matches_the_original_length(self):
+        row = self.row() | {"duration": 4, "time_start": 3, "time_end": 4}
+        data, _, _ = export_review_markers([row], "premiere", "00:00:00:00", False)
+        sequence = ET.fromstring(data).find("sequence")
+        for path in ("duration", "marker/out", ".//file/duration", ".//clipitem/end", ".//clipitem/out"):
+            self.assertEqual(sequence.findtext(path), "100")
+        for changes, message in [({"time_end": 4.04}, "范围"), ({"time_start": 4}, "范围"),
+                                 ({"timecode_conflict": True}, "冲突")]:
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                export_review_markers([row | changes], "premiere", "00:00:00:00", False)
+
+    def test_edl_rejects_outside_markers_when_duration_is_known(self):
+        row = self.row() | {"duration": 4, "time_start": 3, "time_end": 4}
+        data, _, _ = export_review_markers([row], "edl", "01:00:00:00", False)
+        self.assertIn(b"01:00:03:00 01:00:04:00", data)
+        with self.assertRaisesRegex(ValueError, "范围"):
+            export_review_markers([row | {"time_end": 4.04}], "edl", "01:00:00:00", False)
+        # An offline marker-only exchange does not require a media reference.
+        offline = row | {"duration": None, "timecode_conflict": True}
+        self.assertEqual(export_review_markers([offline], "edl", "01:00:00:00", False)[0], data)
+
     def test_probe_reads_stream_timecode_and_detects_conflict(self):
         from app.services.extractors import _probe_media
         payload = {'streams': [{'codec_type': 'video', 'avg_frame_rate': '30000/1001',
