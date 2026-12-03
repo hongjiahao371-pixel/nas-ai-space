@@ -53,6 +53,26 @@ def _element(parent: ET.Element, tag: str, value: object) -> None:
     ET.SubElement(parent, tag).text = _xml_text(value)
 
 
+def _source_timecode(first: dict, base: int, ntsc: bool) -> tuple[int, int]:
+    if first.get("timecode_conflict"):
+        raise ValueError("原片包含互相冲突的时间码，请先在剪辑软件核对")
+    code = first.get("source_timecode") or "00:00:00:00"
+    dropped = base // 15 if ";" in code and ntsc and base in {30, 60} else 0
+    return _start_frame(code, base, dropped), dropped
+
+
+def _reviewed_video_frames(rows: list[dict], fps: Fraction) -> int:
+    duration = round(float(rows[0].get("duration") or 0) * fps)
+    if duration <= 0:
+        raise ValueError("缺少原片时长，请先核对素材索引")
+    for row in rows:
+        start = round(float(row.get("time_start") or 0) * fps)
+        end = start if row.get("time_end") is None else round(float(row["time_end"]) * fps)
+        if not 0 <= start < duration or not start <= end <= duration:
+            raise ValueError("审阅时间点超出原片范围，请先核对评论时间")
+    return duration
+
+
 def _premiere(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     first = rows[0]
     fps, base, ntsc = _rate(first["frame_rate"])
@@ -66,6 +86,13 @@ def _premiere(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
         _element(node, "timebase", base)
         _element(node, "ntsc", "TRUE" if ntsc else "FALSE")
 
+    def put_timecode(parent: ET.Element, frame: int, drop_count: int) -> None:
+        node = ET.SubElement(parent, "timecode")
+        rate(node)
+        _element(node, "string", _timecode(frame, base, drop_count))
+        _element(node, "frame", frame)
+        _element(node, "displayformat", "DF" if drop_count else "NDF")
+
     def video_format(parent: ET.Element) -> None:
         node = ET.SubElement(parent, "samplecharacteristics")
         rate(node)
@@ -75,16 +102,10 @@ def _premiere(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
         _element(node, "fielddominance", "none")
 
     _element(sequence, "name", f"{first['title']} V{first['version_number']} 审阅")
-    duration = max(1, round(float(first["duration"] or 0) * fps), max(
-        round(float(row["time_end"] if row["time_end"] is not None else row["time_start"]) * fps) + 1 for row in rows
-    ))
+    duration = _reviewed_video_frames(rows, fps)
     _element(sequence, "duration", duration)
     rate(sequence)
-    tc = ET.SubElement(sequence, "timecode")
-    rate(tc)
-    _element(tc, "string", _timecode(start, base, dropped))
-    _element(tc, "frame", start)
-    _element(tc, "displayformat", "DF" if dropped else "NDF")
+    put_timecode(sequence, start, dropped)
     media = ET.SubElement(sequence, "media")
     video = ET.SubElement(media, "video")
     video_format(ET.SubElement(video, "format"))
@@ -100,6 +121,8 @@ def _premiere(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     _element(file, "pathurl", f"file://localhost/{quote(filename)}")
     rate(file)
     _element(file, "duration", duration)
+    source_start, source_dropped = _source_timecode(first, base, ntsc)
+    put_timecode(file, source_start, source_dropped)
     video_format(ET.SubElement(ET.SubElement(file, "media"), "video"))
     for row in rows:
         start_frame = round(float(row["time_start"]) * fps)
@@ -118,6 +141,8 @@ def _edl(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     fps, base, ntsc = _rate(first["frame_rate"])
     dropped = base // 15 if drop_frame and ntsc and base in {30, 60} else 0
     start = _start_frame(timecode, base, dropped)
+    if first.get("duration"):
+        _reviewed_video_frames(rows, fps)
     title = " ".join(first["title"].split())
     lines = [f"TITLE: {title} V{first['version_number']}", f"FCM: {'DROP FRAME' if dropped else 'NON-DROP FRAME'}", ""]
     for number, row in enumerate(rows, 1):
@@ -136,26 +161,17 @@ def _fcpxml(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     fps, base, ntsc = _rate(first.get("frame_rate"))
     dropped = base // 15 if drop_frame and ntsc and base in {30, 60} else 0
     timeline_start = _start_frame(timecode, base, dropped)
-    if first.get("timecode_conflict"):
-        raise ValueError("原片包含互相冲突的时间码，请先在剪辑软件核对")
-    source_tc = first.get("source_timecode") or "00:00:00:00"
-    source_start = _start_frame(source_tc, base, base // 15 if ";" in source_tc and ntsc and base in {30, 60} else 0)
+    source_start, _ = _source_timecode(first, base, ntsc)
 
     def seconds(frames: int) -> str:
         value = Fraction(frames, 1) / fps
         return f"{value.numerator}/{value.denominator}s" if value.denominator != 1 else f"{value.numerator}s"
 
     video = first.get("kind") == "video" and bool(first.get("file_name"))
-    duration = round(float(first.get("duration") or 0) * fps)
     if video:
-        if duration <= 0:
-            raise ValueError("缺少原片时长，请先核对素材索引")
-        for row in rows:
-            start = round(float(row.get("time_start") or 0) * fps)
-            end = round(float(row.get("time_end") or row.get("time_start") or 0) * fps)
-            if start < 0 or start >= duration or end < start or end > duration:
-                raise ValueError("审阅时间点超出原片范围，请先核对评论时间")
+        duration = _reviewed_video_frames(rows, fps)
     else:
+        duration = round(float(first.get("duration") or 0) * fps)
         end_frame = max(round(float(row.get("time_end") or row.get("time_start") or 0) * fps) + 1 for row in rows)
         duration = max(1, duration, end_frame)
     root = ET.Element("fcpxml", version="1.10")

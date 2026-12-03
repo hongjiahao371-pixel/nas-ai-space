@@ -3420,20 +3420,23 @@ class APITests(unittest.TestCase):
                                      2, 3, None, None, [], "team", None, "客户")
         path = f"/api/projects/{project_id}/review-export"
         options = {"timeline_start": "01:00:00:00", "drop_frame": "true"}
-        xml = self.client.get(path, params=options | {"format": "premiere"})
+        probed = {"duration": 10, "width": 640, "height": 360, "metadata": {
+            "frame_rate": 29.97, "timecode": "01:00:00;00", "timecode_conflict": False}}
+        with patch("app.services.extractors._probe_media", return_value=probed) as probe:
+            xml = self.client.get(path, params=options | {"format": "premiere"})
+            probe.assert_called_once()
         self.assertEqual(xml.status_code, 200)
         sequence = ElementTree.fromstring(xml.content).find("sequence")
         self.assertEqual(sequence.findtext("rate/timebase"), "30")
         self.assertEqual(sequence.findtext("rate/ntsc"), "TRUE")
         self.assertEqual(sequence.findtext("timecode/string"), "01:00:00;00")
+        self.assertEqual(sequence.findtext(".//file/timecode/frame"), "107892")
         self.assertEqual(sequence.findtext("marker/in"), "60")
         self.assertEqual(sequence.findtext("marker/out"), "90")
         edl = self.client.get(path, params=options | {"format": "edl"})
         self.assertEqual(edl.status_code, 200)
         self.assertIn("01:00:02;00 01:00:03;00", edl.text)
         self.assertIn("|D:30", edl.text)
-        probed = {"duration": 10, "width": 640, "height": 360, "metadata": {
-            "frame_rate": 29.97, "timecode": "01:00:00;00", "timecode_conflict": False}}
         with patch("app.services.extractors._probe_media", return_value=probed) as probe:
             fcpxml = self.client.get(path, params=options | {"format": "fcpxml"})
             probe.assert_called_once()
@@ -3454,6 +3457,19 @@ class APITests(unittest.TestCase):
         self.assertEqual(package.headers["Content-Type"], "application/zip")
         with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
             self.assertEqual(len(archive.namelist()), 2)
+
+        state.database.execute("UPDATE files SET metadata_json = '{}' WHERE id = ?", (file["id"],))
+        with patch("app.services.extractors._probe_media", return_value=probed) as probe:
+            legacy_edl = self.client.get(path, params=options | {"format": "edl"})
+            self.assertEqual(legacy_edl.status_code, 200)
+            probe.assert_called_once()
+            with zipfile.ZipFile(io.BytesIO(legacy_edl.content)) as archive:
+                self.assertTrue(all(b"FCM: DROP FRAME" in archive.read(name) for name in archive.namelist()))
+        with patch("app.services.extractors._probe_media", return_value={}):
+            for export_format in ("edl", "premiere"):
+                rejected = self.client.get(path, params={"format": export_format})
+                self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(state.database.get_file(file["id"])["metadata_json"], "{}")
 
     def test_review_reply_visibility_and_filtered_exports(self) -> None:
         project_id = state.workspaces.create_project("评论回复验收", "", "#7c8cff", None)["id"]
