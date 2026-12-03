@@ -3355,6 +3355,42 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.client.get(path, params={"min_duration": 15, "max_duration": 10}).status_code, 400)
         self.assertEqual(self.client.get(f"/api/projects/{project_id}").json()["asset_status_counts"], {"review": 2})
 
+    def test_card_rating_and_cleared_status_survive_workflow_changes(self) -> None:
+        project = state.workspaces.create_project("Project workflow", "", "#458976", None)["id"]
+        upload = self.client.post("/api/uploads", content=b"card review", headers={"X-Filename": "rating.txt"})
+        file = state.database.get_file(upload.json()["file"]["id"])
+        asset = state.workspaces.create_asset(project, file, None, "Original", None)["id"]
+        route = f"/api/projects/{project}/assets/batch"
+
+        def change(**fields):
+            return self.client.patch(route, json={"asset_ids": [asset], **fields})
+
+        self.assertEqual(change(status="review", rating=5).json()["updated"], 1)
+        patched = self.client.patch(f"/api/assets/{asset}", json={"description": "Only the notes"})
+        self.assertEqual((patched.json()["status"], patched.json()["rating"]), ("review", 5))
+        self.assertEqual(self.client.patch(f"/api/assets/{asset}", json={"title": None}).status_code, 409)
+        self.assertEqual(self.client.patch(f"/api/assets/{asset}", json={"rating": None}).status_code, 422)
+        self.assertEqual(change(status="").json()["updated"], 1)
+        self.assertEqual(change(status="", rating=5).json()["updated"], 0)
+        for rating in (-1, 6):
+            self.assertEqual(change(rating=rating).status_code, 422)
+        self.assertEqual(change(status="missing", rating=0).status_code, 409)
+        self.assertEqual(state.workspaces.asset_detail(asset)["rating"], 5)
+        statuses = [{"key": "ready", "name": "Ready", "color": "#228844"}]
+        state.workspaces.set_statuses(project, statuses)
+        state.workspaces.set_statuses(project, statuses, replacement="ready")
+        self.assertEqual(state.workspaces.asset_status_counts(project), {"": 1})
+        # Saving another field or replacing the project's workflow keeps an explicitly empty status.
+        saved = self.client.put(f"/api/assets/{asset}", json={
+            "title": "Original", "description": "Keep this", "rating": 5, "status": "",
+        })
+        self.assertEqual(saved.json()["status"], "")
+        self.assertEqual(change(rating=0).json()["updated"], 1)
+        self.assertEqual(change(rating=0).json()["updated"], 0)
+        detail = state.workspaces.asset_detail(asset)
+        self.assertEqual((detail["status"], detail["rating"], detail["description"]), ("", 0, "Keep this"))
+        self.assertEqual(state.workspaces.create_asset(project, file, None, "Next", None)["status"], "ready")
+
     def test_project_asset_batch_respects_project_member_role(self) -> None:
         from app.security import hash_password, token_digest
 
