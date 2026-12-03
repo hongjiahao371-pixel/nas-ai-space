@@ -121,6 +121,95 @@ def expect_position(media, seconds):
     )
 
 
+def mark_frame(page, media, start, button, *, draw):
+    media.evaluate("(m, t) => { m.pause(); m.currentTime = t; }", start)
+    expect_position(media, start)
+    button.click()
+    media.scroll_into_view_if_needed()
+    rect = media.bounding_box()
+    x = rect["x"] + rect["width"] * 0.46
+    y = rect["y"] + rect["height"] * 0.40
+    if draw:
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 20, y - 12, steps=4)
+        page.mouse.move(x + 35, y, steps=4)
+        page.mouse.up()
+    else:
+        page.mouse.click(x, y)
+
+
+def verify_video_feedback(request, base, lib, pid, team, guest):
+    clip = lib / "frame-review.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+        "-i", "testsrc2=size=320x180:rate=30000/1001:duration=4",
+        "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(clip),
+    ], check=True)
+    fid = request("POST", "/api/uploads", headers={"X-Filename": clip.name}, content=clip.read_bytes())["file"]["id"]
+    asset = request("POST", f"/api/projects/{pid}/assets", json={"file_id": fid, "title": "Time range"})
+    aid, vid = asset["id"], asset["cover_version_id"]
+    share = request("POST", f"/api/projects/{pid}/shares", json={
+        "asset_id": aid, "version_id": vid, "name": "Frame review", "can_comment": True, "can_download": False,
+    })
+    guest.goto(base + "/share/" + share["token"])
+    form = guest.locator("[data-public-comment-form]")
+    video = guest.locator(".public-asset-stage video")
+    stroke = guest.locator("[data-public-drawing] polyline")
+    expect_position(video, 0)
+    start = 37 * 1001 / 30000
+    end = 66 * 1001 / 30000
+    mark_frame(guest, video, start, form.locator("[data-public-draw]"), draw=True)
+    mark_frame(guest, video, start, form.locator("[data-public-anchor]"), draw=False)
+    expect(stroke).to_have_count(1)
+    expect(guest.locator(".comment-pin.pending")).to_have_count(1)
+    expect(form.locator("[name=time_start]")).to_have_value("1.235")
+    video.evaluate("(m, t) => m.currentTime = t", end)
+    expect_position(video, end)
+    form.locator("[data-public-end-time]").click()
+    expect(form.locator("[name=time_end]")).to_have_value("2.202")
+    form.locator("[name=guest_name]").fill("Frame reviewer")
+    form.locator("[name=body]").fill("Track this area during this interval")
+    form.get_by_role("button", name="发布意见").click()
+    comment = guest.locator("[data-public-review]").filter(has_text="Track this area")
+    jump = comment.locator("[data-jump-public-comment]")
+    expect(jump).to_have_text("查看画面标记 · 0:01.235 – 0:02.202")
+    stored = request("GET", f"/api/assets/{aid}")["comments"]
+    assert len(stored) == 1
+    review = stored[0]
+    assert (review["time_start"], review["time_end"], review["version_id"]) == (1.235, 2.202, vid)
+    assert len(review["drawing"]) == 1 and review["drawing"][0]["space"] == "media"
+    assert abs(review["x"] - .46) < .02 and abs(review["y"] - .40) < .02
+    guest.reload()
+    jump.click()
+    expect_position(video, 1.235)
+    expect(stroke).to_have_count(1)
+    for frame, expected_marks in ((36, 0), (38, 1), (65, 1), (67, 0)):
+        seconds = frame * 1001 / 30000
+        video.evaluate("(m, t) => m.currentTime = t", seconds)
+        expect_position(video, seconds)
+        expect(stroke).to_have_count(expected_marks)
+        expect(guest.locator(".comment-pin")).to_have_count(expected_marks)
+
+    team.goto(base + f"/#project?project={pid}&asset={aid}&version={vid}&comment={review['id']}")
+    video = team.locator("#reviewCanvas video")
+    form = team.locator("#reviewCommentForm")
+    expect_position(video, 1.235)
+    team_jump = team.locator(f"[data-jump-review-comment='{review['id']}']")
+    expect(team_jump).to_have_text("查看画面标记 · 0:01.235 – 0:02.202")
+    expect(team.locator("#annotationLayer polyline")).to_have_count(1)
+    mark_frame(team, video, start, team.locator("#toggleDraw"), draw=True)
+    expect(form.locator("[name=time_start]")).to_have_value("1.235")
+    video.evaluate("m => m.currentTime = 2.5")
+    expect_position(video, 2.5)
+    form.locator("[name=body]").fill("Brush time stays at the frame I marked")
+    form.get_by_role("button", name="发布意见").click()
+    expect(team.locator("[data-review-comment]").filter(has_text="Brush time stays")).to_be_visible()
+    saved = next(c for c in request("GET", f"/api/assets/{aid}")["comments"] if "Brush time stays" in c["body"])
+    assert saved["time_start"] == 1.235 and len(saved["drawing"]) == 1
+    expect(team.locator("#toggleDraw")).to_have_attribute("aria-pressed", "false")
+
+
 def verify(c, base, lib, chrome):
     def request(method, url, **kwargs):
         resp = c.request(method, url, **kwargs)
@@ -215,6 +304,12 @@ def verify(c, base, lib, chrome):
             expect(form.locator("[data-public-current-time]")).to_be_disabled()
             form.locator("[data-public-cancel-context]").click()
             expect(form.locator("[data-public-current-time]")).to_be_enabled()
+        with browser.new_context() as team, browser.new_context() as guest:
+            team.add_init_script(
+                'localStorage.setItem("nasAiToken",' + json.dumps(token)
+                + ');localStorage.setItem("nasAiOnboardingDismissed","1")'
+            )
+            verify_video_feedback(request, base, lib, pid, team.new_page(), guest.new_page())
         browser.close()
 
 
@@ -228,5 +323,5 @@ if __name__ == "__main__":
     ):
         verify(c, base, lib, opts.chromium)
     print(
-        "Audio library cues (cold/zero/end), project cue, guest comment save, reload, jump and reply controls: verified"
+        "Audio library cues (cold/zero/end), project cue, guest comment save, reload and replies, video brush, pin, range, saved frame and cross-role jump verified"
     )
