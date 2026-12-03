@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {createRequire} from 'node:module';
+import {dxfSplinePaths} from '../app/static/dxf-splines.js';
 import {USDCParser} from '../app/static/vendor/usd/USDCParser.js';
 import {USDComposer} from '../app/static/vendor/usd/USDComposer.js';
 import {bindModelGestures} from '../app/static/model-preview-controls.js';
@@ -23,6 +25,36 @@ const invalid=new Uint8Array(36);invalid.set(new TextEncoder().encode('BLENDER-v
 assert.throws(()=>parseBlend(invalid),/block size/);
 assert.throws(()=>checkModelArchive(new Uint8Array([80,75,3,4]).buffer),/不完整/);
 console.log('USDC inline double3, composed geometry, hostile counts, invalid USD/BLEND/archive: PASS');
+
+// Parse the same DXF group pairs that the DXF and DWG workers pass to the viewer.
+const DxfParser = createRequire(import.meta.url)('../app/static/vendor/cad/dxf-parser/dxf-parser.js');
+const arcGroups = [
+  [0,'SECTION'], [2,'ENTITIES'], [0,'SPLINE'], [70,4], [71,2], [72,6], [73,3],
+  ...[0,0,0,1,1,1].map(k => [40,k]),
+  [10,10], [20,0], [41,1], [10,10], [20,10], [41,Math.SQRT1_2], [10,0], [20,10], [41,1],
+  [0,'ENDSEC'], [0,'EOF'],
+];
+const arc = new DxfParser().parseSync(arcGroups.flat().join('\n')).entities[0];
+assert.deepEqual(arc.weights, [1, Math.SQRT1_2, 1]);
+for (const scale of [1, 1e307, 1e-307]) {
+  const [path] = dxfSplinePaths({...arc, weights: arc.weights.map(w => w * scale)});
+  assert.ok(path.every(v => Math.abs(v.length() - 10) < 1e-10));
+  assert.ok(Math.abs(path[12].x - 10*Math.SQRT1_2) < 1e-10);
+}
+const plain = dxfSplinePaths({...arc, weights: []})[0];
+assert.deepEqual(plain[12].toArray(), [7.5, 7.5, 0]);
+const controlPoints = [0,1,2,10,11,12].map(x => ({x, y:0}));
+const disconnected = dxfSplinePaths({controlPoints, degreeOfSplineCurve:2, knotValues:[0,0,0,.001,.001,.001,1,1,1]});
+assert.deepEqual(disconnected.map(path => [path[0].x, path.at(-1).x]), [[0,2],[10,12]]);
+assert.throws(() => dxfSplinePaths({...arc, weights:[.5]}), /权重/);
+assert.throws(() => dxfSplinePaths({...arc, knotValues:[0,0,1,-1,1,1]}), /节点序列/);
+const fitPoints = [{x:0,y:0}, {x:1,y:1}, {x:2,y:0}];
+const natural = dxfSplinePaths({fitPoints})[0];
+assert.deepEqual(natural[12].toArray(), [.5,.6875,0]);
+assert.deepEqual(natural[24].toArray(), [1,1,0]);
+assert.throws(() => dxfSplinePaths({fitPoints, closed:true}), /闭合/);
+assert.throws(() => dxfSplinePaths({fitPoints:[fitPoints[0], fitPoints[0]]}), /重合/);
+console.log('DXF weighted circles, unit weights, knot breaks and fit points: PASS');
 
 const mixedObj = parseObj([
   'v\t0 0 0 1 0 0', 'v 1 0 0', 'v 1 1 0 0 1 0', 'v 0 1 0',

@@ -48,14 +48,14 @@ self.onmessage = async ({data:{format,buffer}}) => {
         if(code!==0)throw new Error('DWG 文件无法转换，请检查文件版本或完整性');
         const size=module.FS.stat('preview.dxf').size;
         if(size>160*1024*1024)throw new Error('DWG 解码内容超过 160 MB，请先简化');
-        importScripts('./vendor/cad/dxf-parser/dxf-parser.js');
+        importScripts('./vendor/cad/dxf-parser/dxf-parser.js?v=2');
         result={dxf:new DxfParser().parseSync(module.FS.readFile('preview.dxf',{encoding:'utf8'}))};
       } finally {
         module.FS.unlink('source.dwg');
         if(module.FS.analyzePath('preview.dxf').exists)module.FS.unlink('preview.dxf');
       }
     } else if (format==='dxf') {
-      importScripts('./vendor/cad/dxf-parser/dxf-parser.js');
+      importScripts('./vendor/cad/dxf-parser/dxf-parser.js?v=2');
       result={dxf:new DxfParser().parseSync(new TextDecoder().decode(buffer))};
     } else throw new Error('未知 CAD 格式');
     const transfer=[];

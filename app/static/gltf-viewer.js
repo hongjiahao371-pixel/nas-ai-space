@@ -3,7 +3,7 @@ import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
-import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=3';
+import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=4';
 import { bindPreviewControls, bindModelGestures } from './model-preview-controls.js?v=2';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
@@ -91,18 +91,24 @@ export async function mountGltfViewer(canvas, url, fileName) {
   const base = Math.max(size.x, size.y, size.z) || 1;
   const camera = new THREE.PerspectiveCamera(45, 1, base / 100, base * 100);
   const target = center.clone();
-  let theta = 0.6;
-  let phi = 1.15;
+  const drawing = format === 'dxf' || format === 'dwg';
+  const plan = drawing && size.z <= Math.max(size.x, size.y) * 1e-8;
+  let theta = plan ? 0 : 0.6;
+  let phi = plan ? Math.PI / 2 : 1.15;
   let radius = base * 2.2;
+  let fitPlan = plan;
 
   const draw = () => {
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
     const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
-    if (canvas.width !== width || canvas.height !== height) {
+    if (canvas.width !== width || canvas.height !== height || camera.aspect !== width / height) {
       renderer.setSize(width, height, false);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
+    }
+    if (fitPlan) {
+      radius = 1.12 * Math.max(size.x / camera.aspect, size.y) / (2 * Math.tan(Math.PI / 8));
     }
     phi = Math.max(0.05, Math.min(Math.PI - 0.05, phi));
     radius = Math.max(base * 0.4, Math.min(base * 12, radius));
@@ -117,10 +123,12 @@ export async function mountGltfViewer(canvas, url, fileName) {
 
   const right = new THREE.Vector3(), up = new THREE.Vector3();
   const gestures = bindModelGestures(canvas, (dx, dy) => {
+    fitPlan = false;
     theta -= dx * 0.01;
     phi += dy * 0.01;
     draw();
   }, (dx, dy, zoom, anchor) => {
+    fitPlan = false;
     const previous = radius;
     radius = Math.max(base * 0.4, Math.min(base * 12, radius / zoom));
     // A screen pixel spans this much of the camera's target plane at unit distance.
@@ -133,6 +141,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
   });
   function wheel(event) {
     event.preventDefault();
+    fitPlan = false;
     radius += event.deltaY * 0.003 * base;
     draw();
   }
@@ -152,15 +161,31 @@ export async function mountGltfViewer(canvas, url, fileName) {
     scene.environmentIntensity = intensity;
     draw();
   }, amount => {
-    if (!gestures.active) { theta -= amount; draw(); }
+    if (!gestures.active) { fitPlan = false; theta -= amount; draw(); }
   });
+
+  const reset = canvas.parentElement?.querySelector('[data-model-reset]');
+  function resetDrawing() {
+    const rotateButton = canvas.parentElement.querySelector('[data-model-rotate]');
+    if (rotateButton?.getAttribute('aria-pressed') === 'true') rotateButton.click();
+    target.copy(center);
+    theta = plan ? 0 : 0.6;
+    phi = plan ? Math.PI / 2 : 1.15;
+    radius = base * 2.2;
+    fitPlan = plan;
+    draw();
+  }
+  if (drawing && reset) {
+    reset.hidden = false;
+    reset.addEventListener('click', resetDrawing);
+  }
 
   const pointControl = canvas.parentElement?.querySelector('[data-model-points]');
   const pointChange = () => { pointMaterials.forEach(material => { material.size = Number(pointControl.value); material.sizeAttenuation = false; }); draw(); };
   if (pointControl) {
     pointControl.parentElement.hidden = !pointMaterials.size;
     pointControl.addEventListener('input', pointChange);
-    if (pointMaterials.size && !materials.size) {
+    if ((pointMaterials.size || drawing) && !materials.size) {
       canvas.parentElement.querySelector('[data-model-wire]').parentElement.hidden = true;
       canvas.parentElement.querySelector('[data-model-light]').parentElement.hidden = true;
     }
@@ -175,6 +200,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
     canvas.removeEventListener('wheel', wheel);
     gestures.dispose();
     disposeControls();
+    reset?.removeEventListener('click', resetDrawing);
     observer.disconnect();
     pointControl?.removeEventListener('input', pointChange);
     const geometries = new Set(), allMaterials = new Set(), textures = new Set();

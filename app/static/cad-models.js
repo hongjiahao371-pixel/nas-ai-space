@@ -1,10 +1,10 @@
 import * as THREE from './vendor/three/three.module.js';
-import {NURBSCurve} from './vendor/three/NURBSCurve.js';
+import {dxfSplinePaths} from './dxf-splines.js?v=1';
 
 export function decodeCad(buffer,format,signal) {
   if(buffer.byteLength>40*1024*1024) throw new Error('模型交互预览限制为 40 MB，请先简化');
   return new Promise((resolve,reject)=>{
-    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=2');
+    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=3');
     let timer;
     const finish=(error,result)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);worker.terminate();error?reject(error):resolve(result)};
     const abort=()=>finish(new Error('预览已关闭'));
@@ -103,11 +103,21 @@ function dxfModel(data) {
         const center=vec(e.center),major=vec(e.majorAxisEndPoint),normal=vec(e.normalVector||{z:1}),minor=new THREE.Vector3().crossVectors(normal,major).normalize().multiplyScalar(major.length()*e.axisRatio);
         let start=e.startAngle||0,end=e.endAngle??Math.PI*2;while(end<start)end+=Math.PI*2;
         for(let i=0;i<=128;i++){const a=start+(end-start)*i/128;points.push(center.clone().addScaledVector(major,Math.cos(a)).addScaledVector(minor,Math.sin(a)));}
-      }else if(e.type==='SPLINE'&&!e.rational&&e.controlPoints?.length&&e.knotValues?.length){
-        const curve=new NURBSCurve(e.degreeOfSplineCurve,e.knotValues,e.controlPoints.map(p=>new THREE.Vector4(p.x,p.y,p.z||0,1)));points=curve.getPoints(Math.min(2048,e.controlPoints.length*24));
+      }else if(e.type==='SPLINE'){
+        let paths;
+        try { paths = dxfSplinePaths(e); }
+        catch (error) { warnings.add(error.message); continue; }
+        for (const path of paths) line(path,e,parent);
+        continue;
       }else{warnings.add(e.type+' 暂未绘制');continue;}
       if(points.length)line(points,e,parent,closed);
     }
   };
-  add(data.entities,group);group.userData.previewWarnings=[...warnings];return group;
+  add(data.entities,group);
+  if (warnings.size) {
+    let hasGeometry = false;
+    group.traverse(object => { if (object.geometry) hasGeometry = true; });
+    if (!hasGeometry) throw new Error([...warnings].join('；'));
+  }
+  group.userData.previewWarnings=[...warnings];return group;
 }
