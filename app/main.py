@@ -60,6 +60,7 @@ from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
 from app.services.share_watermarks import watermark_copy
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
+from app.services.project_colors import coverage as project_color_coverage
 from app.services.project_file_filters import ProjectFileFilters
 from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService, normalize_project_tags, shared_versions as _shared_versions
 
@@ -2796,6 +2797,22 @@ def update_project_statuses(
     _audit(principal, "project.statuses.update", "project", str(project_id),
            {"count": len(items), "replacement_status": payload.replacement_status})
     return {"items": items}
+
+
+@app.get("/api/projects/{project_id}/colors")
+def project_colors_status(project_id: int, principal: Auth) -> dict:
+    _project_context(project_id, principal)
+    return project_color_coverage(state.database, project_id)
+
+
+@app.post("/api/projects/{project_id}/colors", status_code=202)
+async def prepare_project_colors(project_id: int, principal: Auth) -> dict:
+    _project_context(project_id, principal, EDIT_ROLES)
+    state.database.execute("INSERT OR IGNORE INTO project_color_tracking(project_id) VALUES (?)", (project_id,))
+    task_id, existing = await state.tasks.submit_unique(
+        "project_colors", {"project_id": project_id, "retry": True}, priority=2, user_id=principal.get("user_id"),
+    )
+    return {"task_id": task_id, "existing": existing}
 
 
 @app.get("/api/projects/{project_id}/assets")

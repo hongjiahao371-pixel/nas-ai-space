@@ -923,6 +923,8 @@ main { grid-column: 2; min-width: 0; }
 .project-asset-filters label, .project-batch-form label { display: grid; min-width: 0; gap: 5px; color: var(--muted); font-size: var(--fs-xs); }
 .project-asset-filters input, .project-asset-filters select, .project-batch-form input, .project-batch-form select { width: 100%; min-width: 0; min-height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; }
 .project-filter-group { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+#projectColorFilters p { color: var(--muted); font-size: var(--fs-sm); margin: 8px 0; }
+#projectColorStatus { color: var(--text); margin-right: 8px; }
 .project-filter-group summary { cursor: pointer; color: var(--text); font-size: var(--fs-sm); }
 .project-filter-group > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); align-items: end; gap: 10px; margin-top: 10px; }
 #projectFilterZone { grid-column: 1 / -1; color: var(--muted); }

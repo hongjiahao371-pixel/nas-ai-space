@@ -924,11 +924,14 @@ def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> Non
         braw_preview_frame(settings.braw_decoder, path, temporary, size)
     elif kind == "video" and shutil.which("ffmpeg"):
         base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-        command = base + ffmpeg_input_args() + ["-ss", "00:00:01", "-i", str(path), "-frames:v", "1", "-vf", f"scale='min({size},iw)':-2", "-q:v", "3", str(temporary)]
-        result = subprocess.run(command, check=False, capture_output=True, timeout=45)
+        output = ["-i", str(path), "-frames:v", "1", "-vf", f"scale='min({size},iw)':-2", "-q:v", "3", str(temporary)]
+        seek = ["-ss", "00:00:01"]
+        result = subprocess.run(base + ffmpeg_input_args() + seek + output, check=False, capture_output=True, timeout=45)
         if result.returncode != 0:
-            fallback = base + ["-ss", "00:00:01", "-i", str(path), "-frames:v", "1", "-vf", f"scale='min({size},iw)':-2", "-q:v", "3", str(temporary)]
-            subprocess.run(fallback, check=True, capture_output=True, timeout=45)
+            result = subprocess.run(base + seek + output, check=False, capture_output=True, timeout=45)
+        # Seeking beyond a short clip can return success without creating a frame.
+        if result.returncode != 0 or not temporary.exists() or temporary.stat().st_size == 0:
+            subprocess.run(base + output, check=True, capture_output=True, timeout=45)
     else:
         raise ValueError("该文件类型不支持缩略图")
     temporary.replace(destination)

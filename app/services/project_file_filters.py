@@ -5,8 +5,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field
 
+from app.services.project_colors import CURRENT_PALETTE, FAMILIES
+
 
 class ProjectFileFilters(BaseModel):
+    color_family: str = Field(default="", max_length=20)
     file_extensions: str = Field(default="", max_length=200)
     min_size_mib: float | None = Field(default=None, ge=0, le=2**32, allow_inf_nan=False)
     max_size_mib: float | None = Field(default=None, ge=0, le=2**32, allow_inf_nan=False)
@@ -20,6 +23,8 @@ class ProjectFileFilters(BaseModel):
     comment_contains: str = Field(default="", max_length=250)
 
     def normalized(self) -> "ProjectFileFilters":
+        if self.color_family and self.color_family not in FAMILIES:
+            raise ValueError("请选择有效的画面色系")
         parts = [part.removeprefix(".").lower() for part in re.split(r"[,，;；\s]+", self.file_extensions.strip()) if part]
         if len(parts) > 20 or any(not re.fullmatch(r"[a-z0-9][a-z0-9_+-]*(?:\.[a-z0-9][a-z0-9_+-]*)*", p) for p in parts):
             raise ValueError("请填写最多 20 个文件扩展名，用逗号分隔")
@@ -56,6 +61,10 @@ class ProjectFileFilters(BaseModel):
         return bounds
 
     def apply(self, clauses: list[str], params: list[Any], *, external_comments_only: bool) -> None:
+        if self.color_family:
+            clauses.append(f"""f.status <> 'missing' AND EXISTS (SELECT 1 FROM file_colors pc,
+                json_each(pc.palette_json) color WHERE {CURRENT_PALETTE} AND color.key = ?)""")
+            params.append(self.color_family)
         if self.file_extensions:
             extensions = self.file_extensions.split(",")
             clauses.append("(" + " OR ".join("lower(av.file_name) GLOB ?" for _ in extensions) + ")")
