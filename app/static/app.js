@@ -262,6 +262,7 @@ function closeModal(modal) {
   }
   if (modal.id === 'assetReviewModal') {
     assetReviewRequest += 1;
+    closeReviewTagPicker();
     $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
     disposeReviewViewer();
     $('#reviewCanvas').innerHTML = '';
@@ -4037,8 +4038,207 @@ async function loadReviewVersion(versionId, seekTime = null) {
   renderReviewComments();
 }
 
+const reviewTagPicker = $('#reviewTagPicker');
+const reviewTagSearch = $('#reviewTagSearch');
+const reviewTagOptions = $('#reviewTagOptions');
+let tagNextCursor = null;
+let tagSearchRequest = 0;
+let tagSearchTimer;
+let pendingTagNames = new Set();
+let tagWrites = Promise.resolve();
+let tagAssignmentRevision = 0;
+
+function canEditReviewTags() {
+  return ['owner', 'manager', 'editor'].includes(state.currentAsset?.access_role);
+}
+
+function closeReviewTagPicker(returnFocus = false) {
+  clearTimeout(tagSearchTimer);
+  tagSearchRequest++;
+  reviewTagPicker.hidden = true;
+  $('#editReviewTags').setAttribute('aria-expanded', 'false');
+  if (returnFocus) $('#editReviewTags').focus();
+}
+
+function renderAssignedTags() {
+  const tags = state.currentAsset?.tags || [];
+  const canEdit = canEditReviewTags();
+  const applied = $('#reviewAssignedTags');
+  const focusedName = document.activeElement?.dataset.removeTag;
+  applied.replaceChildren();
+  for (const name of tags) {
+    const chip = document.createElement(canEdit ? 'button' : 'span');
+    chip.className = 'applied-project-tag';
+    chip.textContent = name;
+    if (canEdit) {
+      chip.type = 'button';
+      chip.dataset.removeTag = name;
+      chip.setAttribute('aria-label', '移除标签 ' + name);
+      chip.setAttribute('aria-disabled', String(pendingTagNames.has(name)));
+    }
+    applied.append(chip);
+  }
+  if (!tags.length) applied.textContent = '暂无标签';
+  $('#editReviewTags').hidden = !canEdit;
+  if (focusedName && canEdit) {
+    const next = [...applied.children].find(chip => chip.dataset.removeTag === focusedName);
+    (next || $('#editReviewTags')).focus({preventScroll:true});
+  }
+}
+
+function tagOption(name, key, selected, create = false) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.name = name;
+  if (create) {
+    button.dataset.create = 'true';
+    button.textContent = '创建并添加“' + name + '”';
+  } else {
+    button.dataset.key = key;
+    button.setAttribute('aria-label', name);
+    button.setAttribute('aria-pressed', String(selected));
+    button.textContent = name;
+  }
+  button.setAttribute('aria-disabled', String(pendingTagNames.has(name)));
+  return button;
+}
+
+function syncAssignedOptions(assigned) {
+  const keys = new Set(assigned.map(tag => tag.tag_key));
+  for (const button of reviewTagOptions.querySelectorAll('[data-key]')) {
+    button.setAttribute('aria-pressed', String(keys.has(button.dataset.key)));
+  }
+  state.currentAsset.tags = assigned.map(tag => tag.name);
+  renderAssignedTags();
+}
+
+async function loadReviewTagOptions(after = '') {
+  const assetId = state.currentAsset?.id;
+  if (!assetId || reviewTagPicker.hidden) return;
+  const request = ++tagSearchRequest;
+  const revision = tagAssignmentRevision;
+  const params = new URLSearchParams({q: reviewTagSearch.value, after});
+  const more = $('#moreReviewTags');
+  const fromMore = after && document.activeElement === more;
+  more.setAttribute('aria-disabled', 'true');
+  try {
+    const data = await api(`/api/assets/${assetId}/tag-options?${params}`);
+    if (request !== tagSearchRequest || assetId !== state.currentAsset?.id) return;
+    if (revision !== tagAssignmentRevision) return loadReviewTagOptions(after);
+    const restoreSearchFocus = !after && reviewTagOptions.contains(document.activeElement);
+    if (!after) reviewTagOptions.replaceChildren();
+    if (!after && data.new_name) reviewTagOptions.append(tagOption(data.new_name, '', false, true));
+    const firstNew = reviewTagOptions.childElementCount;
+    for (const item of data.items) reviewTagOptions.append(tagOption(item.name, item.tag_key, false));
+    syncAssignedOptions(data.assigned);
+    tagNextCursor = data.next_cursor;
+    more.hidden = !tagNextCursor;
+    $('#reviewTagHint').textContent = reviewTagOptions.childElementCount ? '' : '没有匹配的项目标签';
+    if (restoreSearchFocus) reviewTagSearch.focus();
+    if (fromMore && (document.activeElement === more || document.activeElement === document.body)) reviewTagOptions.children[firstNew]?.focus();
+  } catch (error) {
+    if (request === tagSearchRequest) $('#reviewTagHint').textContent = error.message;
+  } finally {
+    if (request === tagSearchRequest) more.setAttribute('aria-disabled', 'false');
+  }
+}
+
+function setTagPending(name, pending) {
+  for (const button of $$('#assetReviewTags button[data-name], #assetReviewTags button[data-remove-tag]')) {
+    if ((button.dataset.name ?? button.dataset.removeTag) === name) {
+      button.setAttribute('aria-disabled', String(pending));
+    }
+  }
+}
+
+function changeReviewTag(name, add, create = false) {
+  const asset = state.currentAsset;
+  if (!canEditReviewTags() || pendingTagNames.has(name)) return;
+  const review = assetReviewRequest;
+  pendingTagNames.add(name);
+  setTagPending(name, true);
+  // Accept consecutive selections immediately. Persist each delta in click order.
+  tagWrites = tagWrites.then(async () => {
+    try {
+      await api(`/api/projects/${asset.project_id}/assets/batch`, {
+        method: 'PATCH',
+        body: JSON.stringify({asset_ids:[asset.id], [add ? 'add_tags' : 'remove_tags']:[name]}),
+      });
+      if (state.currentProjectId === asset.project_id) loadProjectAssets();
+      if (state.currentAsset?.id !== asset.id) return;
+      const visibleReview = assetReviewRequest;
+      const current = await api(`/api/assets/${asset.id}/tag-options?limit=1`);
+      if (visibleReview !== assetReviewRequest || state.currentAsset?.id !== asset.id) return;
+      tagAssignmentRevision++;
+      syncAssignedOptions(current.assigned);
+      if (create) await loadReviewTagOptions();
+    } catch (error) {
+      if (review === assetReviewRequest) toast(error.message, true);
+    } finally {
+      if (review === assetReviewRequest) {
+        pendingTagNames.delete(name);
+        setTagPending(name, false);
+      }
+    }
+  });
+}
+
+$('#editReviewTags').addEventListener('click', () => {
+  if (!reviewTagPicker.hidden) return closeReviewTagPicker(true);
+  reviewTagSearch.value = '';
+  reviewTagOptions.replaceChildren();
+  $('#moreReviewTags').hidden = true;
+  $('#reviewTagHint').textContent = '';
+  reviewTagPicker.hidden = false;
+  $('#editReviewTags').setAttribute('aria-expanded', 'true');
+  reviewTagSearch.focus();
+  loadReviewTagOptions();
+});
+reviewTagSearch.addEventListener('input', () => {
+  tagSearchRequest++;
+  clearTimeout(tagSearchTimer);
+  reviewTagOptions.replaceChildren();
+  $('#moreReviewTags').hidden = true;
+  $('#reviewTagHint').textContent = '';
+  tagSearchTimer = setTimeout(() => loadReviewTagOptions(), 120);
+});
+reviewTagOptions.addEventListener('click', event => {
+  const button = event.target.closest('button[data-name]');
+  if (button) changeReviewTag(button.dataset.name, button.getAttribute('aria-pressed') !== 'true', Boolean(button.dataset.create));
+});
+$('#reviewAssignedTags').addEventListener('click', event => {
+  const button = event.target.closest('[data-remove-tag]');
+  if (button) changeReviewTag(button.dataset.removeTag, false);
+});
+$('#moreReviewTags').addEventListener('click', event => {
+  if (tagNextCursor && event.currentTarget.getAttribute('aria-disabled') !== 'true') loadReviewTagOptions(tagNextCursor);
+});
+reviewTagPicker.addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  if (event.key === 'Escape') {
+    event.preventDefault(); event.stopPropagation(); closeReviewTagPicker(true);
+    return;
+  }
+  const options = [...reviewTagOptions.children];
+  if (!options.length) return;
+  if (event.target === reviewTagSearch && event.key === 'Enter') {
+    event.preventDefault(); options[0].click();
+  } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    event.preventDefault();
+    const index = options.indexOf(event.target);
+    const next = event.key === 'ArrowDown' ? (index + 1) % options.length : (index <= 0 ? options.length - 1 : index - 1);
+    options[next].focus();
+  }
+});
+document.addEventListener('click', event => {
+  if (!reviewTagPicker.hidden && !event.target.closest('#assetReviewTags')) closeReviewTagPicker();
+});
+
 async function openAssetReview(assetId, seekTime = null, target = {}) {
   const request = ++assetReviewRequest;
+  closeReviewTagPicker();
+  $('#assetReviewTags').hidden = true;
+  pendingTagNames = new Set();
   state.currentAsset = null;
   state.currentVersionId = null;
   disposeReviewViewer();
@@ -4094,6 +4294,8 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     $('#manageReviewVersions').hidden = !canEdit;
     $('#shareReviewVersion').hidden = !['owner', 'manager'].includes(asset.access_role) ||
       Number(asset.project_id) !== Number(state.currentProjectId) || !$('#view-project').classList.contains('active');
+    $('#assetReviewTags').hidden = false;
+    renderAssignedTags();
     $('#assetDetailForm button').hidden = !canEdit;
     $$('#assetDetailForm input, #assetDetailForm textarea, #assetDetailForm select').forEach(element => { element.disabled = !canEdit; });
     const canComment = ['owner', 'manager', 'editor', 'reviewer'].includes(asset.access_role);
@@ -6976,7 +7178,8 @@ $('#assetDetailForm').addEventListener('submit', async event => {
   const form = event.currentTarget;
   const values = Object.fromEntries(new FormData(form));
   try {
-    state.currentAsset = await api(`/api/assets/${state.currentAsset.id}`, {
+    const request = assetReviewRequest;
+    const updated = await api(`/api/assets/${state.currentAsset.id}`, {
       method: 'PUT',
       body: JSON.stringify({
         title: values.title,
@@ -6987,6 +7190,8 @@ $('#assetDetailForm').addEventListener('submit', async event => {
         assignee_id: values.assignee_id ? Number(values.assignee_id) : null,
       }),
     });
+    if (request !== assetReviewRequest) return;
+    Object.assign(state.currentAsset, updated);
     $('#reviewAssetTitle').textContent = state.currentAsset.title;
     $('#reviewAssetStatus').textContent = assetStatusName(state.currentAsset.status);
     toast('素材信息已保存');

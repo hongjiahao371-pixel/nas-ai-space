@@ -786,6 +786,26 @@ class WorkspaceService:
         )
         return {row["status"]: row["count"] for row in rows}
 
+    def asset_tag_options(self, project_id: int, asset_id: int, query: str, after: str, limit: int) -> dict[str, Any]:
+        term = " ".join(query.split())
+        key = term.casefold()
+        with self.database.connect() as connection:
+            connection.execute("BEGIN")
+            assigned = [dict(row) for row in connection.execute(
+                "SELECT tag_key, name FROM project_asset_tags WHERE asset_id=? ORDER BY tag_key", (asset_id,),
+            )]
+            rows = [dict(row) for row in connection.execute(
+                """SELECT tag_key, name FROM project_tags WHERE project_id=? AND tag_key>?
+                   AND instr(tag_key, ?)>0 ORDER BY tag_key LIMIT ?""", (project_id, after, key, limit + 1),
+            )]
+            new_name = None
+            if term and len(term) <= 40 and "," not in term and "，" not in term:
+                if not connection.execute("SELECT 1 FROM project_tags WHERE project_id=? AND tag_key=?",
+                                          (project_id, key)).fetchone():
+                    new_name = term
+        return {"assigned": assigned, "items": rows[:limit], "new_name": new_name,
+                "next_cursor": rows[limit - 1]["tag_key"] if len(rows) > limit else None}
+
     def smart_folders(self, project_id: int) -> list[dict[str, Any]]:
         rows = self.database.fetchall(
             "SELECT id, name, filters_json FROM project_smart_folders WHERE project_id = ? ORDER BY name, id", (project_id,),

@@ -39,6 +39,7 @@ jobs:
           python scripts/test-audio-review-cues.py --chromium "$(command -v google-chrome)"
           python scripts/test-project-filters.py --chromium "$(command -v google-chrome)"
           python scripts/test-project-colors.py --chromium "$(command -v google-chrome)"
+          python scripts/test-review-tags.py --chromium "$(command -v google-chrome)"
       - name: Verify static assets and scripts
         run: |
           node --check app/static/app.js

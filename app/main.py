@@ -2947,6 +2947,16 @@ def create_project_asset(
     return asset
 
 
+@app.get("/api/assets/{asset_id}/tag-options")
+def asset_tag_options(asset_id: int, principal: Auth, q: str = Query("", max_length=120),
+                      after: str = Query("", max_length=160), limit: int = Query(40, ge=1, le=100)) -> dict[str, Any]:
+    row = state.database.fetchone("SELECT project_id FROM assets WHERE id=?", (asset_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="素材不存在")
+    _project_context(row["project_id"], principal)
+    return state.workspaces.asset_tag_options(row["project_id"], asset_id, q, after, limit)
+
+
 @app.get("/api/assets/{asset_id}")
 def asset_details(asset_id: int, principal: Auth) -> dict[str, Any]:
     asset, role = _asset_context(asset_id, principal)
@@ -2956,6 +2966,9 @@ def asset_details(asset_id: int, principal: Auth) -> dict[str, Any]:
             for attachment in comment.get("attachments", [])
             if (payload := _comment_attachment_payload(attachment))
         ]
+    asset["tags"] = [row["name"] for row in state.database.fetchall(
+        "SELECT name FROM project_asset_tags WHERE asset_id=? ORDER BY tag_key", (asset_id,),
+    )]
     asset["access_role"] = role
     asset["statuses"] = state.workspaces.list_statuses(int(asset["project_id"]))
     asset["members"] = state.workspaces.list_members(int(asset["project_id"]))

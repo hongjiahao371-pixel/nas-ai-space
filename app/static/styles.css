@@ -1229,6 +1229,25 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .public-overlay[data-place$="l"] { left: 8px; }
 .public-overlay[data-place$="r"] { right: 8px; }
 .public-overlay[data-place$="c"] { left: 50%; transform: translateX(-50%); }
+.review-tag-section { margin: 16px 0 8px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.review-tag-heading, .applied-project-tags { display: flex; align-items: center; gap: 6px; }
+.review-tag-heading { justify-content: space-between; margin-bottom: 8px; }
+.review-tag-heading h3 { margin: 0; font-size: var(--fs-sm); }
+.applied-project-tags { flex-wrap: wrap; color: var(--muted); font-size: var(--fs-sm); }
+.applied-project-tag { color: var(--text); background: var(--chip); border: 1px solid var(--line); padding: 4px 8px; border-radius: 8px; overflow-wrap: anywhere; }
+button.applied-project-tag { cursor: pointer; }
+button.applied-project-tag::after { content: ' ×'; color: var(--muted); }
+#reviewTagPicker { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+#reviewTagSearch { width: 100%; }
+#reviewTagOptions { display: grid; max-height: 200px; overflow-y: auto; }
+#reviewTagOptions button { text-align: left; padding: 8px; overflow-wrap: anywhere; border: 0; background: transparent; color: var(--text); cursor: pointer; }
+#reviewTagOptions button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); }
+#reviewTagOptions button[aria-pressed="true"]::before { content: '✓ '; }
+#assetReviewTags button[aria-disabled="true"] { opacity: .6; cursor: progress; }
+#moreReviewTags { margin-top: 4px; }
+@media (pointer: coarse) {
+  #assetReviewTags button { min-height: 40px; }
+}
 .asset-color-palette { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .asset-color-palette span { display: inline-flex; gap: 5px; align-items: center; font-size: var(--fs-xs); }
 .asset-color-palette span::before { content: ""; width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 4px; background: var(--asset-swatch); }

@@ -953,6 +953,42 @@ class CoreTests(unittest.TestCase):
         runtime = self.database.get_setting("caption_upgrade_runtime", {})
         self.assertEqual(runtime["workers"], 2)
 
+    def test_project_tag_catalog_upgrade_reuse_and_literal_search(self) -> None:
+        workspaces = WorkspaceService(self.database)
+        project = workspaces.create_project("摄影组", "", "#447755", None)["id"]
+        second = workspaces.create_project("设计组", "", "#447755", None)["id"]
+        source = self.library_path / "brief.txt"
+        source.write_text("测试", encoding="utf-8")
+        scan_library(self.database, self.library, lambda *_: None, lambda: False)
+        file = self.database.fetchone("SELECT * FROM files WHERE path=?", (str(source.resolve()),))
+        # Start with assignments that predate the project dictionary.
+        with self.database.transaction() as connection:
+            connection.execute("DROP TRIGGER remember_project_asset_tag")
+            connection.execute("DROP TABLE project_tags")
+            connection.execute("DELETE FROM app_settings WHERE key='project_tag_catalog_v1'")
+        a, = workspaces.import_asset(project, file, None, "早期素材", tags=["Straße", "50%_gray", "B", "A"])
+        b, = workspaces.import_asset(second, file, None, "独立素材", tags=["另一组私有标签"])
+        self.database.initialize()
+        def options(query="", after="", limit=100):
+            return workspaces.asset_tag_options(project, a, query, after, limit)
+        first = options(limit=2)
+        rest = options(after=first["next_cursor"], limit=2)
+        self.assertEqual([r["name"] for r in first["items"] + rest["items"]], ["50%_gray", "A", "B", "Straße"])
+        self.assertIsNone(rest["next_cursor"])
+        self.assertIsNone(options(" STRASSE ")["new_name"])
+        self.assertEqual([r["name"] for r in options("%_")["items"]], ["50%_gray"])
+        self.assertEqual(options("%X")["items"], [])
+        self.assertEqual(options("  New   Label  ")["new_name"], "New Label")
+        self.assertIsNone(options("A，B")["new_name"])
+        workspaces.batch_update_assets(project, [a], None, [], remove_tags=["STRASSE"])
+        self.database.initialize()
+        result = options("strasse")
+        self.assertEqual(result["items"], [{"tag_key": "strasse", "name": "Straße"}])
+        self.assertNotIn("strasse", [r["tag_key"] for r in result["assigned"]])
+        workspaces.batch_update_assets(project, [a], None, ["Straße"])
+        self.assertIn("strasse", [r["tag_key"] for r in options()["assigned"]])
+        self.assertEqual([r["name"] for r in workspaces.asset_tag_options(second, b, "", "", 10)["items"]], ["另一组私有标签"])
+
     def test_project_palette_tracks_revision_and_preserves_imported_swatches(self) -> None:
         from PIL import Image
         from app.services import project_colors
