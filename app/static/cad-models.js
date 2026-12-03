@@ -4,7 +4,7 @@ import {dxfSplinePaths} from './dxf-splines.js?v=1';
 export function decodeCad(buffer,format,signal) {
   if(buffer.byteLength>40*1024*1024) throw new Error('模型交互预览限制为 40 MB，请先简化');
   return new Promise((resolve,reject)=>{
-    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=3');
+    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=4');
     let timer;
     const finish=(error,result)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);worker.terminate();error?reject(error):resolve(result)};
     const abort=()=>finish(new Error('预览已关闭'));
@@ -78,6 +78,32 @@ function dxfModel(data) {
         const content=new THREE.Group();content.position.copy(vec(block.position)).negate();g.add(content);parent.add(g);add(block.entities,content,depth+1,[...chain,e.name]);continue;
       }
       if(['TEXT','MTEXT'].includes(e.type)){text(e,parent);continue;}
+      if (e.type==='HATCH') {
+        if (e.hatchWarning) {warnings.add(e.hatchWarning);continue;}
+        const hatch = e.hatchGeometry;
+        if (!hatch) continue;
+        const transform = ocs(e), z = e.elevation || 0;
+        for (const key of ['vertices','segments','dots']) {
+          const xy = hatch[key];
+          if (!xy?.length) continue;
+          total += xy.length/2;
+          if (total>2000000) throw new Error('DXF 超过 200 万顶点');
+          const positions = new Float32Array(xy.length/2*3), v = new THREE.Vector3();
+          for (let i=0; i<xy.length; i+=2) v.set(xy[i],xy[i+1],z).applyMatrix4(transform).toArray(positions,i/2*3);
+          const geometry = new THREE.BufferGeometry();
+          geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
+          if (key==='vertices') {
+            geometry.setIndex(new THREE.BufferAttribute(hatch.indices,1));
+            parent.add(new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color:color(e),side:THREE.DoubleSide,
+              polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1})));
+          } else if (key==='segments') {
+            parent.add(new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:color(e)})));
+          } else {
+            parent.add(new THREE.Points(geometry,new THREE.PointsMaterial({color:color(e),size:2,sizeAttenuation:false})));
+          }
+        }
+        continue;
+      }
       if(e.type==='POINT'){const g=new THREE.BufferGeometry().setFromPoints([vec(e.position)]);parent.add(new THREE.Points(g,new THREE.PointsMaterial({color:color(e),size:3,sizeAttenuation:false})));continue;}
       if(['3DFACE','SOLID'].includes(e.type)){
         const v=e.vertices||[];if(v.length<3)continue;const order=e.type==='SOLID'?[0,1,3,0,3,2]:[0,1,2,0,2,3];const g=new THREE.BufferGeometry().setFromPoints(order.filter(i=>i<v.length).map(i=>vec(v[i])));g.computeVertexNormals();parent.add(new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:color(e),side:THREE.DoubleSide})));continue;
