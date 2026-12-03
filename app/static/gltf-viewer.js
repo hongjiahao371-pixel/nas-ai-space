@@ -93,6 +93,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
   const target = center.clone();
   const drawing = format === 'dxf' || format === 'dwg';
   const plan = drawing && size.z <= Math.max(size.x, size.y) * 1e-8;
+  const overlays = plan ? canvas.parentElement.querySelectorAll('.model-preview-controls, .model-review-help, .model-format-notice') : [];
   let theta = plan ? 0 : 0.6;
   let phi = plan ? Math.PI / 2 : 1.15;
   let radius = base * 2.2;
@@ -108,7 +109,16 @@ export async function mountGltfViewer(canvas, url, fileName) {
       camera.updateProjectionMatrix();
     }
     if (fitPlan) {
-      radius = 1.12 * Math.max(size.x / camera.aspect, size.y) / (2 * Math.tan(Math.PI / 8));
+      const rect = canvas.getBoundingClientRect();
+      let margin = 0;
+      for (const overlay of overlays) {
+        if (!overlay.offsetHeight) continue;
+        const box = overlay.getBoundingClientRect();
+        const edgeDistance = Math.min(box.bottom - rect.top, rect.bottom - box.top);
+        margin = Math.max(margin, edgeDistance + 6);
+      }
+      const usableHeight = Math.max(0.35, 1 - 2 * margin / Math.max(1, rect.height));
+      radius = Math.max(1.12 * size.x / camera.aspect, size.y / usableHeight) / (2 * Math.tan(Math.PI / 8));
     }
     phi = Math.max(0.05, Math.min(Math.PI - 0.05, phi));
     radius = Math.max(base * 0.4, Math.min(base * 12, radius));
@@ -190,6 +200,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
       canvas.parentElement.querySelector('[data-model-light]').parentElement.hidden = true;
     }
   }
+  if (fitPlan) draw();
 
   // 返回释放函数：关弹窗 / 切换版本前必须调用。
   // 浏览器 WebGL 上下文数量有限，detached canvas 不主动丢上下文会一直占着名额直至黑屏
