@@ -2382,7 +2382,7 @@ async function openFileViewer(fileId, matchTime = null) {
     } else if (MODEL_PREVIEW_PATTERN.test(details.name||'')) {
       $('#filePreview').innerHTML=modelPreviewMarkup();
       const canvas=$('#filePreview canvas');
-      const loader=/\.obj$/i.test(details.name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer;
+      const loader = await modelPreviewLoader(details.name);
       try {
         const dispose=await loader(canvas,ticket.url,details.name);
         if(request===fileViewerRequest&&canvas.isConnected)fileModelDispose=dispose;else dispose();
@@ -3759,18 +3759,10 @@ async function loadReviewVersion(versionId, seekTime = null) {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>预览生成失败</b><p>请到任务中心查看原因并重试。</p></div>');
     } else if (ticket.variant === 'office') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', layoutPreviewMarkup(ticket.url, version.file_name));
-    } else if (/\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
-      const isGltf = /\.(ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i.test(version.file_name || '');
-      const help = isGltf ? '拖动旋转 · 右键平移 · 滚轮缩放 · 本地 WebGL 渲染' : '拖动旋转 · 滚轮缩放 · 本地 WebGL 渲染';
-      $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden>
-        <button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button>
-        <label><input type="checkbox" data-model-wire> 线框</label>
-        <label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label>
-      </div>`);
+    } else if (MODEL_PREVIEW_PATTERN.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
+      $('#reviewCanvas').insertAdjacentHTML('afterbegin', modelPreviewMarkup());
       const modelCanvas = $('.model-review-canvas', $('#reviewCanvas'));
-      const mountViewer = isGltf
-        ? (await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer
-        : (await import('/assets/model-viewer.js?v=3')).mountModelViewer;
+      const mountViewer = await modelPreviewLoader(version.file_name);
       if (!current() || !modelCanvas.isConnected) return;
       const disposeViewer = await mountViewer(modelCanvas, ticket.url, version.file_name);
       // 挂载期间弹窗可能已关闭或又切了版本：画布已不在 DOM 时立即释放，不占用上下文
@@ -4323,8 +4315,14 @@ async function loadProjectCaptureKeys() {
 const MODEL_PREVIEW_PATTERN = /\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i;
 let publicModelDispose = null;
 let fileModelDispose = null;
+async function modelPreviewLoader(name) {
+  if (/\.obj$/i.test(name)) return (await import('/assets/model-viewer.js?v=5')).mountModelViewer;
+  return (await import('/assets/gltf-viewer.js?v=8')).mountGltfViewer;
+}
+
 function modelPreviewMarkup() {
-  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">拖动旋转 · 滚轮缩放 · 右键或 Shift 拖动平移</span><div class="model-preview-controls" hidden><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
+  const help = matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '拖动旋转 · 滚轮缩放 · 右键或 Shift 拖动平移';
+  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
 }
 async function openPublicModel(button) {
   const card = button.closest('[data-public-asset]'), asset=currentPublicAsset(card);
@@ -4335,7 +4333,7 @@ async function openPublicModel(button) {
   const canvas=$('canvas',stage);let dispose=null;
   publicModelDispose=()=>{dispose?.();if(canvas.isConnected)stage.innerHTML=publicStageContent(version,state.publicShareData.share);};
   try {
-    const loader=/\.obj$/i.test(version.file_name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer;
+    const loader = await modelPreviewLoader(version.file_name);
     dispose=await loader(canvas,version.media_url,version.file_name);
     if(!canvas.isConnected){dispose();return;}
   }catch(error){if(canvas.isConnected)stage.innerHTML=`<div class="empty-state"><b>模型暂时无法预览</b><p>${esc(error.message)}</p></div>`;}

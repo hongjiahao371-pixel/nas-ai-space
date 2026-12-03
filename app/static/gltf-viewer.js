@@ -4,7 +4,7 @@ import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
 import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=3';
-import { bindPreviewControls } from './model-preview-controls.js?v=1';
+import { bindPreviewControls, bindModelGestures } from './model-preview-controls.js?v=2';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
 
@@ -94,7 +94,6 @@ export async function mountGltfViewer(canvas, url, fileName) {
   let theta = 0.6;
   let phi = 1.15;
   let radius = base * 2.2;
-  let drag = null;
 
   const draw = () => {
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -116,33 +115,28 @@ export async function mountGltfViewer(canvas, url, fileName) {
     renderer.render(scene, camera);
   };
 
-  canvas.addEventListener('pointerdown', event => {
-    drag = { x: event.clientX, y: event.clientY, theta, phi, pan: event.button === 2 || event.shiftKey, target: target.clone() };
-    canvas.setPointerCapture(event.pointerId);
-  });
-  canvas.addEventListener('pointermove', event => {
-    if (!drag) return;
-    if (drag.pan) {
-      // 右键或 Shift 拖动：沿相机平面平移观察中心
-      const scale = radius / Math.max(canvas.clientHeight, 1);
-      const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
-      const up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
-      target.copy(drag.target)
-        .addScaledVector(right, -(event.clientX - drag.x) * scale)
-        .addScaledVector(up, (event.clientY - drag.y) * scale);
-    } else {
-      theta = drag.theta - (event.clientX - drag.x) * 0.01;
-      phi = drag.phi - (event.clientY - drag.y) * 0.01;
-    }
+  const right = new THREE.Vector3(), up = new THREE.Vector3();
+  const gestures = bindModelGestures(canvas, (dx, dy) => {
+    theta -= dx * 0.01;
+    phi += dy * 0.01;
+    draw();
+  }, (dx, dy, zoom, anchor) => {
+    const previous = radius;
+    radius = Math.max(base * 0.4, Math.min(base * 12, radius / zoom));
+    // A screen pixel spans this much of the camera's target plane at unit distance.
+    const pixel = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / canvas.clientHeight;
+    right.setFromMatrixColumn(camera.matrix, 0);
+    up.setFromMatrixColumn(camera.matrix, 1);
+    target.addScaledVector(right, pixel * (anchor.x * (previous - radius) - dx * radius));
+    target.addScaledVector(up, pixel * (dy * radius - anchor.y * (previous - radius)));
     draw();
   });
-  canvas.addEventListener('pointerup', () => { drag = null; });
-  canvas.addEventListener('contextmenu', event => event.preventDefault());
-  canvas.addEventListener('wheel', event => {
+  function wheel(event) {
     event.preventDefault();
     radius += event.deltaY * 0.003 * base;
     draw();
-  }, { passive: false });
+  }
+  canvas.addEventListener('wheel', wheel, {passive: false});
   const observer = new ResizeObserver(draw);
   observer.observe(canvas);
   draw();
@@ -158,7 +152,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
     scene.environmentIntensity = intensity;
     draw();
   }, amount => {
-    if (!drag) { theta -= amount; draw(); }
+    if (!gestures.active) { theta -= amount; draw(); }
   });
 
   const pointControl = canvas.parentElement?.querySelector('[data-model-points]');
@@ -178,6 +172,8 @@ export async function mountGltfViewer(canvas, url, fileName) {
   return () => {
     if (disposed) return;
     disposed = true;
+    canvas.removeEventListener('wheel', wheel);
+    gestures.dispose();
     disposeControls();
     observer.disconnect();
     pointControl?.removeEventListener('input', pointChange);
