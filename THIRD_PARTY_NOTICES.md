@@ -22,6 +22,8 @@ headers; the upstream MIT license applies to the vendored files.
 
 The GoPro photo preview build uses [`gopro/gpr`](https://github.com/gopro/gpr) revision `446c736a38fb14f51343605c0780d347dc602f89`. The matching buildable source, build instructions, GoPro license, and Adobe DNG/XMP license notices are under [`third_party/gopro-gpr`](third_party/gopro-gpr/) and `/usr/local/share/nas-ai-space/gopro-gpr` in candidate images. The project does not redistribute the camera samples used for validation.
 
+Standalone LUT reference previews use [OpenColorIO](https://github.com/AcademySoftwareFoundation/OpenColorIO) 2.6.0 (BSD-3-Clause). The Python distribution includes its license. The [upstream QA files](https://github.com/AcademySoftwareFoundation/OpenColorIO/tree/22dd9c4faa0d1b7cfb3d64d1a6e9cb454acc6cfd/tests/data/files) used for compatibility checks are not bundled with NAS AI Space.
+
 The default Compose stack downloads or runs external components such as
 Ollama, Qdrant and Speaches. It also downloads the models selected in `.env`
 (by default Qwen3 Embedding, Qwen3-VL and faster-whisper). These artifacts are
