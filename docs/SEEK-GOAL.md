@@ -34,6 +34,8 @@ Pinterest 登录页与编号不匹配时会停止采集。两种浏览器已核�
 
 抖音作品识别已在两个浏览器验证，原件入库用自制 MP4 核对。尼康 Z 8 相机代理已在三个网页入口验收，Resolve 已直接渲染 NEV。[实测记录](ACCEPTANCE-nikon-camera-proxy.md)
 
+两份 RED 样片已完成网页对照。ColorDots 可自动生成代理。F099 在默认解码器上失败，Resolve 可读出其原始画面。[RED 实测](ACCEPTANCE-red-camera-preview.md)
+
 佳能 EOS C70 的 CRM 已在独立实例完成逐帧解码和网页预览。[佳能实测](ACCEPTANCE-canon-raw-preview.md)
 
 Linux NEV 原生解码、其他 CRM 变体、部分社媒实站下载、Premiere／Final Cut 桌面及平台托管服务仍待相应素材或环境。BRAW 保留，Safari 跳过。[独立扩展验收](ACCEPTANCE-v1.14.6.md)
