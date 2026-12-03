@@ -922,6 +922,10 @@ main { grid-column: 2; min-width: 0; }
 .project-asset-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 10px; align-items: end; padding: 12px; margin-bottom: 12px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--panel-soft); }
 .project-asset-filters label, .project-batch-form label { display: grid; min-width: 0; gap: 5px; color: var(--muted); font-size: var(--fs-xs); }
 .project-asset-filters input, .project-asset-filters select, .project-batch-form input, .project-batch-form select { width: 100%; min-width: 0; min-height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; }
+.project-filter-group { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.project-filter-group summary { cursor: pointer; color: var(--text); font-size: var(--fs-sm); }
+.project-filter-group > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); align-items: end; gap: 10px; margin-top: 10px; }
+.project-filter-group small { display: block; margin-top: 5px; color: var(--muted); }
 .project-filter-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .workspace-layout { min-height: 650px; display: grid; grid-template-columns: clamp(140px, 14vw, 190px) minmax(0, 1fr) clamp(170px, 18vw, 250px); border: 1px solid var(--line-soft); border-radius: 12px; overflow: hidden; background: var(--field); }
 .folder-rail, .activity-rail { min-width: 0; padding: 14px 10px; background: var(--inset); }

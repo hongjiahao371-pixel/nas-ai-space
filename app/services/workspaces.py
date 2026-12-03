@@ -10,6 +10,7 @@ from typing import Any
 from app.config import settings
 from app.database import Database, utc_now
 from app.security import token_digest
+from app.services.project_file_filters import ProjectFileFilters
 
 
 PROJECT_ROLES = {"owner", "manager", "editor", "reviewer", "viewer"}
@@ -679,6 +680,8 @@ class WorkspaceService:
         include_tags: bool = False,
         asset_ids: list[int] | None = None,
         recursive_folder: bool = False,
+        file_filters: ProjectFileFilters | None = None,
+        external_comments_only: bool = False,
     ) -> dict[str, Any]:
         clauses = ["a.project_id = ?"]
         params: list[Any] = [project_id]
@@ -726,6 +729,8 @@ class WorkspaceService:
         if max_duration is not None:
             clauses.append(f"{duration_sql} <= ?")
             params.append(max_duration)
+        if file_filters is not None:
+            file_filters.normalized().apply(clauses, params, external_comments_only=external_comments_only)
         for key in normalize_project_tags(tags or []):
             clauses.append("EXISTS (SELECT 1 FROM project_asset_tags t WHERE t.asset_id = a.id AND t.tag_key = ?)")
             params.append(key)
@@ -768,6 +773,14 @@ class WorkspaceService:
                     by_id[tag["asset_id"]]["tags"].append(tag["name"])
         return {"total": total, "items": rows}
 
+    def asset_creators(self, project_id: int) -> list[dict[str, Any]]:
+        return self.database.fetchall(
+            """SELECT DISTINCT COALESCE(a.created_by, 0) AS id,
+                   COALESCE(NULLIF(u.display_name, ''), u.username, '未署名') AS name
+               FROM assets a LEFT JOIN users u ON u.id = a.created_by
+               WHERE a.project_id = ? ORDER BY name, id""", (project_id,),
+        )
+
     def asset_status_counts(self, project_id: int) -> dict[str, int]:
         rows = self.database.fetchall(
             "SELECT status, COUNT(*) AS count FROM assets WHERE project_id = ? GROUP BY status", (project_id,),
@@ -784,7 +797,13 @@ class WorkspaceService:
         row = self.database.fetchone(
             "SELECT filters_json FROM project_smart_folders WHERE project_id = ? AND id = ?", (project_id, folder_id),
         )
-        return json.loads(row["filters_json"]) if row else None
+        if not row:
+            return None
+        rules = json.loads(row["filters_json"])
+        media = {key: rules.pop(key) for key in ProjectFileFilters.model_fields if key in rules}
+        if media:
+            rules["file_filters"] = ProjectFileFilters.model_validate(media)
+        return rules
 
     def batch_update_assets(
         self, project_id: int, asset_ids: list[int], status: str | None, names: list[str],
@@ -1204,7 +1223,8 @@ class WorkspaceService:
             case "folder":
                 return {"folder_id": options["folder_id"], "recursive_folder": True}
             case "smart":
-                return self.smart_folder(share["project_id"], options["smart_folder_id"]) or {"asset_ids": []}
+                rules = self.smart_folder(share["project_id"], options["smart_folder_id"])
+                return (rules | {"external_comments_only": True}) if rules else {"asset_ids": []}
         return {"asset_ids": []}
 
     def share_allows_asset(self, share: dict[str, Any], asset_id: int) -> bool:

@@ -2653,6 +2653,7 @@ async function openProject(projectId, folderId = null, fromLink = false) {
   state.projectSelectedAssets = new Set();
   state.projectAssetFilters = new URLSearchParams();
   $('#projectAssetSearch').reset();
+  for (const group of $$('.project-filter-group')) group.open = false;
   $('#projectBatchForm').reset();
   setProjectAssetFilterPanel(false);
   $('#projectTitle').textContent = '正在载入项目…';
@@ -2698,6 +2699,12 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     $('#projectStatusFilter').value = state.projectAssetFilters.get('status') ||
       details.smart_folders.find(folder => folder.id === state.projectSmartFolderId)?.filters.status || '';
     if (!$('#projectStatusFilter').value) state.projectAssetFilters.delete('status');
+    const creatorSelect = $('#projectAssetSearch').elements.creator_id;
+    const selectedCreator = state.projectAssetFilters.get('creator_id') ??
+      details.smart_folders.find(folder => folder.id === state.projectSmartFolderId)?.filters.creator_id;
+    creatorSelect.replaceChildren(new Option('全部创建人', ''));
+    for (const creator of details.asset_creators || []) creatorSelect.add(new Option(creator.name, String(creator.id)));
+    restoreProjectCreator(selectedCreator);
     const batchStatus = $('#projectBatchStatus');
     const selectedStatus = batchStatus.value;
     batchStatus.innerHTML = '<option value="">保持原状态</option>' + statusOptions;
@@ -2913,8 +2920,25 @@ function projectTagInput(value) {
   return tags;
 }
 
+function restoreProjectCreator(id) {
+  if (id == null || id === '') return;
+  const input = $('#projectAssetSearch').elements.creator_id;
+  const value = String(id);
+  if (![...input.options].some(option => option.value === value)) input.add(new Option(value === '0' ? '未署名' : '原创建人 #' + value, value));
+  input.value = value;
+}
+
+const projectDateFields = ['created_from', 'created_to', 'updated_from', 'updated_to'];
+
+function projectFilterTimezone() {
+  const saved = state.projectDetails?.smart_folders?.find(folder => folder.id === state.projectSmartFolderId)?.filters;
+  if (saved && projectDateFields.some(key => saved[key])) return saved.date_timezone || 'UTC';
+  return state.projectAssetFilters.get('date_timezone') || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+}
+
 function setProjectAssetFilterPanel(open) {
   $('#projectAssetFilters').hidden = !open;
+  if (open) $('#projectFilterZone').textContent = '日期时区 · ' + projectFilterTimezone();
   $('#toggleProjectAssetFilters').setAttribute('aria-expanded', String(open));
 }
 
@@ -2922,6 +2946,8 @@ function readProjectAssetFilters() {
   const form = $('#projectAssetSearch');
   if (!form.checkValidity()) {
     setProjectAssetFilterPanel(true);
+    const group = [...form.elements].find(field => field.validity && !field.validity.valid)?.closest('details');
+    if (group) group.open = true;
     form.reportValidity();
     return null;
   }
@@ -2930,12 +2956,22 @@ function readProjectAssetFilters() {
     toast('最短时长不能超过最长时长', true);
     return null;
   }
+  if (values.min_size_mib && values.max_size_mib && Number(values.min_size_mib) > Number(values.max_size_mib)) {
+    toast('最小文件不能大于最大文件', true);
+    return null;
+  }
+  if ((values.created_from && values.created_to && values.created_from > values.created_to) ||
+      (values.updated_from && values.updated_to && values.updated_from > values.updated_to)) {
+    toast('开始日期不能晚于结束日期', true);
+    return null;
+  }
   const filters = new URLSearchParams();
+  if (projectDateFields.some(key => values[key])) filters.set('date_timezone', projectFilterTimezone());
   try {
     for (const tag of projectTagInput(values.tags)) filters.append('tag', tag);
   } catch (error) { toast(error.message, true); return null; }
-  for (const key of ['q', 'status', 'kind', 'sort', 'min_rating', 'min_short_edge', 'min_duration', 'max_duration']) {
-    if (values[key].trim() && !(key === 'sort' && values[key] === 'updated')) filters.set(key, values[key].trim());
+  for (const [key, value] of Object.entries(values)) {
+    if (key !== 'tags' && value.trim() && !(key === 'sort' && value === 'updated')) filters.set(key, value.trim());
   }
   return filters;
 }
@@ -2956,6 +2992,7 @@ function applyProjectAssetFilters() {
 }
 
 function updateProjectFolderSelection() {
+  $('#projectFilterZone').textContent = '日期时区 · ' + projectFilterTimezone();
   $$('[data-project-folder]', $('#view-project')).forEach(item => item.classList.toggle(
     'active', !state.projectSmartFolderId && (item.dataset.projectFolder === '' ? null : Number(item.dataset.projectFolder)) === state.projectFolderId,
   ));
@@ -2968,9 +3005,13 @@ function showProjectSmartFolder(folder) {
   state.projectAssetFilters = new URLSearchParams();
   const form = $('#projectAssetSearch');
   form.reset();
+  restoreProjectCreator(folder.filters.creator_id);
   for (const [key, value] of Object.entries(folder.filters)) {
     if (key !== 'folder_id' && form.elements[key === 'query' ? 'q' : key]) {
-      form.elements[key === 'query' ? 'q' : key].value = Array.isArray(value) ? value.join('，') : value;
+      const field = form.elements[key === 'query' ? 'q' : key];
+      field.value = Array.isArray(value) ? value.join('，') : value;
+      const group = field.closest('details');
+      if (group) group.open = true;
     }
   }
   updateProjectFolderSelection();

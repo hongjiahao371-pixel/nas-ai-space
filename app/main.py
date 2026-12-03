@@ -60,6 +60,7 @@ from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
 from app.services.share_watermarks import watermark_copy
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
+from app.services.project_file_filters import ProjectFileFilters
 from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService, normalize_project_tags, shared_versions as _shared_versions
 
 
@@ -287,7 +288,7 @@ class AssetBatchUpdate(BaseModel):
     folder_id: Optional[int] = Field(default=None, gt=0)
 
 
-class SmartFolderRules(BaseModel):
+class SmartFolderRules(ProjectFileFilters):
     folder_id: Optional[int] = Field(default=None, gt=0)
     query: str = Field(default="", max_length=250)
     status: str = Field(default="", max_length=40)
@@ -2567,6 +2568,7 @@ def project_details(project_id: int, principal: Auth) -> dict[str, Any]:
         "project": project,
         "access_role": role,
         "folders": state.workspaces.list_folders(project_id),
+        "asset_creators": state.workspaces.asset_creators(project_id),
         "members": state.workspaces.list_members(project_id),
         "statuses": state.workspaces.list_statuses(project_id),
         "asset_status_counts": state.workspaces.asset_status_counts(project_id),
@@ -2800,6 +2802,7 @@ def update_project_statuses(
 def list_project_assets(
     project_id: int,
     principal: Auth,
+    file_filters: Annotated[ProjectFileFilters, Depends()],
     folder_id: Optional[int] = None,
     status: str = "",
     q: str = "",
@@ -2819,7 +2822,7 @@ def list_project_assets(
         raise HTTPException(status_code=400, detail="最短时长不能超过最长时长")
     try:
         rules = dict(folder_id=folder_id, status=status, query=q, kind=kind, min_rating=min_rating,
-                     min_short_edge=min_short_edge, min_duration=min_duration, max_duration=max_duration, tags=tag)
+                     min_short_edge=min_short_edge, min_duration=min_duration, max_duration=max_duration, tags=tag, file_filters=file_filters)
         if smart_folder_id is not None:
             saved = state.workspaces.smart_folder(project_id, smart_folder_id)
             if saved is None:
@@ -2837,7 +2840,14 @@ def list_project_assets(
 def create_project_smart_folder(project_id: int, payload: ProjectSmartFolderCreate, principal: Auth) -> dict[str, Any]:
     _project_context(project_id, principal, EDIT_ROLES)
     name = payload.name.strip()
-    rules = payload.filters.model_dump(exclude_defaults=True, exclude_none=True)
+    rules = payload.filters.model_dump(exclude=set(ProjectFileFilters.model_fields), exclude_defaults=True, exclude_none=True)
+    try:
+        file_filters = ProjectFileFilters.model_validate(payload.filters.model_dump()).normalized()
+        # Validate calendar boundaries before making this a reusable or shareable rule.
+        file_filters.utc_date_bounds()
+        rules.update(file_filters.model_dump(mode="json", exclude_defaults=True, exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not name or not rules:
         raise HTTPException(status_code=400, detail="请填写名称，并至少设置一个有效的筛选条件")
     if payload.filters.min_duration is not None and payload.filters.max_duration is not None and payload.filters.min_duration > payload.filters.max_duration:
