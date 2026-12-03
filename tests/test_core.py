@@ -953,6 +953,99 @@ class CoreTests(unittest.TestCase):
         runtime = self.database.get_setting("caption_upgrade_runtime", {})
         self.assertEqual(runtime["workers"], 2)
 
+    def test_project_palette_tracks_revision_and_preserves_imported_swatches(self) -> None:
+        from PIL import Image
+        from app.services import project_colors
+        from app.services.project_file_filters import ProjectFileFilters
+
+        workspaces = WorkspaceService(self.database)
+        project = workspaces.create_project("色板测试", "", "#445566", None)["id"]
+        source = self.library_path / "cover.bmp"
+        Image.new("RGB", (100, 10), "red").save(source)
+        scan_library(self.database, self.library, lambda *_: None, lambda: False)
+        file = self.database.fetchone("SELECT * FROM files WHERE path = ?", (str(source.resolve()),))
+        asset, = workspaces.import_asset(project, file, None, "封面", colors=["#010203"])
+        self.database.execute("INSERT INTO project_color_tracking VALUES (?)", (project,))
+        def matches(name):
+            return workspaces.list_assets(project, file_filters=ProjectFileFilters(color_family=name))["total"]
+        def measure():
+            return project_colors.prepare(self.database, self.local_settings, {"project_id": project},
+                                          lambda *_: None, lambda: False)
+        self.assertIsNone(project_colors.scheduled_project(self.database, None, "video"))
+        self.assertEqual(project_colors.scheduled_project(self.database, self.library["id"], "image"), {"project_id": project})
+        measure()
+        self.assertEqual(matches("red"), 1)
+        self.assertEqual(workspaces.asset_detail(asset)["colors"], ["#010203"])
+        self.assertEqual(workspaces.asset_detail(asset)["cover_colors"], ["#ff0000"])
+        self.assertIsNone(project_colors.scheduled_project(self.database, None, ""))
+        # Same path and same byte size, new revision as detected by the NAS scanner.
+        Image.new("RGB", (100, 10), "blue").save(source)
+        os.utime(source, ns=(file["mtime_ns"] + 2_000_000_000,) * 2)
+        scan_library(self.database, self.library, lambda *_: None, lambda: False)
+        self.assertEqual(matches("red"), 0)
+        self.assertEqual(project_colors.coverage(self.database, project)["pending"], 1)
+        with self.assertRaises(InterruptedError):
+            project_colors.prepare(self.database, self.local_settings, {"project_id": project},
+                                   lambda *_: None, lambda: True)
+        measure()
+        self.assertEqual(matches("blue"), 1)
+        self.assertEqual(workspaces.asset_detail(asset)["imported_colors"], ["#010203"])
+        self.assertEqual(workspaces.asset_detail(asset)["cover_colors"], ["#0000ff"])
+
+    def test_project_color_worker_skips_failed_revisions_until_manual_retry(self) -> None:
+        from PIL import Image
+        from app.services import project_colors
+
+        workspace = WorkspaceService(self.database)
+        project = workspace.create_project("颜色补提", "", "#445566", None)["id"]
+        self.local_settings.cache_dir.mkdir()
+        source = self.library_path / "sample.png"
+        Image.new("RGB", (50, 50), "green").save(source)
+        scan_library(self.database, self.library, lambda *_: None, lambda: False)
+        file = self.database.fetchone("SELECT * FROM files WHERE path=?", (str(source.resolve()),))
+        workspace.create_asset(project, file, None, "样片", None)
+        self.assertIsNone(project_colors.scheduled_project(self.database, None, ""))
+        self.database.execute("INSERT INTO project_color_tracking VALUES (?)", (project,))
+        manager = TaskManager(self.database, self.local_settings, Mock(), Mock())
+        manager.set_index_policy({"enabled": True, "start_hour": 0, "end_hour": 7, "batch_size": 1,
+                                  "kind": "image", "library_id": self.library["id"]})
+        with (
+            patch.object(manager, "_background_resource_state", return_value={"mode": "ready"}),
+            patch.object(self.database, "pending_summary", return_value={"total": 0}),
+            patch.object(self.database, "caption_upgrade_count", return_value=0),
+            patch.object(self.database, "repair_count", return_value=0),
+        ):
+            noon = asyncio.run(manager._auto_index_once(datetime(2026, 12, 4, 12)))
+            self.assertEqual(noon["state"], "scheduled")
+            one = asyncio.run(manager._auto_index_once(datetime(2026, 12, 4, 1)))
+        task = self.database.get_task(one["last_task_id"])
+        self.assertEqual(task["payload"], {"project_id": project, "kind": "image", "library_id": self.library["id"], "limit": 1})
+        with patch.object(project_colors, "extract", side_effect=OSError("暂时无法解码")):
+            project_colors.prepare(self.database, self.local_settings, task["payload"], lambda *_: None, lambda: False)
+        self.assertEqual(project_colors.coverage(self.database, project)["failed"], 1)
+        self.assertIsNone(project_colors.scheduled_project(self.database, None, ""))
+        project_colors.prepare(self.database, self.local_settings, {"project_id": project, "retry": True},
+                               lambda *_: None, lambda: False)
+        self.assertEqual(project_colors.coverage(self.database, project)["ready"], 1)
+
+    def test_project_color_sampling_weights_visible_pixels_and_distinguishes_families(self) -> None:
+        from PIL import Image
+        from app.services.project_colors import family, palette
+
+        for name, rgb in {"black": (0, 0, 0), "gray": (128, 128, 128), "white": (245, 245, 245),
+                          "orange": (255, 128, 0), "yellow": (240, 240, 0), "green": (0, 255, 0),
+                          "cyan": (0, 255, 255), "blue": (0, 0, 255), "purple": (150, 0, 240),
+                          "pink": (255, 80, 180), "brown": (133, 72, 32), "red": (255, 0, 0)}.items():
+            with self.subTest(name=name):
+                self.assertEqual(family(rgb), name)
+        self.assertEqual(family((255, 192, 203)), "pink")
+        self.assertEqual(family((170, 4, 24)), "red")
+        im = Image.new("RGBA", (100, 10), (0, 0, 0, 0))
+        im.paste((255, 0, 0, 255), (0, 0, 40, 10))
+        im.paste((0, 0, 255, 255), (40, 0, 54, 10))
+        im.paste((255, 255, 255, 10), (54, 0, 70, 10))
+        self.assertEqual(palette(im), {"red": "#ff0000", "blue": "#0000ff"})
+
     def test_caption_scheduler_allows_constrained_probe_batch(self) -> None:
         local_settings = replace(
             self.local_settings,

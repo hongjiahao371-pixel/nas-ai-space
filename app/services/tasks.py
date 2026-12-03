@@ -21,6 +21,7 @@ from app.services.extractors import (
 )
 from app.services.faces import analyze_people
 from app.services.hardware import detect_hardware, memory_runtime
+from app.services import project_colors
 from app.services.ingest import collect_project_inbox
 from app.services.local_ai import LocalAIClient
 from app.services.albums import analyze_events, analyze_places
@@ -170,6 +171,8 @@ class TaskManager:
             return task_type, payload.get("version_id"), payload.get("profile"), payload.get("revision")
         if task_type == "share_cloud_cache":
             return task_type, payload.get("share_id"), payload.get("revision", "")
+        if task_type == "project_colors":
+            return task_type, payload.get("project_id"), bool(payload.get("retry")), payload.get("library_id"), payload.get("kind", "")
         if task_type == "project_nas_sync":
             return task_type, payload.get("project_id")
         return (task_type,)
@@ -272,6 +275,12 @@ class TaskManager:
                 elif task["type"] == "repair_index":
                     file_ids = self.database.repair_file_ids(int(task["payload"].get("limit") or 50))
                     message = await self._index_file_ids(task_id, file_ids)
+                elif task["type"] == "project_colors":
+                    message = await asyncio.to_thread(
+                        project_colors.prepare, self.database, self.settings, task["payload"],
+                        lambda value, text: self.database.update_task(task_id, value, text),
+                        lambda: self.stopping or self.database.is_task_cancelled(task_id),
+                    )
                 elif task["type"] == "analyze_duplicates":
                     result = await asyncio.to_thread(
                         analyze_duplicates, self.database, self.settings,
@@ -1113,6 +1122,14 @@ class TaskManager:
         if self.database.active_task_count() > 0:
             return update("busy", "已有后台任务运行")
         if not (pending_count or repair_count or caption_count):
+            if resource["mode"] == "ready":
+                scope = {"library_id": policy["library_id"], "kind": policy["kind"]}
+                project = project_colors.scheduled_project(self.database, **scope)
+                if project:
+                    task_id, _ = await self.submit_unique("project_colors", {
+                        **project, **scope, "limit": policy["batch_size"],
+                    }, priority=1)
+                    return update("submitted", "正在补充项目素材颜色", last_task_id=task_id)
             return update("idle", "没有待处理项目")
 
         if repair_count or pending_count:

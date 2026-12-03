@@ -207,6 +207,7 @@ const taskTitle = task => ({
   office_preview: '生成文档排版预览',
   share_cloud_cache: '准备交付视频云缓存',
   project_nas_sync: '同步项目 NAS 目录',
+  project_colors: '提取项目颜色',
   generate_look_preview: '生成 LUT 审阅预览',
   collect_project_inbox: '收集 NAS 项目入库箱',
   share_watermark: '生成分享文件水印',
@@ -2641,6 +2642,8 @@ function fillFolderSelect(selector, folders, selected = '') {
 async function openProject(projectId, folderId = null, fromLink = false) {
   cancelProjectBox();
   state.currentProjectId = Number(projectId);
+  $('#projectColorStatus').textContent = '';
+  $('#prepareProjectColors').hidden = true;
   state.currentProject = null;
   state.projectDetails = null;
   state.projectAssets = [];
@@ -2972,7 +2975,7 @@ function renderProjectFilterLayout() {
     field.home.append(field.label);
     if (field.label.querySelector('[name]').value) field.home.closest('details').open = true;
   }
-  for (const group of $$('.project-filter-group')) group.hidden = !group.querySelector('label');
+  for (const group of $$('.project-filter-group')) group.hidden = !group.querySelector('label, #projectColorStatus');
   const available = [...projectFilterFields.keys()].filter(name => !quickProjectFields.includes(name));
   $('#projectFilterChoices').innerHTML = [...quickProjectFields, ...available].map((name, index) => {
     const title = esc(projectFilterFields.get(name).title);
@@ -3058,9 +3061,51 @@ $('#resetProjectFilterLayout').addEventListener('click', () => {
 });
 $('#projectDateFilters').addEventListener('toggle', syncProjectDateHint);
 
+let colorStatusRequest = 0;
+let colorStatusTimer;
+async function refreshProjectColorStatus(reloadResults = false) {
+  clearTimeout(colorStatusTimer);
+  const project = state.currentProjectId;
+  const request = ++colorStatusRequest;
+  if (!project || !$('#view-project').classList.contains('active') || !$('#projectColorFilters').open || $('#projectAssetFilters').hidden) return;
+  try {
+    const counts = await api(`/api/projects/${project}/colors`);
+    if (request !== colorStatusRequest || project !== state.currentProjectId) return;
+    $('#projectColorStatus').textContent = [
+      `已提取 ${counts.ready} 份`, `待提取 ${counts.pending} 份`,
+      counts.empty && `无可见颜色 ${counts.empty} 份`, counts.failed && `读取失败 ${counts.failed} 份`,
+      counts.active && '正在处理…',
+    ].filter(Boolean).join(' · ');
+    const button = $('#prepareProjectColors');
+    button.hidden = !canEditProjectAssets() || !(counts.pending || counts.failed || counts.active);
+    button.disabled = counts.active;
+    if (counts.active && $('#view-project').classList.contains('active') && !document.hidden) {
+      colorStatusTimer = setTimeout(() => refreshProjectColorStatus(true), 1500);
+    } else if (reloadResults && !counts.active) {
+      await loadProjectAssets();
+    }
+  } catch (error) {
+    if (request === colorStatusRequest && project === state.currentProjectId) $('#projectColorStatus').textContent = error.message;
+  }
+}
+$('#projectColorFilters').addEventListener('toggle', () => refreshProjectColorStatus());
+$('#prepareProjectColors').addEventListener('click', async () => {
+  const project = state.currentProjectId;
+  $('#prepareProjectColors').disabled = true;
+  try {
+    await api(`/api/projects/${project}/colors`, {method: 'POST'});
+    if (project === state.currentProjectId) await refreshProjectColorStatus(true);
+  } catch (error) {
+    if (project === state.currentProjectId) {
+      $('#prepareProjectColors').disabled = false;
+      toast(error.message, true);
+    }
+  }
+});
+
 function setProjectAssetFilterPanel(open) {
   $('#projectAssetFilters').hidden = !open;
-  if (open) syncProjectDateHint();
+  if (open) { syncProjectDateHint(); refreshProjectColorStatus(); }
   $('#toggleProjectAssetFilters').setAttribute('aria-expanded', String(open));
 }
 
@@ -4024,9 +4069,21 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     detailForm.elements.description.value = asset.description || '';
     detailForm.elements.rating.value = String(asset.rating || 0);
     const palette = $('#assetColorPalette');
-    palette.hidden = !asset.colors?.length;
-    palette.innerHTML = (asset.colors || []).filter(color => /^#[\da-f]{6}$/i.test(color))
-      .map(color => `<span style="--asset-swatch:${color}">${color}</span>`).join('');
+    palette.replaceChildren();
+    for (const [name, colors] of [['当前封面', asset.cover_colors], ['导入色板', asset.imported_colors ?? asset.colors]]) {
+      const valid = (colors || []).filter(color => /^#[\da-f]{6}$/i.test(color));
+      if (!valid.length) continue;
+      const label = document.createElement('b');
+      label.textContent = name;
+      palette.append(label);
+      for (const color of valid) {
+        const swatch = document.createElement('span');
+        swatch.style.setProperty('--asset-swatch', color);
+        swatch.textContent = color;
+        palette.append(swatch);
+      }
+    }
+    palette.hidden = !palette.childElementCount;
     detailForm.elements.status.innerHTML = asset.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
     detailForm.elements.status.value = asset.status;
     detailForm.elements.assignee_id.innerHTML = '<option value="">未分配</option>' + asset.members.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(projectRoleLabel(item.role))}</option>`).join('');
@@ -7499,6 +7556,7 @@ setInterval(() => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !state.authReady || state.publicMode) return;
+  if ($('#view-project').classList.contains('active')) refreshProjectColorStatus(true);
   loadNotifications();
   if ($('#view-home').classList.contains('active')) {
     loadDashboard(true);

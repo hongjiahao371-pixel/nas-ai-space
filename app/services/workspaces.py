@@ -10,6 +10,7 @@ from typing import Any
 from app.config import settings
 from app.database import Database, utc_now
 from app.security import token_digest
+from app.services.project_colors import CURRENT_COVER, CURRENT_PALETTE
 from app.services.project_file_filters import ProjectFileFilters
 
 
@@ -735,10 +736,8 @@ class WorkspaceService:
             clauses.append("EXISTS (SELECT 1 FROM project_asset_tags t WHERE t.asset_id = a.id AND t.tag_key = ?)")
             params.append(key)
         where = " AND ".join(clauses)
-        source = """FROM assets a
-                LEFT JOIN asset_versions av ON av.id = COALESCE(
-                  a.cover_version_id, (SELECT id FROM asset_versions WHERE asset_id = a.id AND archived_at IS NULL
-                                       ORDER BY version_number DESC LIMIT 1))
+        source = f"""FROM assets a
+                LEFT JOIN asset_versions av ON {CURRENT_COVER}
                 LEFT JOIN files f ON f.id = av.file_id"""
         order_by = "a.title COLLATE NOCASE, a.id" if sort == "name" else "a.updated_at DESC, a.id DESC"
         with self.database.connect() as connection:
@@ -888,8 +887,15 @@ class WorkspaceService:
         for comment in comments:
             comment["drawing"] = self._loads(comment.pop("drawing_json", "[]"), [])
         asset["versions"] = versions
-        palette = self.database.fetchone("SELECT colors_json FROM asset_palettes WHERE asset_id = ?", (asset_id,))
-        asset["colors"] = self._loads(palette["colors_json"], []) if palette else []
+        # An Eagle import describes the asset; measured swatches follow the current cover.
+        palette = self.database.fetchone(f"""SELECT ap.colors_json AS imported, pc.palette_json AS measured
+            FROM assets a LEFT JOIN asset_palettes ap ON ap.asset_id = a.id
+            LEFT JOIN asset_versions av ON {CURRENT_COVER} LEFT JOIN files f ON f.id = av.file_id
+            LEFT JOIN file_colors pc ON {CURRENT_PALETTE} AND f.status <> 'missing'
+            WHERE a.id = ?""", (asset_id,)) or {}
+        asset["imported_colors"] = self._loads(palette.get("imported"), [])
+        asset["cover_colors"] = list(self._loads(palette.get("measured"), {}).values())
+        asset["colors"] = asset["imported_colors"] or asset["cover_colors"]
         asset["archived_versions"] = self.database.fetchall(
             """SELECT id, version_number, label, file_name, archived_at FROM asset_versions
                WHERE asset_id = ? AND archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC""",

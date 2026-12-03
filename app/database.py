@@ -512,6 +512,16 @@ CREATE TABLE IF NOT EXISTS asset_versions (
     UNIQUE(asset_id, version_number)
 );
 
+CREATE TABLE IF NOT EXISTS file_colors (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    mtime_ns INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    palette_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS project_color_tracking (
+    project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS asset_palettes (
     asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
     colors_json TEXT NOT NULL

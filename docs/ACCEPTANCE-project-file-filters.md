@@ -15,4 +15,4 @@
 
 项目规则按当前封面版本的文件名和大小计算。创建日期与修改日期指项目素材记录。创建人来自项目已有素材，即使成员名单后来变化，已有记录仍可用于筛选。未署名素材可以单独筛选。
 
-Seek 官方页面的“专业条件筛选”演示还展示了颜色条件。颜色检索另行验证。[Seek 官方演示](https://fnnas.com/seek/features/local-ai)
+Seek 官方页面的“专业条件筛选”演示还展示了颜色条件。[项目颜色检索另有逐项验收](ACCEPTANCE-project-colors.md)。[Seek 官方演示](https://fnnas.com/seek/features/local-ai)
