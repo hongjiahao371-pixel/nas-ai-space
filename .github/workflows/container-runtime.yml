@@ -38,6 +38,15 @@ jobs:
           tags: nas-ai-space:test
           cache-from: type=gha,scope=app-${{ matrix.arch }}
           cache-to: type=gha,scope=app-${{ matrix.arch }},mode=max
+      - name: Validate real GoPro photos in the native application image
+        run: |
+          python3 scripts/test-gpr-runtime.py fetch "$RUNNER_TEMP/gpr-samples"
+          mkdir -p gpr-runtime-evidence
+          docker run --rm --network none --read-only --user 1000:1000 --tmpfs /tmp:rw,nosuid,size=384m \
+            --entrypoint python -v "$PWD/scripts/test-gpr-runtime.py:/qa/verify.py:ro" \
+            -v "$RUNNER_TEMP/gpr-samples:/samples:ro" nas-ai-space:test /qa/verify.py verify /samples \
+            | tee gpr-runtime-evidence/result.json
+        shell: bash
       - name: Build native media runtime
         id: tested-media
         uses: docker/build-push-action@v6
@@ -80,6 +89,7 @@ jobs:
             ollama-runtime-evidence/
             preview-runtime-evidence/
             design-runtime-evidence/
+            gpr-runtime-evidence/
           if-no-files-found: warn
       - name: Log in to GitHub Container Registry
         if: inputs.publish
