@@ -389,6 +389,7 @@ class CoreTests(unittest.TestCase):
             cache_dir=root / "cache",
             database_path=root / "index.db",
             scan_root=self.library_path,
+            scan_roots=(self.library_path,),
             local_ai_base_url="",
             embedding_model="",
             vision_model="",
@@ -2100,6 +2101,51 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(version["look_name"], lut_path.name)
         self.assertTrue(Path(result["look_path"]).is_file())
         self.assertTrue(image_path.is_file())
+
+    def test_replaced_audio_invalidates_linked_versions_and_obsolete_workers(self) -> None:
+        source = self.library_path / "reference.wma"
+        source.write_bytes(b"first")
+        def scan():
+            scan_library(self.database, self.library, lambda *_: None, lambda: False)
+
+        scan()
+        file = self.database.fetchone("SELECT * FROM files WHERE name=?", (source.name,))
+        owner = self.database.create_user("audio-owner", "QA", "hash", "owner", [])
+        workspace = WorkspaceService(self.database)
+        project = workspace.create_project("Audio", "", "#7c8cff", owner["id"])
+        versions = [
+            workspace.create_asset(project["id"], file, None, title, owner["id"])["versions"][0]["id"]
+            for title in ("A", "B")
+        ]
+        for version_id in versions:
+            self.database.execute(
+                "UPDATE asset_versions SET proxy_status='ready', proxy_path='old.m4a', waveform_path='old.png' WHERE id=?",
+                (version_id,),
+            )
+        scan()
+        self.assertTrue(all(workspace.version(v)["proxy_status"] == "ready" for v in versions))
+        old_revision = f"{file['size']}:{file['mtime_ns']}"
+
+        def replace_during_render(original, output):
+            source.write_bytes(b"other")
+            new_ns = file["mtime_ns"] + 2_000_000_000
+            os.utime(source, ns=(new_ns, new_ns))
+            scan()
+            output.write_bytes(b"stale")
+
+        with (
+            patch("app.services.proxy.shutil.which", return_value="ffmpeg"),
+            patch("app.services.proxy._render_audio_proxy", side_effect=replace_during_render),
+            patch("app.services.proxy._run"),
+            self.assertRaises(ValueError),
+        ):
+            generate_proxy(self.database, self.local_settings, versions[0], lambda *_: None, lambda: False, old_revision)
+        for version_id in versions:
+            row = workspace.version(version_id)
+            self.assertEqual((row["proxy_status"], row["proxy_path"], row["waveform_path"]), ("not_requested", "", ""))
+        with self.assertRaisesRegex(ValueError, "原文件已更新"):
+            generate_proxy(self.database, self.local_settings, versions[0], lambda *_: None, lambda: False, old_revision)
+        self.assertFalse(list(self.local_settings.cache_dir.rglob("proxy.m4a")))
 
     def test_short_video_proxy_generates_horizontal_filmstrip(self) -> None:
         video_path = self.library_path / "short-review.mp4"

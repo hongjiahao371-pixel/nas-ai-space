@@ -23,6 +23,7 @@
 | 已保存的 Eagle 素材包 | 支持上传与项目内解析两种入口，保留层级和元数据 | 已完成 Chromium、Firefox、NAS 原生和生产验收 |
 | 媒体库播放与 VCD | 两类 DAT 视频与 AIFF 在三个入口完成真实播放、定位及原件验证；NEV／CRM 识别和失败路径已验收 | [v1.14.5 验收](ACCEPTANCE-v1.14.5.md)，新的佳能 C70 原片检查见[逐项验收](ACCEPTANCE-canon-raw-preview.md) |
 | 版本管理快捷操作 | 已支持右键添加、本机上传、库内选择、鼠标／触摸拖动及按钮排序 | [v1.14.4 正式验收](ACCEPTANCE-v1.14.4.md) |
+| 素材原件同名替换 | 候选版在重新扫描后更新关联项目预览，并拦下过期转码结果 | [WMA 和 AVI 三个页面的替换验收](ACCEPTANCE-linked-source-preview.md) |
 
 当前交付采用 v1.14.5 正式服务和 0.8.2 独立采集扩展。Chromium 和 Firefox 均用相同服务版本逐项核对了原件、不同标签和提示词，并验证本地下载。[逐项验收](ACCEPTANCE-clipper-0.8.0.md)
 
