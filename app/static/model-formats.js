@@ -33,7 +33,7 @@ function geometryObject(geometry, points = false) {
 export async function parseExtendedModel(payload, format, manager, signal) {
   const text = () => new TextDecoder().decode(payload);
   if (['step','stp','iges','igs','brep','brp','ifc','dxf','dwg','blend'].includes(format)) {
-    const {parseCad} = await import('./cad-models.js?v=4');
+    const {parseCad} = await import('./cad-models.js?v=5');
     return parseCad(payload,format,signal);
   }
   if (format === '3dm') {

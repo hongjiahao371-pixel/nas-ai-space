@@ -1,10 +1,11 @@
 import * as THREE from './vendor/three/three.module.js';
+import {makeDimensionLabels} from './cad-annotations.js?v=1';
 import {dxfSplinePaths} from './dxf-splines.js?v=1';
 
 export function decodeCad(buffer,format,signal) {
   if(buffer.byteLength>40*1024*1024) throw new Error('模型交互预览限制为 40 MB，请先简化');
   return new Promise((resolve,reject)=>{
-    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=4');
+    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=5');
     let timer;
     const finish=(error,result)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);worker.terminate();error?reject(error):resolve(result)};
     const abort=()=>finish(new Error('预览已关闭'));
@@ -19,7 +20,7 @@ export function decodeCad(buffer,format,signal) {
 
 export async function parseCad(buffer,format,signal) {
   const result=await decodeCad(buffer,format,signal);
-  if(result.dxf)return dxfModel(result.dxf);
+  if(result.dxf)return buildDxfDrawing(result.dxf);
   const group=new THREE.Group();
   if(format==='blend')group.userData.previewWarnings=['BLEND 基础网格预览；不执行脚本、修改器、动画和外部链接'];
   for(const item of result.meshes){
@@ -40,12 +41,20 @@ export async function parseCad(buffer,format,signal) {
   return group;
 }
 
-function dxfModel(data) {
+export function buildDxfDrawing(data) {
   const group=new THREE.Group(),warnings=new Set();let total=0,entities=0,labels=0;
+  const dimensionLabel=makeDimensionLabels();
+  const legacyTxtStyles=new Set(data.legacyTxtStyles||[]);
+  const blocks=new Map(Object.entries(data.blocks||{}).map(([name,block])=>[name.toUpperCase(),block]));
+  const layers=new Map(Object.entries(data.tables?.layer?.layers||{}).map(([name,layer])=>[name.toUpperCase(),layer]));
   const vec=p=>new THREE.Vector3(Number(p?.x||0),Number(p?.y||0),Number(p?.z||0));
-  const color=e=>{let c=e.color??data.tables?.layer?.layers?.[e.layer]?.color??0xb8cdf0;return c===0?0xb8cdf0:c};
+  const color=e=>e.previewColor ?? 0xb8cdf0;
+  const countVertices=count=>{
+    total+=count;
+    if(total>2000000)throw new Error('DXF 超过 200 万顶点');
+  };
   const line=(points,e,parent,closed=false)=>{
-    total+=points.length;if(total>2000000)throw new Error('DXF 超过 200 万顶点');
+    countVertices(points.length);
     const geometry=new THREE.BufferGeometry().setFromPoints(points),material=new THREE.LineBasicMaterial({color:color(e)});
     parent.add(closed?new THREE.LineLoop(geometry,material):new THREE.Line(geometry,material));
   };
@@ -66,18 +75,54 @@ function dxfModel(data) {
     const h=Math.max(.0001,e.textHeight||e.height||1);sprite.scale.set(h*canvas.width/48,h*canvas.height/48,1);sprite.center.set(0,1);
     sprite.position.copy(vec(e.startPoint||e.position));parent.add(sprite);
   };
-  const add=(items,parent,depth=0,chain=[])=>{
-    if(depth>12)throw new Error('DXF 块嵌套过深');
-    for(const e of items||[]){
+  const add=(items,parent,chain=[],context={})=>{
+    for(const original of items||[]){
       if(++entities>100000)throw new Error('DXF 图元过多');
-      if(e.visible===false||data.tables?.layer?.layers?.[e.layer]?.visible===false)continue;
-      if(e.type==='INSERT'){
-        if(chain.includes(e.name))throw new Error('DXF 块包含循环引用');
-        const block=data.blocks?.[e.name];if(!block){warnings.add('未找到块 '+e.name);continue;}
-        const g=new THREE.Group();g.position.copy(vec(e.position));g.rotation.z=(e.rotation||0)*Math.PI/180;g.scale.set(e.xScale??1,e.yScale??1,e.zScale??1);
-        const content=new THREE.Group();content.position.copy(vec(block.position)).negate();g.add(content);parent.add(g);add(block.entities,content,depth+1,[...chain,e.name]);continue;
+      const layerName=String(original.layer||'0').toUpperCase();
+      const layer=layers.get(layerName==='0' && context.layer ? context.layer : layerName);
+      if(original.visible===false || layer?.visible===false || layer?.frozen)continue;
+      if(context.dimension && original.type==='POINT' && layerName==='DEFPOINTS')continue;
+      const explicit=original.colorIndex===0 && original.color===0 ? undefined : original.color;
+      const inherited=original.colorIndex===0 ? context.color : undefined;
+      const e={...original,previewColor:explicit ?? inherited ?? layer?.color ?? 0xb8cdf0};
+      if(e.type==='INSERT' || e.type==='DIMENSION'){
+        const dimension=e.type==='DIMENSION', name=String((dimension?e.block:e.name)||'');
+        const key=name.toUpperCase(), block=blocks.get(key);
+        if(!block?.entities?.length){
+          warnings.add(dimension?'尺寸标注缺少内嵌绘图块':'未找到块 '+name);
+          continue;
+        }
+        if(chain.includes(key) || chain.length>=12){
+          warnings.add(chain.includes(key)?'DXF 块包含循环引用':'DXF 块嵌套过深');continue;
+        }
+        const g=new THREE.Group();g.name=name;
+        if(dimension){
+          // Saved picture primitives already contain the dimension's position. Group 10
+          // defines the measurement, not an extra displacement. Group 12 places clones.
+          const offset=vec(e.insertionPoint);
+          const tilted=e.extrusionDirection && (e.extrusionDirection.x || e.extrusionDirection.y || e.extrusionDirection.z<0);
+          if(tilted) offset.z+=e.middleOfText?.z||0;
+          g.position.copy(offset);g.applyMatrix4(ocs(e));
+        }else{
+          g.position.copy(vec(e.position));g.rotation.z=THREE.MathUtils.degToRad(e.rotation||0);
+          g.scale.set(e.xScale??1,e.yScale??1,e.zScale??1);g.applyMatrix4(ocs(e));
+        }
+        const content=new THREE.Group();
+        if(!dimension) content.position.copy(vec(block.position)).negate();
+        add(block.entities,content,[...chain,key],{
+          dimension:dimension || context.dimension,color:color(e),
+          layer:layerName==='0'?context.layer||'0':layerName,
+        });
+        if(content.children.length){g.add(content);parent.add(g);}
+        continue;
       }
-      if(['TEXT','MTEXT'].includes(e.type)){text(e,parent);continue;}
+      if(['TEXT','MTEXT'].includes(e.type)){
+        if(context.dimension) {
+          try {const label=dimensionLabel(e,color(e),legacyTxtStyles.has(String(e.styleName||'STANDARD').toUpperCase()));if(label)parent.add(label);}
+          catch(error){warnings.add(error.message);}
+        }else text(e,parent);
+        continue;
+      }
       if (e.type==='HATCH') {
         if (e.hatchWarning) {warnings.add(e.hatchWarning);continue;}
         const hatch = e.hatchGeometry;
@@ -86,8 +131,7 @@ function dxfModel(data) {
         for (const key of ['vertices','segments','dots']) {
           const xy = hatch[key];
           if (!xy?.length) continue;
-          total += xy.length/2;
-          if (total>2000000) throw new Error('DXF 超过 200 万顶点');
+          countVertices(xy.length/2);
           const positions = new Float32Array(xy.length/2*3), v = new THREE.Vector3();
           for (let i=0; i<xy.length; i+=2) v.set(xy[i],xy[i+1],z).applyMatrix4(transform).toArray(positions,i/2*3);
           const geometry = new THREE.BufferGeometry();
@@ -104,9 +148,33 @@ function dxfModel(data) {
         }
         continue;
       }
-      if(e.type==='POINT'){const g=new THREE.BufferGeometry().setFromPoints([vec(e.position)]);parent.add(new THREE.Points(g,new THREE.PointsMaterial({color:color(e),size:3,sizeAttenuation:false})));continue;}
+      if(e.type==='POINT'){countVertices(1);const g=new THREE.BufferGeometry().setFromPoints([vec(e.position)]);parent.add(new THREE.Points(g,new THREE.PointsMaterial({color:color(e),size:3,sizeAttenuation:false})));continue;}
       if(['3DFACE','SOLID'].includes(e.type)){
-        const v=e.vertices||[];if(v.length<3)continue;const order=e.type==='SOLID'?[0,1,3,0,3,2]:[0,1,2,0,2,3];const g=new THREE.BufferGeometry().setFromPoints(order.filter(i=>i<v.length).map(i=>vec(v[i])));g.computeVertexNormals();parent.add(new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:color(e),side:THREE.DoubleSide})));continue;
+        const solid=e.type==='SOLID', vertices=solid?e.points:e.vertices;
+        if(!vertices || ![0,1,2].every(i=>vertices[i]))continue;
+        const order=vertices[3]?(solid?[0,1,3,0,3,2]:[0,1,2,0,2,3]):[0,1,2];
+        countVertices(order.length);
+        const points=order.map(i=>vec(vertices[i]));
+        if(solid){const matrix=ocs(e);for(const p of points)p.applyMatrix4(matrix);}
+        const g=new THREE.BufferGeometry().setFromPoints(points);g.computeVertexNormals();
+        const Material=context.dimension?THREE.MeshBasicMaterial:THREE.MeshStandardMaterial;
+        parent.add(new THREE.Mesh(g,new Material({color:color(e),side:THREE.DoubleSide})));continue;
+      }
+      // Architectural ticks and tapered arrows can be a single wide polyline segment.
+      if(context.dimension && e.type==='LWPOLYLINE' && e.vertices?.length===2 && !e.shape){
+        const [a,b]=e.vertices, startWidth=e.width||a.startWidth||0, endWidth=e.width||a.endWidth||0;
+        if(!a.bulge && (startWidth>0 || endWidth>0)){
+          const start=new THREE.Vector3(a.x,a.y,e.elevation||0),end=new THREE.Vector3(b.x,b.y,e.elevation||0);
+          const normal=new THREE.Vector3(a.y-b.y,b.x-a.x,0).normalize();
+          countVertices(4);
+          const corners=[start.clone().addScaledVector(normal,startWidth/2),start.clone().addScaledVector(normal,-startWidth/2),
+            end.clone().addScaledVector(normal,-endWidth/2),end.clone().addScaledVector(normal,endWidth/2)];
+          const matrix=ocs(e);
+          const g=new THREE.BufferGeometry().setFromPoints(corners.map(p=>p.applyMatrix4(matrix)));
+          g.setIndex([0,1,2,0,2,3]);
+          parent.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:color(e),side:THREE.DoubleSide})));
+          continue;
+        }
       }
       let points=[],closed=false;
       if(e.type==='LINE')points=(e.vertices||[]).map(vec);

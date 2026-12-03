@@ -1,11 +1,18 @@
 /* One disposable worker per CAD file. No source data leaves this origin. */
-async function readDrawing(text) {
-  importScripts('./vendor/cad/dxf-parser/dxf-parser.js?v=3');
+async function readDrawing(text,legacyModule) {
+  importScripts('./vendor/cad/dxf-parser/dxf-parser.js?v=4');
   const {default:HatchHandler} = await import('./vendor/cad/dxf-hatch/hatch.js');
   const {buildHatch} = await import('./dxf-hatches.js?v=1');
   const parser = new DxfParser();
   parser.registerEntityHandler(HatchHandler);
+  const savedBlocks = [];
+  if (legacyModule) parser.onBlockParsed = block => savedBlocks.push(block);
   const dxf = parser.parseSync(text);
+  if (legacyModule && savedBlocks.some(block => block.name==='*D')) {
+    const {readLegacyBlockTable,restoreDimensionBlocks} = await import('./legacy-dwg-blocks.js?v=1');
+    const table = readLegacyBlockTable(legacyModule);
+    if (table && restoreDimensionBlocks(dxf,savedBlocks,table.names)) dxf.legacyTxtStyles=table.txtStyles;
+  }
   const transfer = [];
   let vertexCount = 0;
   for (const section of [dxf, ...Object.values(dxf.blocks || {})]) {
@@ -79,7 +86,9 @@ self.onmessage = async ({data:{format,buffer}}) => {
         if(code!==0)throw new Error('DWG 文件无法转换，请检查文件版本或完整性');
         const size=module.FS.stat('preview.dxf').size;
         if(size>160*1024*1024)throw new Error('DWG 解码内容超过 160 MB，请先简化');
-        result=await readDrawing(module.FS.readFile('preview.dxf',{encoding:'utf8'}));
+        const signature=new TextDecoder().decode(new Uint8Array(buffer,0,Math.min(6,buffer.byteLength)));
+        const preR11=/^AC100[1-6]$/.test(signature);
+        result=await readDrawing(module.FS.readFile('preview.dxf',{encoding:'utf8'}),preR11?module:null);
       } finally {
         module.FS.unlink('source.dwg');
         if(module.FS.analyzePath('preview.dxf').exists)module.FS.unlink('preview.dxf');
