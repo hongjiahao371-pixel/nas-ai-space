@@ -29,7 +29,7 @@ from app.services.local_ai import LocalAIClient
 from app.services.gpr_preview import render_gpr
 from app.services.look_files import LUT_EXTENSIONS
 from app.services.lut_card import render_lut_card
-from app.services.scanner import RAW_IMAGE_EXTENSIONS, SVG_EXTENSIONS, TEXT_DOCUMENT_EXTENSIONS
+from app.services.scanner import RAW_IMAGE_EXTENSIONS, SVG_EXTENSIONS, is_text_source
 
 
 PSD_EXTENSIONS = {".psd", ".psb"}
@@ -80,7 +80,9 @@ def quick_hash(path: Path, size: int) -> str:
 
 
 def _decode_bytes(data: bytes) -> str:
-    for encoding in ("utf-8", "utf-8-sig", "gb18030", "big5", "latin-1"):
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    for encoding in ("utf-8-sig", "gb18030", "big5", "latin-1"):
         try:
             return data.decode(encoding)
         except UnicodeDecodeError:
@@ -652,7 +654,7 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
     manual_caption = str(file.get("manual_caption") or "").strip()
     manual_transcript = str(file.get("manual_transcript") or "").strip()
 
-    if extension in TEXT_DOCUMENT_EXTENSIONS:
+    if is_text_source(extension, file["kind"]):
         with path.open("rb") as handle:
             raw = handle.read(settings.max_extract_bytes)
         text = _decode_bytes(raw)

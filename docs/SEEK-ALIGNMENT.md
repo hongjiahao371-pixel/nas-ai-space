@@ -1,11 +1,12 @@
 # Seek 功能对照
 
-核对日期为 2026-12-02。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.2 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
+本表最近一次补充核对为 2026-12-04。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.2 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| 同后缀视频与源码、客户文本预览 | 集成候选支持区分 TS 传输流与 TypeScript，客户可直接阅读源码和字幕 | 七份样本通过两款浏览器的三个页面；正式 NAS 使用 v1.14.5。[逐项验收](ACCEPTANCE-source-preview.md) |
 | GoPro GPR 原片照片 | 候选服务从传感器解码 HERO5/6/7/9 和 Fusion 前后镜样片，按拍摄时间及原片定位归类 | 六张照片通过 x86-64 / ARM64 默认镜像解码、Chromium / Firefox 三入口及本机隔离相册测试；未部署至正式 NAS。[逐项验收](ACCEPTANCE-gopro-gpr.md) |
 | 调色表文件本身的预览 | 独立候选服务支持 Cube、3DL、Look 与 LUT 的原始／套用色卡对比 | 11 份文件实际打开，Chromium／Firefox 的三个入口及水印撤销均验收，未上线。[记录](ACCEPTANCE-lut-cards.md) |
 | 文件／文件夹／评论直达 | 新增团队链接，固定素材版本、评论与时间点；登录后恢复位置 | 复制链接、旧版本、已解决评论、回复、刷新与返回、无权限账户均实测。链接不授予权限，不携带登录令牌 |

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import mimetypes
 import os
 import uuid
@@ -68,7 +69,29 @@ def _is_video_dat(path: Path) -> bool:
     return bool(dimensions >> 12 and dimensions & 0xfff and 1 <= rate_code <= 8)
 
 
+def _ts_is_text(path: Path) -> bool:
+    # TypeScript and MPEG transport streams share an extension. Keep unknown
+    # binary inputs on the existing video path without probing the whole file.
+    try:
+        with path.open("rb") as source:
+            sample = source.read(8193)
+    except OSError:
+        return False
+    encoding = "utf-16" if sample.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    try:
+        text = codecs.getincrementaldecoder(encoding)().decode(sample[:8192], final=len(sample) <= 8192)
+    except UnicodeDecodeError:
+        return False
+    return all(ch in "\t\n\r\f" or ord(ch) >= 32 and not 127 <= ord(ch) <= 159 for ch in text)
+
+
+def is_text_source(extension: str, kind: str) -> bool:
+    return extension in TEXT_DOCUMENT_EXTENSIONS or (extension == ".ts" and kind == "document")
+
+
 def file_kind(extension: str, path: Path | None = None) -> str:
+    if extension == ".ts" and path is not None and _ts_is_text(path):
+        return "document"
     if extension == ".dat" and path is not None and _is_video_dat(path):
         return "video"
     if extension in IMAGE_EXTENSIONS:
@@ -87,6 +110,8 @@ def file_kind(extension: str, path: Path | None = None) -> str:
 
 
 def file_mime(path: Path, kind: str) -> str:
+    if path.suffix.lower() == ".ts":
+        return "text/plain" if kind == "document" else "video/mp2t"
     if path.suffix.lower() == ".dat" and kind == "video":
         return "video/mpeg"
     return mimetypes.guess_type(path.name)[0] or "application/octet-stream"

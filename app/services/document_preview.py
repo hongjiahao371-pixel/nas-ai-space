@@ -1,13 +1,14 @@
 """Bounded, read-only previews for Office files and source text."""
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
 
-from app.services.scanner import TEXT_DOCUMENT_EXTENSIONS
+from app.services.scanner import is_text_source
 
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_XML_BYTES = 8 * 1024 * 1024
@@ -21,7 +22,11 @@ MAX_CELL_CHARS = 400
 OFFICE_EXTENSIONS = {".docx", ".pptx", ".xlsx"}
 DESIGN_DOCUMENT_EXTENSIONS = {".cdr", ".idml", ".indd"}
 LAYOUT_EXTENSIONS = OFFICE_EXTENSIONS | DESIGN_DOCUMENT_EXTENSIONS
-DOCUMENT_PREVIEW_EXTENSIONS = LAYOUT_EXTENSIONS | TEXT_DOCUMENT_EXTENSIONS
+
+
+def supports_document_preview(path: Path, kind: str) -> bool:
+    extension = path.suffix.lower()
+    return extension in LAYOUT_EXTENSIONS or is_text_source(extension, kind)
 
 
 def _xml(archive: ZipFile, name: str, budget: list[int]):
@@ -186,12 +191,11 @@ def document_preview(path: Path) -> dict:
     except OSError:
         return {"state": "unavailable"}
     clipped = data[:MAX_TEXT_BYTES]
-    if clipped.startswith((b"\xff\xfe", b"\xfe\xff")):
-        text = clipped.decode("utf-16", errors="replace")
-    else:
-        try:
-            text = clipped.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = clipped.decode("gb18030", errors="replace")
-    return {"state": "ready", "format": "text", "sections": [{"text": text}],
-            "truncated": len(data) > MAX_TEXT_BYTES}
+    truncated = len(data) > MAX_TEXT_BYTES
+    encoding = "utf-16" if clipped.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    try:
+        text = codecs.getincrementaldecoder(encoding)().decode(clipped, final=not truncated)
+    except UnicodeDecodeError:
+        fallback = "gb18030" if encoding == "utf-8-sig" else encoding
+        text = codecs.getincrementaldecoder(fallback)(errors="replace").decode(clipped, final=not truncated)
+    return {"state": "ready", "format": "text", "sections": [{"text": text}], "truncated": truncated}

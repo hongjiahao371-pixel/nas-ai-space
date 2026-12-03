@@ -4278,6 +4278,9 @@ function publicStage(version) {
   if (version?.watermark_status === 'error') return '<div class="empty-state"><b>水印生成失败，请联系项目负责人</b></div>';
   if (version?.watermark_status === 'unavailable') return '<div class="empty-state"><b>此素材暂无带水印的预览</b></div>';
   if (!version?.media_url) return '<div class="empty-state"><b>媒体暂时离线</b></div>';
+  if (version.preview_format === 'text') {
+    return `<iframe class="public-text-preview" sandbox loading="lazy" title="${esc(version.file_name)} · 文本预览" src="${esc(version.media_url)}"></iframe>`;
+  }
   if (MODEL_PREVIEW_PATTERN.test(version.file_name||'')) return '<button type="button" class="secondary" data-open-public-model>打开交互式模型预览</button>';
   if (version.kind === 'image') return `<img src="${esc(version.media_url)}" alt="">`;
   if (version.kind === 'video') {
@@ -4394,6 +4397,10 @@ function publicStageContent(version, share) {
   return `${publicStage(version)}<svg data-public-drawing viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>${publicWatermark(share)}<div class="comment-pin-layer" hidden></div>`;
 }
 
+function publicFrameToolsVisible(version) {
+  return version?.kind !== 'audio' && version?.preview_format !== 'text' && !MODEL_PREVIEW_PATTERN.test(version?.file_name || '');
+}
+
 function updatePublicVersion(card, asset, version, share) {
   if(publicModelDispose){publicModelDispose();publicModelDispose=null;}
   state.publicVersionIds[asset.id] = Number(version.id);
@@ -4401,8 +4408,7 @@ function updatePublicVersion(card, asset, version, share) {
   stage.innerHTML = publicStageContent(version, share);
   $('.public-comment-list', card).innerHTML = publicComments(asset, version.id, share);
   resetPublicCommentContext(card);
-  const noCanvas = version.kind === 'audio' || MODEL_PREVIEW_PATTERN.test(version.file_name || '');
-  for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = noCanvas;
+  for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = !publicFrameToolsVisible(version);
   const cueButton = $('[data-public-current-time]', card);
   if (cueButton) cueButton.hidden = !['video', 'audio'].includes(version.kind);
   renderPublicPins(card);
@@ -4450,7 +4456,7 @@ function renderPublicShare(data, append = false) {
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-current-time${['audio','video'].includes(current?.kind) ? '' : ' hidden'}>使用当前播放时间</button><button type="button" class="secondary" data-public-anchor aria-pressed="false"${(current?.kind === 'audio' || MODEL_PREVIEW_PATTERN.test(current?.file_name||''))?' hidden':''}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${(current?.kind === 'audio' || MODEL_PREVIEW_PATTERN.test(current?.file_name||''))?' hidden':''}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="播放时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-current-time${['audio','video'].includes(current?.kind) ? '' : ' hidden'}>使用当前播放时间</button><button type="button" class="secondary" data-public-anchor aria-pressed="false"${publicFrameToolsVisible(current) ? '' : ' hidden'}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${publicFrameToolsVisible(current) ? '' : ' hidden'}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="播放时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
     </article>`;
   }).join('');
   if (append) $('#publicAssets').insertAdjacentHTML('beforeend', markup);

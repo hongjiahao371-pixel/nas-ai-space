@@ -2310,6 +2310,81 @@ class APITests(unittest.TestCase):
             self.assertEqual(self.client.get(version["media_url"]).status_code, 403)
         state.workspaces.delete_project(project["id"])
 
+    def test_ts_rescan_preserves_version_and_separates_text_from_video(self) -> None:
+        folder = SCAN_ROOT / f"dual-ts-{time.time_ns()}"
+        folder.mkdir()
+        source = folder / "review.ts"
+        transport = (b"\x47\x40\x00\x10" + b"\xff" * 184) * 6
+        source.write_bytes(transport)
+        library = state.database.create_library("TS", str(folder))
+
+        def scan():
+            scan_library(state.database, library, lambda *_: None, lambda: False)
+            return state.database.fetchone("SELECT * FROM files WHERE path=?", (str(source.resolve()),))
+
+        file = scan()
+        project = state.workspaces.create_project("TS review", "", "#000000", None)
+        self.addCleanup(state.workspaces.delete_project, project["id"])
+        asset = state.workspaces.create_asset(project["id"], file, None, "TS", None)
+        version_id = asset["cover_version_id"]
+        self.assertEqual(state.workspaces.version(version_id)["kind"], "video")
+        state.database.execute("UPDATE files SET mime_type='application/legacy' WHERE id=?", (file["id"],))
+        state.database.execute(
+            "UPDATE asset_versions SET mime_type='application/legacy', proxy_status='ready', proxy_path='/old' WHERE id=?",
+            (version_id,),
+        )
+        self.assertEqual(scan()["mime_type"], "video/mp2t")
+        unchanged = state.workspaces.version(version_id)
+        self.assertEqual((unchanged["mime_type"], unchanged["proxy_status"], unchanged["proxy_path"]),
+                         ("video/mp2t", "ready", "/old"))
+        source.write_text("export const title = '开场字幕';", encoding="utf-8")
+        self.assertEqual(scan()["id"], file["id"])
+        self.assertEqual(state.workspaces.version(version_id)["kind"], "document")
+        share, token = state.workspaces.create_share(
+            project["id"], asset["id"], "审阅", "", None, False, False, False, "", "", None,
+        )
+        media = self.client.post(f"/api/public/shares/{token}", json={}).json()["assets"][0]["versions"][0]
+        self.assertEqual(media["preview_format"], "text")
+        self.assertFalse(media["download_url"])
+        preview = self.client.get(media["media_url"])
+        self.assertTrue(preview.headers["content-type"].startswith("text/plain"))
+        self.assertEqual(preview.text, source.read_text(encoding="utf-8"))
+        source.write_bytes(transport)
+        self.assertEqual(self.client.get(media["media_url"]).status_code, 409)
+        self.assertEqual(scan()["id"], file["id"])
+        self.assertEqual(state.workspaces.version(version_id)["kind"], "video")
+        self.client.put(f"/api/shares/{share['id']}/enabled?enabled=false")
+        self.assertEqual(self.client.get(media["media_url"]).status_code, 403)
+
+    def test_uploaded_utf16_source_original_and_watermarked_share(self) -> None:
+        text = "export const title = '现场字幕';"
+        original = text.encode("utf-16")
+        upload = self.client.post("/api/uploads", content=original, headers={"X-Filename": "camera-notes.ts"})
+        self.assertEqual(upload.status_code, 201)
+        file = state.database.get_file(upload.json()["file"]["id"])
+        self.assertEqual((file["kind"], file["mime_type"]), ("document", "text/plain"))
+        project = state.workspaces.create_project("文本交付", "", "#000000", None)
+        self.addCleanup(state.workspaces.delete_project, project["id"])
+        asset = state.workspaces.create_asset(project["id"], file, None, "拍摄说明", None)
+        for protected in (False, True):
+            with self.subTest(file_watermark=protected):
+                share = self.client.post(f"/api/projects/{project['id']}/shares", json={
+                    "name": "审阅", "asset_id": asset["id"], "can_download": True,
+                    "file_watermark": protected, "watermark_text": "REVIEW",
+                })
+                self.assertEqual(share.status_code, 201)
+                payload = self.client.post(f"/api/public/shares/{share.json()['token']}", json={}).json()
+                version = payload["assets"][0]["versions"][0]
+                if protected:
+                    self.assertEqual((version["watermark_status"], version["media_url"], version["download_url"]),
+                                     ("unavailable", "", ""))
+                else:
+                    self.assertEqual(version["preview_format"], "text")
+                    self.assertEqual(self.client.get(version["media_url"]).text, text)
+                    downloaded = self.client.get(version["download_url"])
+                    self.assertEqual(downloaded.content, original)
+                    self.assertIn("attachment", downloaded.headers["content-disposition"])
+
     def test_vcd_rescan_preserves_asset_and_invalidates_changed_video(self) -> None:
         folder = SCAN_ROOT / f"vcd-{time.time_ns()}"
         folder.mkdir()
