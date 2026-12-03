@@ -33,10 +33,11 @@ jobs:
         run: python -m pip check
       - name: Run unit and API tests
         run: python -m unittest discover -s tests -v
-      - name: Check audio and video review in Chrome
+      - name: Check review and project filters in Chrome
         run: |
           python -m pip install 'playwright>=1.50,<2'
           python scripts/test-audio-review-cues.py --chromium "$(command -v google-chrome)"
+          python scripts/test-project-filters.py --chromium "$(command -v google-chrome)"
       - name: Verify static assets and scripts
         run: |
           node --check app/static/app.js

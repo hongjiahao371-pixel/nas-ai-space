@@ -3289,6 +3289,51 @@ class APITests(unittest.TestCase):
             {"第一页素材", "第二页素材"},
         )
 
+    def test_project_file_filters_use_current_version_and_live_visible_feedback(self) -> None:
+        project = state.workspaces.create_project("按文件筛选", "", "#4679ae", None)["id"]
+        url = f"/api/projects/{project}/assets"
+        first = self.client.post("/api/uploads", content=b"draft", headers={"X-Filename": "Layout.TXT"}).json()["file"]
+        revision = self.client.post("/api/uploads", content=b"notes", headers={"X-Filename": "Layout.md"}).json()["file"]
+        rows = [state.workspaces.create_asset(project, first, None, title, None) for title in ("对外稿", "内部稿", "改版稿")]
+        for item, scope in zip(rows, ("external", "team", "external")):
+            state.workspaces.update_asset(item["id"], {"title": item["title"], "description": "客户 50%_proof"})
+            state.workspaces.add_comment(item["id"], item["cover_version_id"], "意见 50%_proof", "text",
+                                         None, None, None, None, [], scope, None)
+        state.workspaces.add_version(rows[2]["id"], revision, "第二版", "", None)
+        state.database.execute("UPDATE assets SET created_at = ?, updated_at = ? WHERE project_id = ?",
+                               ("2026-11-01T04:00:00Z", "2026-11-02T04:59:59Z", project))
+        conditions = {"file_extensions": ".TXT，txt", "creator_id": 0,
+                      "min_size_mib": 5 / 1048576, "max_size_mib": 5 / 1048576,
+                      "created_from": "2026-11-01", "created_to": "2026-11-01",
+                      "updated_from": "2026-11-01", "updated_to": "2026-11-01", "date_timezone": "America/New_York",
+                      "description_contains": "50%_proof", "comment_contains": "50%_proof"}
+        direct = self.client.get(url, params=conditions).json()
+        self.assertEqual({row["id"] for row in direct["items"]}, {row["id"] for row in rows[:2]})
+        self.assertEqual(self.client.get(url, params={"comment_contains": "50X_proof"}).json()["total"], 0)
+        self.assertEqual(self.client.get(url, params={"file_extensions": ".md"}).json()["items"][0]["id"], rows[2]["id"])
+        folders_url = f"/api/projects/{project}/smart-folders"
+        saved = self.client.post(folders_url, json={"name": "交付清单", "filters": conditions})
+        self.assertEqual(saved.status_code, 201, saved.text)
+        self.assertEqual(saved.json()["filters"]["file_extensions"], "txt")
+        fid = saved.json()["id"]
+        self.assertEqual(self.client.get(url, params={"smart_folder_id": fid, "limit": 1}).json()["total"], 2)
+        link = self.client.post(f"/api/projects/{project}/shares",
+                                json={"name": "客户", "smart_folder_id": fid, "can_download": True}).json()
+        public_url = f"/api/public/shares/{link['token']}"
+        result = self.client.post(public_url, json={}).json()["assets"]
+        self.assertEqual([r["id"] for r in result], [rows[0]["id"]])
+        ticket_url = result[0]["versions"][0]["download_url"]
+        self.assertEqual(self.client.get(ticket_url).content, b"draft")
+        state.database.execute("UPDATE assets SET updated_at = ? WHERE id = ?", ("2026-11-02T05:00:00Z", rows[0]["id"]))
+        self.assertEqual(self.client.post(public_url, json={}).json()["assets"], [])
+        self.assertEqual(self.client.get(ticket_url).status_code, 403)
+        for invalid in ({"file_extensions": "*.txt"}, {"min_size_mib": 4, "max_size_mib": 1},
+                        {"updated_from": "2026-11-03", "updated_to": "2026-11-01"},
+                        {"date_timezone": "Unknown/Zone", "created_from": "2026-11-01"}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.client.get(url, params=invalid).status_code, 400)
+                self.assertEqual(self.client.post(folders_url, json={"name": "无效", "filters": invalid}).status_code, 400)
+
     def test_project_curated_shares_enforce_live_scope_and_field_visibility(self) -> None:
         project_id = state.workspaces.create_project("精选分享", "内部项目说明", "#7c8cff", None)["id"]
         folder = state.workspaces.create_folder(project_id, "交付素材", None)["id"]
