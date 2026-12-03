@@ -281,9 +281,14 @@ class AssetUpdate(BaseModel):
     assignee_id: Optional[int] = None
 
 
+class AssetPatch(AssetUpdate):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=240)
+
+
 class AssetBatchUpdate(BaseModel):
     asset_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=500)
-    status: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    status: Optional[str] = Field(default=None, max_length=40)
+    rating: Optional[int] = Field(default=None, ge=0, le=5)
     add_tags: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=12)
     remove_tags: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=12)
     folder_id: Optional[int] = Field(default=None, gt=0)
@@ -2821,6 +2826,7 @@ def list_project_assets(
     principal: Auth,
     file_filters: Annotated[ProjectFileFilters, Depends()],
     folder_id: Optional[int] = None,
+    asset_id: Optional[int] = Query(default=None, gt=0),
     status: str = "",
     q: str = "",
     limit: int = Query(default=100, ge=1, le=200),
@@ -2847,6 +2853,7 @@ def list_project_assets(
             rules = saved
         page = state.workspaces.list_assets(
             project_id, **rules, limit=limit, offset=offset, sort=sort, include_tags=True,
+            asset_ids=[asset_id] if asset_id is not None else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2906,7 +2913,7 @@ def batch_update_project_assets(project_id: int, payload: AssetBatchUpdate, prin
     _project_context(project_id, principal, EDIT_ROLES)
     try:
         updated = state.workspaces.batch_update_assets(
-            project_id, payload.asset_ids, payload.status, payload.add_tags, remove_tags=payload.remove_tags,
+            project_id, payload.asset_ids, payload.status, payload.add_tags, rating=payload.rating, remove_tags=payload.remove_tags,
             move="folder_id" in payload.model_fields_set, folder_id=payload.folder_id,
         )
     except ValueError as exc:
@@ -2975,20 +2982,24 @@ def asset_details(asset_id: int, principal: Auth) -> dict[str, Any]:
     return asset
 
 
-@app.put("/api/assets/{asset_id}")
-def update_asset(asset_id: int, payload: AssetUpdate, principal: Auth) -> dict[str, Any]:
-    asset, _ = _asset_context(asset_id, principal, EDIT_ROLES)
-    if payload.assignee_id is not None and not state.database.fetchone(
-        "SELECT 1 AS value FROM project_members WHERE project_id = ? AND user_id = ?",
-        (asset["project_id"], payload.assignee_id),
-    ):
-        raise HTTPException(status_code=409, detail="负责人不是项目成员")
+def _save_asset_metadata(asset_id: int, values: dict[str, Any], principal: Auth, *, partial: bool) -> dict[str, Any]:
+    _asset_context(asset_id, principal, EDIT_ROLES)
     try:
-        updated = state.workspaces.update_asset(asset_id, payload.model_dump())
+        updated = state.workspaces.update_asset(asset_id, values, partial=partial)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    _audit(principal, "asset.update", "asset", str(asset_id), {"status": payload.status})
+    _audit(principal, "asset.update", "asset", str(asset_id), {k: values[k] for k in ("status", "rating") if k in values})
     return updated
+
+
+@app.put("/api/assets/{asset_id}")
+def update_asset(asset_id: int, payload: AssetUpdate, principal: Auth) -> dict[str, Any]:
+    return _save_asset_metadata(asset_id, payload.model_dump(), principal, partial=False)
+
+
+@app.patch("/api/assets/{asset_id}")
+def patch_asset(asset_id: int, payload: AssetPatch, principal: Auth) -> dict[str, Any]:
+    return _save_asset_metadata(asset_id, payload.model_dump(exclude_unset=True), principal, partial=True)
 
 
 @app.delete("/api/assets/{asset_id}")

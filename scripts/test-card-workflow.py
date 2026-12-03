@@ -1,0 +1,164 @@
+"""Check direct card editing against a real temporary project and a customer share."""
+import argparse
+import re
+import runpy
+import secrets
+import tempfile
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def fixture(client):
+    def api(method, path, **kwargs):
+        response = client.request(method, path, **kwargs)
+        response.raise_for_status()
+        return response.json()
+
+    owner = api("POST", "/api/auth/bootstrap", json={
+        "username": "card-owner", "password": secrets.token_urlsafe(24), "display_name": "素材负责人",
+    })["token"]
+    client.headers["Authorization"] = "Bearer " + owner
+    client.cookies.clear()
+    project = api("POST", "/api/projects", json={"name": "摄影交付"})["id"]
+    info = api("GET", f"/api/projects/{project}")
+    statuses = info["statuses"] + [{"key": "grading", "name": "调色待确认", "color": "#7741ba"}]
+    api("PUT", f"/api/projects/{project}/statuses", json={"items": statuses})
+    file_id = api("POST", "/api/uploads", content=b"shot list", headers={"X-Filename": "shot.txt"})["file"]["id"]
+    folder = api("POST", f"/api/projects/{project}/folders", json={"name": "拍摄"})["id"]
+    board = f"/api/projects/{project}/assets"
+    target = api("POST", board, json={"file_id": file_id, "title": "海边日出", "folder_id": folder})["id"]
+    other = api("POST", board, json={"file_id": file_id, "title": "日落"})["id"]
+    api("PUT", f"/api/assets/{target}", json={"title":"海边日出", "folder_id":folder, "description":"保留说明",
+                                              "rating":4, "status":"draft"})
+    api("PATCH", board + "/batch", json={"asset_ids":[target], "add_tags":["外景"]})
+    api("POST", f"/api/assets/{target}/comments", json={"body":"确认调色"})
+    pwd = secrets.token_urlsafe(24)
+    viewer = api("POST", "/api/users", json={"username":"card-viewer", "display_name":"只读成员",
+                                            "role":"member", "password":pwd})
+    api("PUT", f"/api/projects/{project}/members", json={"user_id":viewer["id"], "role":"viewer"})
+    reader = api("POST", "/api/auth/login", json={"username":"card-viewer", "password":pwd})["token"]
+    return api, owner, reader, project, target, other, folder
+
+
+def verify(client, base, chromium, output):
+    api, owner, reader, project, target, other, folder = fixture(client)
+    board = f"/api/projects/{project}/assets"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chromium)
+
+        def open_board(token):
+            page = browser.new_page(viewport={"width":1365, "height":950})
+            page.goto(base + "/assets/styles.css")
+            page.evaluate("t=>{localStorage.setItem('nasAiToken',t);localStorage.setItem('nasAiOnboardingDismissed','1')}", token)
+            page.goto(base + f"/#project?project={project}")
+            expect(page.locator("#projectAssets .asset-card")).to_have_count(2)
+            return page
+
+        page = open_board(owner)
+        card = page.locator(f"#projectAssets [data-asset='{target}']")
+        rating = card.get_by_role("combobox", name="海边日出 · 评分")
+        status = card.get_by_role("combobox", name="海边日出 · 状态")
+        expect(rating).to_have_value("4")
+        expect(card).to_contain_text("1 条待处理")
+        editing = open_board(owner)
+        editing.locator(f"#projectAssets [data-asset='{target}'] h3").click()
+        editing.locator("[data-review-tab=details]").click()
+        editing.locator("#assetDetailForm [name=description]").fill("文案已核对")
+        card.locator("input[type=checkbox]").check()
+
+        def change(control, value):
+            with page.expect_response(lambda r: board + "?" in r.url) as refresh:
+                with page.expect_response(lambda r: r.request.method == "PATCH" and r.url.endswith(board+"/batch")) as write:
+                    control.select_option(value)
+                assert write.value.ok, write.value.status
+            assert refresh.value.ok
+            page.wait_for_function("document.querySelector('#projectAssets').getAttribute('aria-busy')==='false'")
+            expect(page.locator("#assetReviewModal")).to_be_hidden()
+
+        for score in (1, 2, 3, 4, 5, 0, 5):
+            change(rating, str(score))
+            assert api("GET", f"/api/assets/{target}")["rating"] == score
+        change(status, "grading")
+        with editing.expect_response(lambda r: r.url.endswith(f"/api/assets/{target}") and r.request.method == "PATCH") as metadata:
+            editing.locator("#assetDetailForm button.primary").click()
+        assert metadata.value.ok and metadata.value.request.post_data_json == {"description":"文案已核对"}
+        expect(editing.locator("#assetDetailForm [name=status]")).to_have_value("grading")
+        expect(editing.locator("#assetDetailForm [name=rating]")).to_have_value("5")
+        editing.close()
+        expect(card.locator("input[type=checkbox]")).to_be_checked()
+        expect(page.locator("#workflowSummary .workflow-row").filter(has_text="调色待确认")).to_contain_text("1")
+        expect(card).to_contain_text("1 条待处理")
+        if output:
+            card.screenshot(path=output/"grid.png")
+        page.locator("[data-asset-layout=list]").click()
+        expect(page.locator("#projectAssets")).to_have_class(re.compile(r"\blist\b"))
+        change(status, "")
+        expect(page.locator("#workflowSummary .workflow-row").filter(has_text="无状态")).to_contain_text("1")
+        details = api("GET", f"/api/assets/{target}")
+        assert (details["status"],details["rating"],details["description"],details["tags"],details["folder_id"]) == (
+            "",5,"文案已核对",["外景"],folder)
+        page.reload()
+        expect(status).to_have_value("")
+        expect(rating).to_have_value("5")
+        page.locator("#projectStatusFilter").select_option(label="无状态")
+        page.locator("#projectAssetSearch").evaluate("form=>form.requestSubmit()")
+        expect(page.locator("#projectAssets .asset-card")).to_have_count(1)
+        page.locator("#toggleProjectAssetFilters").click()
+        page.locator("#saveProjectSmartFolder").click()
+        page.locator("#dialogInput").fill("待定镜头")
+        page.locator("#dialogConfirm").click()
+        expect(page.locator("#assetBoardTitle")).to_have_text("待定镜头")
+        saved, = api("GET", f"/api/projects/{project}")["smart_folders"]
+        assert saved["filters"] == {"status_is_empty": True}
+        dynamic = api("POST", f"/api/projects/{project}/shares",json={
+            "name":"待定镜头", "smart_folder_id":saved["id"], "visible_fields":["rating"],
+        })
+        guest = browser.new_page()
+        guest.goto(base+"/share/"+dynamic["token"])
+        expect(guest.locator("#publicAssets")).to_contain_text("海边日出")
+        expect(guest.locator("#publicAssets")).not_to_contain_text("日落")
+        card.locator("input[type=checkbox]").check()
+        change(status, "grading")
+        expect(card).to_have_count(0)
+        expect(page.locator("#projectBatchForm")).to_be_hidden()
+        guest.reload()
+        expect(guest.locator("#publicAssets")).not_to_contain_text("海边日出")
+        assert api("POST", "/api/public/shares/"+dynamic["token"], json={})["assets"] == []
+        guest.close()
+        api("PATCH", board+"/batch", json={"asset_ids":[target], "status":""})
+        assert api("GET", board, params={"status_is_empty":True})["total"] == 1
+        view = open_board(reader)
+        read_card = view.locator(f"#projectAssets [data-asset='{target}']")
+        expect(read_card.get_by_role("combobox")).to_have_count(0)
+        expect(read_card).to_contain_text("★ 5")
+        expect(read_card).to_contain_text("无状态")
+        expect(read_card).to_contain_text("1 条待处理")
+        rejected = client.patch(board+"/batch",headers={"Authorization":"Bearer "+reader},json={"asset_ids":[target],"rating":1})
+        assert rejected.status_code == 403
+        for fields in (["status","rating"], []):
+            share = api("POST", f"/api/projects/{project}/shares",json={"name":"客户", "asset_ids":[target], "visible_fields":fields})
+            guest = browser.new_page()
+            guest.goto(base+"/share/"+share["token"])
+            items=guest.locator("#publicAssets")
+            expect(items).to_contain_text("海边日出")
+            if fields:
+                expect(items).to_contain_text("评级：5 / 5")
+                expect(items).to_contain_text("状态：无状态")
+            else:
+                expect(items).not_to_contain_text("评级：")
+                expect(items).not_to_contain_text("状态：")
+            guest.close()
+        assert api("GET", f"/api/assets/{other}")["rating"] == 0
+        browser.close()
+    print("Card workflow: 0–5 scores, custom/cleared status, comment count, selection, layout, viewer and customer verified.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--chromium")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    private_app = runpy.run_path(str(Path(__file__).with_name("test-audio-review-cues.py")))["private_app"]
+    with tempfile.TemporaryDirectory() as tmp, private_app(Path(tmp)) as (client, base, _):
+        verify(client, base, args.chromium, args.output)

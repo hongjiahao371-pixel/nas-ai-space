@@ -429,7 +429,7 @@ class WorkspaceService:
             placeholders = ",".join("?" for _ in keys)
             selection = (project_id, *sorted(keys))
             removed_in_use = connection.execute(
-                f"SELECT 1 FROM assets WHERE project_id = ? AND status NOT IN ({placeholders}) LIMIT 1",
+                f"SELECT 1 FROM assets WHERE project_id = ? AND status <> '' AND status NOT IN ({placeholders}) LIMIT 1",
                 selection,
             ).fetchone()
             if removed_in_use and not replacement:
@@ -443,7 +443,7 @@ class WorkspaceService:
             if replacement:
                 connection.execute(
                     f"""UPDATE assets SET status = ?, updated_at = ? WHERE project_id = ?
-                        AND status NOT IN ({placeholders})""",
+                        AND status <> '' AND status NOT IN ({placeholders})""",
                     (replacement, utc_now(), *selection),
                 )
         return self.list_statuses(project_id)
@@ -826,12 +826,15 @@ class WorkspaceService:
 
     def batch_update_assets(
         self, project_id: int, asset_ids: list[int], status: str | None, names: list[str],
-        *, remove_tags: list[str] | None = None, move: bool = False, folder_id: int | None = None,
+        *, rating: int | None = None, remove_tags: list[str] | None = None, move: bool = False,
+        folder_id: int | None = None,
     ) -> int:
         asset_ids = list(dict.fromkeys(asset_ids))
         tags = normalize_project_tags(names)
         removed = normalize_project_tags(remove_tags or [])
-        if not move and status is None and not tags and not removed:
+        if rating is not None and not 0 <= rating <= 5:
+            raise ValueError("评分必须在 0 到 5 之间")
+        if not move and status is None and rating is None and not tags and not removed:
             raise ValueError("请填写至少一项素材修改")
         if tags.keys() & removed.keys():
             raise ValueError("同一个标签不能同时添加和移除")
@@ -840,12 +843,12 @@ class WorkspaceService:
         updated = 0
         with self.database.transaction() as connection:
             rows = connection.execute(
-                f"SELECT id, status, folder_id FROM assets WHERE project_id = ? AND id IN ({slots})",
+                f"SELECT id, status, rating, folder_id FROM assets WHERE project_id = ? AND id IN ({slots})",
                 [project_id, *asset_ids],
             ).fetchall()
             if len(rows) != len(asset_ids):
                 raise ValueError("部分素材已移除或不属于当前项目，请刷新后重选")
-            if status is not None and not connection.execute(
+            if status and not connection.execute(
                 "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project_id, status),
             ).fetchone():
                 raise ValueError("素材状态不存在")
@@ -866,10 +869,11 @@ class WorkspaceService:
                 ).rowcount if removed else 0
                 target = status if status is not None else row["status"]
                 target_folder = folder_id if move else row["folder_id"]
-                if added or deleted or target != row["status"] or target_folder != row["folder_id"]:
+                target_rating = row["rating"] if rating is None else rating
+                if added or deleted or (target, target_rating, target_folder) != (row["status"], row["rating"], row["folder_id"]):
                     connection.execute(
-                        "UPDATE assets SET status = ?, folder_id = ?, updated_at = ? WHERE id = ?",
-                        (target, target_folder, now, asset_id),
+                        "UPDATE assets SET status = ?, rating = ?, folder_id = ?, updated_at = ? WHERE id = ?",
+                        (target, target_rating, target_folder, now, asset_id),
                     )
                     updated += 1
         return updated
@@ -985,42 +989,40 @@ class WorkspaceService:
             connection.execute("DELETE FROM review_comments WHERE id = ?", (comment_id,))
             return [str(row["name"]) for row in rows]
 
-    def update_asset(self, asset_id: int, values: dict[str, Any]) -> dict[str, Any]:
+    def update_asset(self, asset_id: int, values: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
         allowed = {
             "title": str(values.get("title") or "").strip()[:240],
             "description": str(values.get("description") or "").strip()[:4000],
-            "status": str(values.get("status") or "draft")[:40],
+            "status": str(values.get("status", "draft"))[:40],
             "rating": max(0, min(5, int(values.get("rating") or 0))),
             "folder_id": int(values["folder_id"]) if values.get("folder_id") is not None else None,
             "assignee_id": int(values["assignee_id"]) if values.get("assignee_id") is not None else None,
         }
-        asset = self.database.fetchone("SELECT project_id FROM assets WHERE id = ?", (asset_id,))
-        if not asset:
-            raise ValueError("素材不存在")
-        if allowed["folder_id"] is not None and not self.database.fetchone(
-            "SELECT id FROM project_folders WHERE id = ? AND project_id = ?",
-            (allowed["folder_id"], asset["project_id"]),
-        ):
-            raise ValueError("项目文件夹不存在")
-        if not self.database.fetchone(
-            "SELECT id FROM project_statuses WHERE project_id = ? AND key = ?",
-            (asset["project_id"], allowed["status"]),
-        ):
-            raise ValueError("素材状态不存在")
-        self.database.execute(
-            """UPDATE assets SET title = ?, description = ?, status = ?, rating = ?,
-               folder_id = ?, assignee_id = ?, updated_at = ? WHERE id = ?""",
-            (
-                allowed["title"],
-                allowed["description"],
-                allowed["status"],
-                allowed["rating"],
-                allowed["folder_id"],
-                allowed["assignee_id"],
-                utc_now(),
-                asset_id,
-            ),
-        )
+        if partial:
+            allowed = {key: value for key, value in allowed.items() if key in values}
+            if not allowed or ("title" in allowed and not allowed["title"]):
+                raise ValueError("请填写需要修改的素材信息")
+
+        with self.database.transaction() as connection:
+            asset = connection.execute("SELECT project_id FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            if not asset:
+                raise ValueError("素材不存在")
+            project = asset["project_id"]
+            if allowed.get("folder_id") is not None and not connection.execute(
+                "SELECT 1 FROM project_folders WHERE id = ? AND project_id = ?", (allowed["folder_id"], project),
+            ).fetchone():
+                raise ValueError("项目文件夹不存在")
+            if allowed.get("status") and not connection.execute(
+                "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project, allowed["status"]),
+            ).fetchone():
+                raise ValueError("素材状态不存在")
+            if allowed.get("assignee_id") is not None and not connection.execute(
+                "SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?", (project, allowed["assignee_id"]),
+            ).fetchone():
+                raise ValueError("负责人不是项目成员")
+            columns = ", ".join(f"{key} = ?" for key in allowed)
+            connection.execute(f"UPDATE assets SET {columns}, updated_at = ? WHERE id = ?",
+                               (*allowed.values(), utc_now(), asset_id))
         return self.asset_detail(asset_id) or {}
 
     def delete_asset(self, asset_id: int) -> None:
@@ -1034,7 +1036,7 @@ class WorkspaceService:
             if not asset:
                 raise ValueError("素材已移出分享")
             changes = dict(asset) | values
-            if "status" in values and not connection.execute(
+            if values.get("status") and not connection.execute(
                 "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project_id, changes["status"]),
             ).fetchone():
                 raise ValueError("素材状态不存在")

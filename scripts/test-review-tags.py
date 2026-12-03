@@ -92,7 +92,7 @@ def verify(client, base, chrome, output):
         expect(page.locator("#editReviewTags")).to_be_focused()
         applied.get_by_role("button", name="移除标签 Original").click()
         expect(applied.get_by_role("button", name="移除标签 Original")).to_have_count(0)
-        with page.expect_response(lambda response: response.url.endswith(f"/api/assets/{target}") and response.request.method == "PUT") as saving:
+        with page.expect_response(lambda response: response.url.endswith(f"/api/assets/{target}") and response.request.method == "PATCH") as saving:
             page.locator("#assetDetailForm button.primary").click()
         assert saving.value.ok
         expect(page.locator("#editReviewTags")).to_be_visible()

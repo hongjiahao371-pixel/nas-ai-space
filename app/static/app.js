@@ -2562,7 +2562,7 @@ $('#projectMemberSearchForm').addEventListener('submit', event => { event.preven
 
 const assetStatusName = key => {
   const status = state.projectDetails?.statuses?.find(item => item.key === key);
-  return status?.name || key || '待整理';
+  return status?.name || key || '无状态';
 };
 
 const assetStatusColor = key => {
@@ -2670,6 +2670,9 @@ async function openProject(projectId, folderId = null, fromLink = false) {
   return showView('project', {fromLink});
 }
 
+// Project status keys are trimmed. This form-only value cannot collide with a custom key.
+const NO_STATUS_FILTER = ' [no status] ';
+
 async function loadProjectWorkspace(projectId, quiet = false) {
   projectId = Number(projectId);
   const request = ++state.projectWorkspaceRequest;
@@ -2701,10 +2704,12 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     $('#projectShareButton').hidden = !canManage;
     $('#allProjectAssetCount').textContent = fmtCount(details.project.asset_count);
     const statusOptions = details.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
-    $('#projectStatusFilter').innerHTML = '<option value="">全部状态</option>' + statusOptions;
-    $('#projectStatusFilter').value = state.projectAssetFilters.get('status') ||
-      details.smart_folders.find(folder => folder.id === state.projectSmartFolderId)?.filters.status || '';
-    if (!$('#projectStatusFilter').value) state.projectAssetFilters.delete('status');
+    const savedFilters = details.smart_folders.find(folder => folder.id === state.projectSmartFolderId)?.filters;
+    const statusFilter = $('#projectStatusFilter');
+    statusFilter.innerHTML = `<option value="">全部状态</option><option value="${NO_STATUS_FILTER}">无状态</option>` + statusOptions;
+    statusFilter.value = state.projectAssetFilters.has('status_is_empty') || savedFilters?.status_is_empty
+      ? NO_STATUS_FILTER : state.projectAssetFilters.get('status') || savedFilters?.status || '';
+    if (!statusFilter.value) state.projectAssetFilters.delete('status');
     const creatorSelect = $('#projectAssetSearch').elements.creator_id;
     const selectedCreator = state.projectAssetFilters.get('creator_id') ??
       details.smart_folders.find(folder => folder.id === state.projectSmartFolderId)?.filters.creator_id;
@@ -2729,7 +2734,9 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     if ([...movePicker.options].some(option => option.value === moveTarget)) movePicker.value = moveTarget;
     if (!details.folders.some(folder => folder.id === state.projectFolderId)) state.projectFolderId = null;
     updateProjectFolderSelection();
-    $('#workflowSummary').innerHTML = details.statuses.map(status => {
+    const workflowStatuses = [...details.statuses];
+    if (details.asset_status_counts['']) workflowStatuses.push({key:'', name:'无状态', color:assetStatusColor('')});
+    $('#workflowSummary').innerHTML = workflowStatuses.map(status => {
       const count = details.asset_status_counts[status.key] || 0;
       return `<div class="workflow-row" style="--status-color:${esc(status.color)}"><i></i><span>${esc(status.name)}</span><b>${fmtCount(count)}</b></div>`;
     }).join('');
@@ -3134,6 +3141,10 @@ function readProjectAssetFilters() {
     return null;
   }
   const filters = new URLSearchParams();
+  if (values.status === NO_STATUS_FILTER) {
+    filters.set('status_is_empty', 'true');
+    delete values.status;
+  }
   if (projectDateFields.some(key => values[key])) filters.set('date_timezone', projectFilterTimezone());
   try {
     for (const tag of projectTagInput(values.tags)) filters.append('tag', tag);
@@ -3182,6 +3193,7 @@ function showProjectSmartFolder(folder) {
       if (group) group.open = true;
     }
   }
+  if (folder.filters.status_is_empty) form.elements.status.value = NO_STATUS_FILTER;
   updateProjectFolderSelection();
   clearProjectAssetSelection();
   return loadProjectAssets(0);
@@ -3214,14 +3226,19 @@ async function saveCurrentProjectSmartFolder() {
   } catch (error) { toast(error.message, true); }
 }
 
+function projectAssetQuery() {
+  const params = new URLSearchParams(state.projectAssetFilters);
+  if (state.projectFolderId != null) params.set('folder_id', state.projectFolderId);
+  if (state.projectSmartFolderId != null) params.set('smart_folder_id', state.projectSmartFolderId);
+  return params;
+}
+
 async function loadProjectAssets(page = state.projectAssetPage) {
   if (!state.currentProjectId || !state.projectDetails) return;
   const projectId = state.currentProjectId;
   const request = ++state.projectAssetRequest;
-  const params = new URLSearchParams(state.projectAssetFilters);
+  const params = projectAssetQuery();
   params.set('limit', PROJECT_ASSET_PAGE_SIZE);
-  if (state.projectFolderId != null) params.set('folder_id', state.projectFolderId);
-  if (state.projectSmartFolderId != null) params.set('smart_folder_id', state.projectSmartFolderId);
   cancelProjectBox();
   state.projectAssetLoading = true;
   renderProjectAssetControls();
@@ -3251,6 +3268,86 @@ async function loadProjectAssets(page = state.projectAssetPage) {
   }
 }
 
+const pendingCardFields = new Map();
+
+function cardWorkflowFields(item) {
+  const fields = [
+    {key:'rating', label:'评分', choices:[0, 1, 2, 3, 4, 5].map(score => ({
+      key:score, name:score ? '★ ' + score : '未评级',
+    }))},
+    {key:'status', label:'状态', choices:[{key:'', name:'无状态'}, ...state.projectDetails.statuses]},
+  ];
+  const editable = canEditProjectAssets();
+  const wrapper = editable ? 'label' : 'div';
+  return '<div class="card-workflow">' + fields.map(({key, label, choices}) => {
+    const pending = pendingCardFields.get(item.id + ':' + key);
+    const value = pending ?? item[key];
+    const name = choices.find(choice => choice.key === value)?.name ?? value;
+    const color = key === 'status' ? assetStatusColor(value) : '';
+    const control = editable
+      ? `<select data-card-field="${key}" aria-label="${esc(item.title)} · ${label}" ${pending !== undefined ? 'disabled aria-busy="true"' : ''}>
+           ${choices.map(choice => `<option value="${esc(choice.key)}"${choice.key === value ? ' selected' : ''}>${esc(choice.name)}</option>`).join('')}
+         </select>`
+      : `<span class="card-field-value">${esc(name)}</span>`;
+    return `<${wrapper} class="card-field" ${color ? `style="--status-color:${esc(color)}"` : ''}>
+              <span class="card-field-label">${label}</span>${control}</${wrapper}>`;
+  }).join('') + '</div>';
+}
+
+async function saveCardField(control) {
+  const projectId = state.currentProjectId;
+  const assetId = Number(control.closest('[data-asset]').dataset.asset);
+  const field = control.dataset.cardField;
+  const key = assetId + ':' + field;
+  if (pendingCardFields.has(key) || !canEditProjectAssets()) return;
+  const value = field === 'rating' ? Number(control.value) : control.value;
+  const item = state.projectAssets.find(row => row.id === assetId);
+  if (!item) return;
+  const selection = state.projectSelectedAssets;
+  const hadFocus = document.activeElement === control;
+  pendingCardFields.set(key, value);
+  control.disabled = true;
+  control.setAttribute('aria-busy', 'true');
+  try {
+    await api(`/api/projects/${projectId}/assets/batch`, {
+      method:'PATCH', body:JSON.stringify({asset_ids:[assetId], [field]:value}),
+    });
+    item[field] = value;
+  } catch (error) {
+    if (projectId === state.currentProjectId) toast(error.message, true);
+  } finally {
+    pendingCardFields.delete(key);
+    if (projectId === state.currentProjectId) {
+      control.value = item[field];
+      control.disabled = false;
+      control.removeAttribute('aria-busy');
+      await loadProjectWorkspace(projectId);
+      if (projectId === state.currentProjectId && selection === state.projectSelectedAssets && selection.has(assetId) &&
+          !state.projectAssets.some(asset => asset.id === assetId)) {
+        // A card can move to a different page or leave the filter. Keep cross-page selections.
+        const query = projectAssetQuery();
+        query.set('asset_id', assetId);
+        query.set('limit', 1);
+        try {
+          const matches = await api(`/api/projects/${projectId}/assets?${query}`);
+          if (!matches.total && selection === state.projectSelectedAssets) {
+            selection.delete(assetId);
+            renderProjectAssetControls();
+          }
+        } catch (error) {
+          if (selection === state.projectSelectedAssets) toast(error.message, true);
+        }
+      }
+      // A refresh can remove the edited card when its rating or status no longer matches a filter.
+      if (hadFocus && document.activeElement === document.body && !$('.modal.open') &&
+          projectId === state.currentProjectId && $('#view-project').classList.contains('active')) {
+        const replacement = $(`#projectAssets [data-asset="${assetId}"] [data-card-field="${field}"]`);
+        (replacement || $('#toggleProjectAssetFilters')).focus({preventScroll:true});
+      }
+    }
+  }
+}
+
 function renderProjectAssets() {
   const items = state.projectAssets;
   const folder = state.projectDetails?.folders?.find(item => item.id === Number(state.projectFolderId));
@@ -3270,7 +3367,7 @@ function renderProjectAssets() {
         ${canEditProjectAssets() ? `<label class="project-asset-check"><input type="checkbox" data-project-asset-check="${item.id}" aria-label="选择 ${esc(item.title)}"></label>` : ''}
         ${canEditProjectAssets() ? '<button type="button" class="asset-drag-handle" draggable="true" aria-label="拖到项目文件夹" title="拖到项目文件夹">⠿</button>' : ''}
         </div>
-        <div class="asset-card-body"><h3>${esc(item.title)}</h3><p>${esc(item.caption || item.file_name || '暂无内容描述')}</p><div class="asset-card-meta"><span class="asset-status-dot" style="--status-color:${assetStatusColor(item.status)}">${esc(assetStatusName(item.status))}</span><span>${item.open_comment_count ? `${fmtCount(item.open_comment_count)} 条待处理` : `${'★'.repeat(Number(item.rating || 0)) || '未评级'}`}</span></div>
+        <div class="asset-card-body"><h3>${esc(item.title)}</h3><p>${esc(item.caption || item.file_name || '暂无内容描述')}</p>${cardWorkflowFields(item)}${item.open_comment_count ? `<span class="card-open-comments">${fmtCount(item.open_comment_count)} 条待处理</span>` : ''}
         ${canEditProjectAssets() && /\.eaglepack$/i.test(item.file_name || '') ? `<button class="secondary" type="button" data-parse-eagle="${item.version_id}">解析 Eagle 素材包</button>` : ''}
         ${item.tags?.length ? `<div class="project-asset-tags" title="${esc(item.tags.join('、'))}">${item.tags.slice(0, 3).map(tag => `<span>${esc(tag)}</span>`).join('')}${item.tags.length > 3 ? `<span>+${item.tags.length - 3}</span>` : ''}</div>` : ''}</div>
       </article>`).join('')
@@ -4284,7 +4381,7 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
       }
     }
     palette.hidden = !palette.childElementCount;
-    detailForm.elements.status.innerHTML = asset.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
+    detailForm.elements.status.innerHTML = '<option value="">无状态</option>' + asset.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
     detailForm.elements.status.value = asset.status;
     detailForm.elements.assignee_id.innerHTML = '<option value="">未分配</option>' + asset.members.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(projectRoleLabel(item.role))}</option>`).join('');
     detailForm.elements.assignee_id.value = asset.assignee_id || '';
@@ -4296,6 +4393,7 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
       Number(asset.project_id) !== Number(state.currentProjectId) || !$('#view-project').classList.contains('active');
     $('#assetReviewTags').hidden = false;
     renderAssignedTags();
+    $('#assetDetailForm button').disabled = !canEdit;
     $('#assetDetailForm button').hidden = !canEdit;
     $$('#assetDetailForm input, #assetDetailForm textarea, #assetDetailForm select').forEach(element => { element.disabled = !canEdit; });
     const canComment = ['owner', 'manager', 'editor', 'reviewer'].includes(asset.access_role);
@@ -4674,7 +4772,7 @@ function openVersionForm(assetId) {
 
 $('#projectAssets').addEventListener('contextmenu', event => {
   const card = event.target.closest('[data-asset]');
-  if (!card || !canEditProjectAssets()) return;
+  if (!card || !canEditProjectAssets() || event.target.closest('select')) return;
   event.preventDefault();
   const modal = $('#assetActionsModal');
   modal.dataset.assetId = card.dataset.asset;
@@ -4810,7 +4908,7 @@ function publicQuality(version) {
 
 function publicAssetFields(asset, version) {
   const details = [
-    asset.status ? `状态：${asset.status_label || asset.status}` : '',
+    asset.status != null ? `状态：${asset.status_label || asset.status || '无状态'}` : '',
     asset.rating != null ? `评级：${asset.rating} / 5` : '',
     version?.width && version.height ? `${version.width} × ${version.height}` : '',
     version?.duration ? fmtDuration(version.duration) : '',
@@ -4824,7 +4922,7 @@ function publicAssetEditor(asset, share) {
   if (!share.editable_fields?.length) return '';
   const inputs = {
     description: `<label>描述<textarea name="description" maxlength="4000">${esc(asset.description || '')}</textarea></label>`,
-    status: `<label>流程状态<select name="status">${share.editable_statuses.map(item =>
+    status: `<label>流程状态<select name="status"><option value="">无状态</option>${share.editable_statuses.map(item =>
       `<option value="${esc(item.key)}"${asset.status === item.key ? ' selected' : ''}>${esc(item.name)}</option>`).join('')}</select></label>`,
     rating: `<label>评级<select name="rating">${[0, 1, 2, 3, 4, 5].map(value =>
       `<option value="${value}"${asset.rating === value ? ' selected' : ''}>${value ? value : '未评级'}</option>`).join('')}</select></label>`,
@@ -5952,7 +6050,7 @@ document.addEventListener('click', async event => {
   const parseEagle = event.target.closest('[data-parse-eagle]');
   if (parseEagle) return parseStoredEagle(parseEagle);
   const asset = event.target.closest('[data-asset]');
-  if (asset && !event.target.closest('.project-asset-check, .asset-drag-handle')) return openAssetReview(asset.dataset.asset);
+  if (asset && !event.target.closest('.project-asset-check, .asset-drag-handle, label.card-field')) return openAssetReview(asset.dataset.asset);
   const layout = event.target.closest('[data-asset-layout]');
   if (layout) {
     cancelProjectBox();
@@ -6983,6 +7081,7 @@ $('#clearProjectSelection').addEventListener('click', clearProjectAssetSelection
 $('#saveProjectSmartFolder').addEventListener('click', saveCurrentProjectSmartFolder);
 const projectAssetGrid = $('#projectAssets');
 projectAssetGrid.addEventListener('change', event => {
+  if (event.target.matches('[data-card-field]')) return saveCardField(event.target);
   if (event.target.matches('[data-project-asset-check]')) {
     selectProjectAssetIds([Number(event.target.dataset.projectAssetCheck)], event.target.checked);
   }
@@ -7176,27 +7275,30 @@ $('#assetDetailForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (!state.currentAsset) return;
   const form = event.currentTarget;
-  const values = Object.fromEntries(new FormData(form));
+  const asset = state.currentAsset;
+  const raw = Object.fromEntries(new FormData(form));
+  const values = {...raw, rating:Number(raw.rating), folder_id:raw.folder_id ? Number(raw.folder_id) : null,
+                  assignee_id:raw.assignee_id ? Number(raw.assignee_id) : null};
+  const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== asset[key]));
+  const request = assetReviewRequest;
+  const button = form.querySelector('button.primary');
+  if (button.disabled) return;
+  button.disabled = true;
   try {
-    const request = assetReviewRequest;
-    const updated = await api(`/api/assets/${state.currentAsset.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        title: values.title,
-        description: values.description,
-        status: values.status,
-        rating: Number(values.rating),
-        folder_id: values.folder_id ? Number(values.folder_id) : null,
-        assignee_id: values.assignee_id ? Number(values.assignee_id) : null,
-      }),
-    });
+    const url = `/api/assets/${asset.id}`;
+    const changed = Object.keys(changes).length > 0;
+    const updated = changed ? await api(url, {method:'PATCH', body:JSON.stringify(changes)}) : await api(url);
     if (request !== assetReviewRequest) return;
+    for (const [key, before] of Object.entries(raw)) {
+      if (form.elements[key].value === before) form.elements[key].value = updated[key] ?? '';
+    }
     Object.assign(state.currentAsset, updated);
     $('#reviewAssetTitle').textContent = state.currentAsset.title;
     $('#reviewAssetStatus').textContent = assetStatusName(state.currentAsset.status);
     toast('素材信息已保存');
     if (state.currentProjectId) await loadProjectWorkspace(state.currentProjectId, true);
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { if (request === assetReviewRequest) toast(error.message, true); }
+  finally { if (request === assetReviewRequest) button.disabled = false; }
 });
 
 $('#versionForm [name=local_file]').addEventListener('change', event => {

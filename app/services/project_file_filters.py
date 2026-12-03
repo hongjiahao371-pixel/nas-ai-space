@@ -9,6 +9,7 @@ from app.services.project_colors import CURRENT_PALETTE, FAMILIES
 
 
 class ProjectFileFilters(BaseModel):
+    status_is_empty: bool = False
     color_family: str = Field(default="", max_length=20)
     file_extensions: str = Field(default="", max_length=200)
     min_size_mib: float | None = Field(default=None, ge=0, le=2**32, allow_inf_nan=False)
@@ -61,6 +62,8 @@ class ProjectFileFilters(BaseModel):
         return bounds
 
     def apply(self, clauses: list[str], params: list[Any], *, external_comments_only: bool) -> None:
+        if self.status_is_empty:
+            clauses.append("a.status = ''")
         if self.color_family:
             clauses.append(f"""f.status <> 'missing' AND EXISTS (SELECT 1 FROM file_colors pc,
                 json_each(pc.palette_json) color WHERE {CURRENT_PALETTE} AND color.key = ?)""")
