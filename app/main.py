@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.database import Database, configure_database
 from app.security import hash_password, session_token, token_digest, verify_password
-from app.services.document_preview import DOCUMENT_PREVIEW_EXTENSIONS, document_preview
+from app.services.document_preview import document_preview, supports_document_preview
 from app.services.document_preview import LAYOUT_EXTENSIONS
 from app.services.office_preview import office_pdf_path
 from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, DESIGN_EXTENSIONS, create_thumbnail
@@ -56,7 +56,7 @@ from app.services.integration_keys import create_key, public_keys, resolve_key, 
 from app.services.watcher import LibraryWatcher
 from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
-from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime
+from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
 from app.services.share_watermarks import watermark_copy
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
@@ -513,7 +513,7 @@ class AppState:
     workspaces: WorkspaceService
     productivity: ProductivityService
     media_tickets: dict[str, tuple[int, float]]
-    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str]]
+    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str, bool]]
 
 
 state = AppState()
@@ -963,6 +963,7 @@ def _workspace_ticket(
     share_asset_id: int | None = None,
     share_version_id: int | None = None,
     cloud_object: str = "",
+    text_preview: bool = False,
 ) -> str:
     source = Path(path)
     if not source.is_file():
@@ -986,6 +987,7 @@ def _workspace_ticket(
             share_asset_id,
             share_version_id,
             cloud_object,
+            text_preview,
         )
     return f"/api/workspace-media/{ticket}"
 
@@ -1217,9 +1219,13 @@ def _public_asset_payload(
                     pdf = office_pdf_path(settings, Path(file["path"]))
                     media_path = str(pdf) if pdf.is_file() else ""
                     media_type = "application/pdf"
+        text_preview = bool(not protected and file and media_path == file["path"] and
+                            is_text_source(Path(media_path).suffix.lower(), version["kind"]))
+        if text_preview:
+            media_type = "text/plain"
         media_url = (
             _workspace_ticket(media_path, media_type, public_name, share_token=share_token,
-                              share_asset_id=asset_id, share_version_id=version["id"])
+                              share_asset_id=asset_id, share_version_id=version["id"], text_preview=text_preview)
             if media_path else ""
         )
         qualities = {}
@@ -1251,6 +1257,8 @@ def _public_asset_payload(
             media["kind"] = "image"
         media |= {"file_name": public_name, "mime_type": media_type,
                   "media_url": media_url, "download_url": download_url, "watermark_status": watermark_status}
+        if text_preview:
+            media["preview_format"] = "text"
         if qualities:
             media["qualities"] = qualities
         if cloud_quality:
@@ -3205,7 +3213,7 @@ async def asset_version_ticket(
         "variant": selected,
         "expires_in": 3600,
     }
-    if include_document_preview and variant == "best" and Path(path).suffix.lower() in DOCUMENT_PREVIEW_EXTENSIONS:
+    if include_document_preview and variant == "best" and supports_document_preview(Path(path), version["kind"]):
         result["document_preview"] = document_preview(Path(path))
     result.update({key: value for key, value in preparation.items() if key == "preview_status"})
     return result
@@ -4085,19 +4093,22 @@ def workspace_media(ticket: str, local: bool = False) -> Response:
         raise HTTPException(status_code=404, detail="媒体访问链接已失效")
     # 旧票据可能没有分享及版本标识。
     path, mime_type, filename, _, download = entry[:5]
+    text_preview = len(entry) > 9 and entry[9]
     share_token = str(entry[5]) if len(entry) > 5 else ""
     if share_token:
         share = state.workspaces.share_by_token(share_token)
         asset_id = entry[6] if len(entry) > 6 else None
         if not share or (asset_id and not state.workspaces.share_allows_asset(share, asset_id)):
             raise HTTPException(status_code=403, detail="分享已关闭、过期或素材已移出分享范围")
+        if text_preview and share["options"].get("file_watermark"):
+            raise HTTPException(status_code=403, detail="分享要求使用带水印的预览")
         version_id = entry[7] if len(entry) > 7 else None
         if version_id is not None and not state.database.fetchone(
             "SELECT id FROM asset_versions WHERE id = ? AND archived_at IS NULL", (version_id,),
         ):
             raise HTTPException(status_code=403, detail="分享版本已移出审阅")
         object_key = entry[8] if len(entry) > 8 else ""
-        if object_key and version_id is not None:
+        if (object_key or text_preview) and version_id is not None:
             pinned = share["options"].get("version_id")
             if pinned is None and not share["can_view_versions"]:
                 asset = state.database.fetchone("SELECT cover_version_id FROM assets WHERE id = ?", (asset_id,))
@@ -4110,6 +4121,16 @@ def workspace_media(ticket: str, local: bool = False) -> Response:
                 return RedirectResponse(cloud_url, status_code=307)
     if not Path(path).is_file():
         raise HTTPException(status_code=404, detail="媒体文件不存在")
+    if text_preview:
+        if Path(path).suffix.lower() == ".ts" and file_kind(".ts", Path(path)) != "document":
+            raise HTTPException(status_code=409, detail="素材类型已改变，请重新扫描后刷新预览")
+        preview = document_preview(Path(path))
+        if preview.get("format") != "text":
+            raise HTTPException(status_code=404, detail="文本预览已不可用")
+        text = preview["sections"][0]["text"]
+        if preview["truncated"]:
+            text += "\n\n〔仅显示文件的开头部分〕"
+        return Response(text, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
     return FileResponse(
         path,
         media_type=mime_type,
@@ -5150,7 +5171,7 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
             result["preview_url"] = _workspace_ticket(cached, mime, Path(row["name"]).stem + Path(cached).suffix)
         else:
             result.update(preparation)
-    elif include_document_preview and Path(row["path"]).suffix.lower() in DOCUMENT_PREVIEW_EXTENSIONS:
+    elif include_document_preview and supports_document_preview(Path(row["path"]), row["kind"]):
         result["document_preview"] = document_preview(Path(row["path"]))
         if Path(row["path"]).suffix.lower() in LAYOUT_EXTENSIONS:
             preparation = await _prepare_asset_preview({"id": None, "file_id": file_id, "kind": row["kind"]},

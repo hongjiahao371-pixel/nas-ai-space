@@ -1,3 +1,8 @@
+FROM debian:bookworm-slim AS gpr-build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make && rm -rf /var/lib/apt/lists/*
+COPY third_party/gopro-gpr /gpr
+RUN sh /gpr/build.sh /usr/local/bin/gpr_tools
+
 FROM rust:1.92-slim-bookworm@sha256:f1f73538ebe623fd3673a35aff3df358ae1084c64c55646516e5b17b321b6c9b AS indd-build
 COPY third_party/indd-utils /indd-vendor
 RUN echo "1bcf722a3a28dd7d1a7b0bd592d76a7ba4131f01757503b60ce07c26aaf90093  /indd-vendor/source.tar.gz" | sha256sum -c - \
@@ -12,6 +17,8 @@ COPY scripts/build-sqlite.py /tmp/build-sqlite.py
 RUN python /tmp/build-sqlite.py /sqlite
 
 FROM python:3.12-slim-bookworm
+COPY --from=gpr-build /usr/local/bin/gpr_tools /usr/local/bin/gpr_tools
+COPY third_party/gopro-gpr /usr/local/share/nas-ai-space/gopro-gpr
 COPY --from=indd-build /indd-src/target/release/indd /usr/local/bin/nas-ai-indd
 COPY third_party/indd-utils /usr/local/share/nas-ai-space/indd-utils
 COPY --from=sqlite-build /sqlite/libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0

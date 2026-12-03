@@ -182,6 +182,7 @@ bash install-ai-space.sh --upgrade --directory /path/to/existing-ai-space
 - 团队内部意见仅项目成员可见，外部分享游客只能看到标记为外部可见的意见及其附件
 - 顶栏通知中心：新审阅意见、外部评论与后台任务完成实时提醒，未读角标 30 秒轮询
 - `.cube` LUT 图片/视频审阅预览，视频仅生成前 30 秒轻量预览且不修改原文件
+- 候选功能：[直接审阅调色表](docs/ACCEPTANCE-lut-cards.md)。打开已入库的 Cube、3DL、IRIDAS Look 或支持的 LUT 文本表，在素材库、项目和客户链接里查看同一色卡的原色与套用效果，无需先选择照片或视频。当前正式 v1.14.5 不含此功能。
 - OBJ、ASCII PLY 与 GLB/glTF 由浏览器本地 WebGL 交互预览（GLB 走 vendor 到 `app/static/vendor/three/` 的 three.js r180），不依赖 CDN 或外部 3D 服务
 - 每个项目拥有独立 NAS 入库箱，可接 NAS 自带 FTP/SFTP/SMB/同步工具，并安全解包 ZIP/Eaglepack 后自动收集与索引
 - 前端缩略图使用视口懒加载、并发上限和对象 URL LRU，避免一次打开数百张图片压垮低内存 NAS

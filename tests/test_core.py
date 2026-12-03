@@ -389,6 +389,7 @@ class CoreTests(unittest.TestCase):
             cache_dir=root / "cache",
             database_path=root / "index.db",
             scan_root=self.library_path,
+            scan_roots=(self.library_path,),
             local_ai_base_url="",
             embedding_model="",
             vision_model="",
@@ -2101,6 +2102,51 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(Path(result["look_path"]).is_file())
         self.assertTrue(image_path.is_file())
 
+    def test_replaced_audio_invalidates_linked_versions_and_obsolete_workers(self) -> None:
+        source = self.library_path / "reference.wma"
+        source.write_bytes(b"first")
+        def scan():
+            scan_library(self.database, self.library, lambda *_: None, lambda: False)
+
+        scan()
+        file = self.database.fetchone("SELECT * FROM files WHERE name=?", (source.name,))
+        owner = self.database.create_user("audio-owner", "QA", "hash", "owner", [])
+        workspace = WorkspaceService(self.database)
+        project = workspace.create_project("Audio", "", "#7c8cff", owner["id"])
+        versions = [
+            workspace.create_asset(project["id"], file, None, title, owner["id"])["versions"][0]["id"]
+            for title in ("A", "B")
+        ]
+        for version_id in versions:
+            self.database.execute(
+                "UPDATE asset_versions SET proxy_status='ready', proxy_path='old.m4a', waveform_path='old.png' WHERE id=?",
+                (version_id,),
+            )
+        scan()
+        self.assertTrue(all(workspace.version(v)["proxy_status"] == "ready" for v in versions))
+        old_revision = f"{file['size']}:{file['mtime_ns']}"
+
+        def replace_during_render(original, output):
+            source.write_bytes(b"other")
+            new_ns = file["mtime_ns"] + 2_000_000_000
+            os.utime(source, ns=(new_ns, new_ns))
+            scan()
+            output.write_bytes(b"stale")
+
+        with (
+            patch("app.services.proxy.shutil.which", return_value="ffmpeg"),
+            patch("app.services.proxy._render_audio_proxy", side_effect=replace_during_render),
+            patch("app.services.proxy._run"),
+            self.assertRaises(ValueError),
+        ):
+            generate_proxy(self.database, self.local_settings, versions[0], lambda *_: None, lambda: False, old_revision)
+        for version_id in versions:
+            row = workspace.version(version_id)
+            self.assertEqual((row["proxy_status"], row["proxy_path"], row["waveform_path"]), ("not_requested", "", ""))
+        with self.assertRaisesRegex(ValueError, "原文件已更新"):
+            generate_proxy(self.database, self.local_settings, versions[0], lambda *_: None, lambda: False, old_revision)
+        self.assertFalse(list(self.local_settings.cache_dir.rglob("proxy.m4a")))
+
     def test_short_video_proxy_generates_horizontal_filmstrip(self) -> None:
         video_path = self.library_path / "short-review.mp4"
         video_path.write_bytes(b"video fixture")
@@ -2263,6 +2309,81 @@ class APITests(unittest.TestCase):
             self.client.put(f"/api/shares/{share['id']}/enabled?enabled=false")
             self.assertEqual(self.client.get(version["media_url"]).status_code, 403)
         state.workspaces.delete_project(project["id"])
+
+    def test_ts_rescan_preserves_version_and_separates_text_from_video(self) -> None:
+        folder = SCAN_ROOT / f"dual-ts-{time.time_ns()}"
+        folder.mkdir()
+        source = folder / "review.ts"
+        transport = (b"\x47\x40\x00\x10" + b"\xff" * 184) * 6
+        source.write_bytes(transport)
+        library = state.database.create_library("TS", str(folder))
+
+        def scan():
+            scan_library(state.database, library, lambda *_: None, lambda: False)
+            return state.database.fetchone("SELECT * FROM files WHERE path=?", (str(source.resolve()),))
+
+        file = scan()
+        project = state.workspaces.create_project("TS review", "", "#000000", None)
+        self.addCleanup(state.workspaces.delete_project, project["id"])
+        asset = state.workspaces.create_asset(project["id"], file, None, "TS", None)
+        version_id = asset["cover_version_id"]
+        self.assertEqual(state.workspaces.version(version_id)["kind"], "video")
+        state.database.execute("UPDATE files SET mime_type='application/legacy' WHERE id=?", (file["id"],))
+        state.database.execute(
+            "UPDATE asset_versions SET mime_type='application/legacy', proxy_status='ready', proxy_path='/old' WHERE id=?",
+            (version_id,),
+        )
+        self.assertEqual(scan()["mime_type"], "video/mp2t")
+        unchanged = state.workspaces.version(version_id)
+        self.assertEqual((unchanged["mime_type"], unchanged["proxy_status"], unchanged["proxy_path"]),
+                         ("video/mp2t", "ready", "/old"))
+        source.write_text("export const title = '开场字幕';", encoding="utf-8")
+        self.assertEqual(scan()["id"], file["id"])
+        self.assertEqual(state.workspaces.version(version_id)["kind"], "document")
+        share, token = state.workspaces.create_share(
+            project["id"], asset["id"], "审阅", "", None, False, False, False, "", "", None,
+        )
+        media = self.client.post(f"/api/public/shares/{token}", json={}).json()["assets"][0]["versions"][0]
+        self.assertEqual(media["preview_format"], "text")
+        self.assertFalse(media["download_url"])
+        preview = self.client.get(media["media_url"])
+        self.assertTrue(preview.headers["content-type"].startswith("text/plain"))
+        self.assertEqual(preview.text, source.read_text(encoding="utf-8"))
+        source.write_bytes(transport)
+        self.assertEqual(self.client.get(media["media_url"]).status_code, 409)
+        self.assertEqual(scan()["id"], file["id"])
+        self.assertEqual(state.workspaces.version(version_id)["kind"], "video")
+        self.client.put(f"/api/shares/{share['id']}/enabled?enabled=false")
+        self.assertEqual(self.client.get(media["media_url"]).status_code, 403)
+
+    def test_uploaded_utf16_source_original_and_watermarked_share(self) -> None:
+        text = "export const title = '现场字幕';"
+        original = text.encode("utf-16")
+        upload = self.client.post("/api/uploads", content=original, headers={"X-Filename": "camera-notes.ts"})
+        self.assertEqual(upload.status_code, 201)
+        file = state.database.get_file(upload.json()["file"]["id"])
+        self.assertEqual((file["kind"], file["mime_type"]), ("document", "text/plain"))
+        project = state.workspaces.create_project("文本交付", "", "#000000", None)
+        self.addCleanup(state.workspaces.delete_project, project["id"])
+        asset = state.workspaces.create_asset(project["id"], file, None, "拍摄说明", None)
+        for protected in (False, True):
+            with self.subTest(file_watermark=protected):
+                share = self.client.post(f"/api/projects/{project['id']}/shares", json={
+                    "name": "审阅", "asset_id": asset["id"], "can_download": True,
+                    "file_watermark": protected, "watermark_text": "REVIEW",
+                })
+                self.assertEqual(share.status_code, 201)
+                payload = self.client.post(f"/api/public/shares/{share.json()['token']}", json={}).json()
+                version = payload["assets"][0]["versions"][0]
+                if protected:
+                    self.assertEqual((version["watermark_status"], version["media_url"], version["download_url"]),
+                                     ("unavailable", "", ""))
+                else:
+                    self.assertEqual(version["preview_format"], "text")
+                    self.assertEqual(self.client.get(version["media_url"]).text, text)
+                    downloaded = self.client.get(version["download_url"])
+                    self.assertEqual(downloaded.content, original)
+                    self.assertIn("attachment", downloaded.headers["content-disposition"])
 
     def test_vcd_rescan_preserves_asset_and_invalidates_changed_video(self) -> None:
         folder = SCAN_ROOT / f"vcd-{time.time_ns()}"

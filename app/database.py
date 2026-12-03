@@ -518,6 +518,7 @@ CREATE TABLE IF NOT EXISTS asset_palettes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_asset_versions_asset ON asset_versions(asset_id, version_number DESC);
+CREATE INDEX IF NOT EXISTS idx_asset_versions_file ON asset_versions(file_id);
 
 CREATE TABLE IF NOT EXISTS review_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1221,15 +1222,15 @@ class Database:
             # library_id：两个库根目录重叠（/photos 与 /photos/2024）时同 path 命中已有行走
             # UPDATE 分支，与旧逐条 SELECT（WHERE path=?）时代的全局命中行为一致。
             paths = sorted({str(values["path"]) for values in values_list})
-            existing_by_path: dict[str, tuple[int, Any, Any, str, str]] = {}
+            existing_by_path: dict[str, tuple[int, Any, Any, str, str, str]] = {}
             for start in range(0, len(paths), 900):  # SQLite 单条语句变量上限 999，留余量分批
                 batch = paths[start:start + 900]
                 placeholders = ",".join("?" for _ in batch)
                 for row in connection.execute(
-                    f"SELECT id, path, size, mtime_ns, kind, status FROM files WHERE path IN ({placeholders})",
+                    f"SELECT id, path, size, mtime_ns, kind, status, mime_type FROM files WHERE path IN ({placeholders})",
                     batch,
                 ):
-                    existing_by_path[str(row["path"])] = (int(row["id"]), row["size"], row["mtime_ns"], row["kind"], row["status"])
+                    existing_by_path[str(row["path"])] = (int(row["id"]), row["size"], row["mtime_ns"], row["kind"], row["status"], row["mime_type"])
             unchanged: list[tuple[Any, ...]] = []
             for values in values_list:
                 existing = existing_by_path.get(values["path"])
@@ -1256,18 +1257,23 @@ class Database:
                             "UPDATE asset_versions SET kind=?, mime_type=? WHERE file_id=? AND kind='other'",
                             (values["kind"], values["mime_type"], existing[0]),
                         )
-                    if values["extension"] == ".dat" and existing[3] == "video":
-                        # Replacing a VCD, even with arbitrary DAT data, invalidates its old preview.
+                    if existing[3] in {"audio", "video"} or (values["extension"] == ".ts" and existing[3] != values["kind"]):
+                        # Every project version referencing the replaced file needs fresh media.
                         connection.execute(
                             """UPDATE asset_versions SET kind=?, mime_type=?, size=?, duration=NULL,
                                width=NULL, height=NULL, proxy_status='not_requested', proxy_error='', proxy_path='',
                                poster_path='', filmstrip_path='', waveform_path='', look_status='not_requested',
-                               look_path='', look_error='', look_name='' WHERE file_id=? AND kind='video'""",
-                            (values["kind"], values["mime_type"], values["size"], existing[0]),
+                               look_path='', look_error='', look_name='' WHERE file_id=?
+                               AND (kind IN ('audio','video') OR (kind='document' AND ?='.ts'))""",
+                            (values["kind"], values["mime_type"], values["size"], existing[0], values["extension"]),
                         )
-                    existing_by_path[values["path"]] = (existing[0], values["size"], values["mtime_ns"], values["kind"], "pending")
+                    existing_by_path[values["path"]] = (existing[0], values["size"], values["mtime_ns"], values["kind"], "pending", values["mime_type"])
                     results.append((existing[0], True))
                 elif existing:
+                    if values["extension"] == ".ts" and existing[5] != values["mime_type"]:
+                        connection.execute("UPDATE files SET mime_type=? WHERE id=?", (values["mime_type"], existing[0]))
+                        connection.execute("UPDATE asset_versions SET mime_type=? WHERE file_id=? AND kind=?",
+                                           (values["mime_type"], existing[0], values["kind"]))
                     # 未变文件只刷 scan_token，收集起来一次 executemany，不再逐行 UPDATE
                     unchanged.append(
                         (values["library_id"], values["relative_path"], values.get("scan_token", ""), existing[0])
@@ -1284,7 +1290,7 @@ class Database:
                         ),
                     )
                     new_id = int(cursor.lastrowid)
-                    existing_by_path[values["path"]] = (new_id, values["size"], values["mtime_ns"], values["kind"], "pending")
+                    existing_by_path[values["path"]] = (new_id, values["size"], values["mtime_ns"], values["kind"], "pending", values["mime_type"])
                     results.append((new_id, True))
             if unchanged:
                 connection.executemany(
