@@ -26,12 +26,14 @@ from app.config import Settings, settings
 from app.services.braw import braw_preview_frame
 from app.services.hardware import ffmpeg_input_args
 from app.services.local_ai import LocalAIClient
+from app.services.look_files import LUT_EXTENSIONS
+from app.services.lut_card import render_lut_card
 from app.services.scanner import RAW_IMAGE_EXTENSIONS, SVG_EXTENSIONS, TEXT_DOCUMENT_EXTENSIONS
 
 
 PSD_EXTENSIONS = {".psd", ".psb"}
 VECTOR_DESIGN_EXTENSIONS = {".ai", ".eps"} | SVG_EXTENSIONS
-DESIGN_EXTENSIONS = PSD_EXTENSIONS | VECTOR_DESIGN_EXTENSIONS
+DESIGN_EXTENSIONS = PSD_EXTENSIONS | VECTOR_DESIGN_EXTENSIONS | LUT_EXTENSIONS
 FONT_EXTENSIONS = {".ttf", ".otf", ".ttc"}
 BROWSER_IMAGE_PREVIEW_EXTENSIONS = DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS | FONT_EXTENSIONS | {
     ".heic", ".heif", ".hif", ".tif", ".tiff", ".jp2", ".jpx", ".jxl", ".ico", ".icns",
@@ -448,6 +450,9 @@ def _render_svg_preview(path: Path, destination: Path, size: int) -> None:
 
 def _convert_image(path: Path, destination: Path, size: int = 2048) -> str:
     extension = path.suffix.lower()
+    if extension in LUT_EXTENSIONS:
+        render_lut_card(path, destination, size)
+        return "lut-reference-card"
     if extension == ".eip":
         from app.services.eip_preview import render_eip
         render_eip(path, destination, size)
@@ -839,6 +844,9 @@ def _cache_psd_thumbnail(source: Path, prepared: Path, mtime_ns: int) -> None:
 
 
 def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> None:
+    if path.suffix.lower() in LUT_EXTENSIONS:
+        render_lut_card(path, destination, size)
+        return
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".tmp.jpg")
     if kind == "image":

@@ -1183,8 +1183,12 @@ function loadResultThumbnails(root) {
   });
 }
 
+const isLutFile = name => /\.(cube|3dl|look|lut)$/i.test(name || '');
+function hasVisualThumbnail(item) {
+  return ['image', 'video'].includes(item.kind) || isLutFile(item.file_name || item.name);
+}
 function resultCard(item) {
-  const visual = ['image', 'video'].includes(item.kind)
+  const visual = hasVisualThumbnail(item)
     ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[item.kind] || 'files');
   const moment = item.match_time != null ? `<span class="moment-badge">${icon('play')}${fmtDuration(item.match_time)}</span>` : '';
@@ -1202,7 +1206,7 @@ function resultCard(item) {
 
 // 阶段三（布局重构）：列表行模式，与网格卡片并列；缩略图复用同一条懒加载管线
 function resultRow(item) {
-  const thumb = ['image', 'video'].includes(item.kind)
+  const thumb = hasVisualThumbnail(item)
     ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[item.kind] || 'files');
   const library = state.libraries.find(entry => entry.id === Number(item.library_id));
@@ -1252,7 +1256,7 @@ function renderLibTrees() {
 // ===== 阶段三（布局重构）：右栏检查器 =====
 // 数据复用现有 /api/files/{id} 详情接口；完整编辑功能仍保留在 fileModal 中
 function renderInspector(details) {
-  const preview = ['image', 'video'].includes(details.kind)
+  const preview = hasVisualThumbnail(details)
     ? `<img data-thumbnail="/api/files/${details.id}/thumbnail" alt="${esc(details.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[details.kind] || 'files');
   const library = state.libraries.find(entry => entry.id === Number(details.library_id));
@@ -1597,7 +1601,7 @@ async function openConversation(conversationId) {
 }
 
 function timelineCard(item) {
-  const visual = ['image', 'video'].includes(item.kind)
+  const visual = hasVisualThumbnail(item)
     ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
     : `<span class="timeline-file-icon">${icon({ document: 'document', audio: 'audio' }[item.kind] || 'files')}</span>`;
   const duration = item.duration ? `<span>${fmtDuration(item.duration)}</span>` : '';
@@ -2372,6 +2376,10 @@ async function openFileViewer(fileId, matchTime = null) {
         const dispose=await loader(canvas,ticket.url,details.name);
         if(request===fileViewerRequest&&canvas.isConnected)fileModelDispose=dispose;else dispose();
       } catch(error) {if(request===fileViewerRequest&&canvas.isConnected)$('#filePreview').innerHTML=`<div class="empty-state"><b>模型暂时无法预览</b><p>${esc(error.message)}</p></div>`;}
+    } else if (isLutFile(details.name)) {
+      $('#filePreview').innerHTML = ticket.preview_url
+        ? `<img src="${esc(ticket.preview_url)}" alt="调色表对比：左侧原始色卡，右侧套用效果">`
+        : '<div class="empty-state">当前调色表无法生成预览。仍可下载原文件。</div>';
     } else if (details.kind === 'image') {
       $('#filePreview').innerHTML = ticket.preview_unavailable
         ? '<div class="empty-state">当前文件无法生成图片预览。</div>'
@@ -2549,7 +2557,7 @@ const assetStatusColor = key => {
 };
 
 const supportsCardThumbnail = item => (
-  ['image', 'video'].includes(item.kind) || item.mime_type === 'application/pdf'
+  hasVisualThumbnail(item) || item.mime_type === 'application/pdf'
 );
 
 const assetCardPreview = item => (

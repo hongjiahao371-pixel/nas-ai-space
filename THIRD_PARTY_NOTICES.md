@@ -20,6 +20,8 @@ headers; the upstream MIT license applies to the vendored files.
 
 ## Runtime components and models
 
+Standalone LUT reference previews use [OpenColorIO](https://github.com/AcademySoftwareFoundation/OpenColorIO) 2.6.0 (BSD-3-Clause). The Python distribution includes its license. The [upstream QA files](https://github.com/AcademySoftwareFoundation/OpenColorIO/tree/22dd9c4faa0d1b7cfb3d64d1a6e9cb454acc6cfd/tests/data/files) used for compatibility checks are not bundled with NAS AI Space.
+
 The default Compose stack downloads or runs external components such as
 Ollama, Qdrant and Speaches. It also downloads the models selected in `.env`
 (by default Qwen3 Embedding, Qwen3-VL and faster-whisper). These artifacts are
