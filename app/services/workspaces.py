@@ -6,11 +6,12 @@ import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.config import settings
 from app.database import Database, utc_now
 from app.security import token_digest
+from app.services.eagle_import import EagleAsset
 from app.services.project_colors import CURRENT_COVER, CURRENT_PALETTE
 from app.services.project_file_filters import ProjectFileFilters
 
@@ -372,27 +373,23 @@ class WorkspaceService:
         )
 
     def create_folder(self, project_id: int, name: str, parent_id: int | None) -> dict[str, Any]:
-        if parent_id is not None:
-            parent = self.database.fetchone(
-                "SELECT id FROM project_folders WHERE id = ? AND project_id = ?",
-                (parent_id, project_id),
-            )
-            if not parent:
-                raise ValueError("上级文件夹不存在")
-        duplicate = self.database.fetchone(
-            """SELECT id FROM project_folders WHERE project_id = ? AND
-               ((parent_id = ?) OR (parent_id IS NULL AND ? IS NULL)) AND name = ? COLLATE NOCASE""",
-            (project_id, parent_id, parent_id, name.strip()),
-        )
-        if duplicate:
-            raise ValueError("同级文件夹名称已存在")
         now = utc_now()
-        folder_id = self.database.execute(
-            """INSERT INTO project_folders(project_id, parent_id, name, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (project_id, parent_id, name.strip(), now, now),
-        )
-        return self.database.fetchone("SELECT * FROM project_folders WHERE id = ?", (folder_id,)) or {}
+        name = name.strip()
+        with self.database.transaction() as connection:
+            if parent_id is not None and not connection.execute(
+                "SELECT id FROM project_folders WHERE id=? AND project_id=?", (parent_id, project_id)
+            ).fetchone():
+                raise ValueError("上级文件夹不存在")
+            if connection.execute(
+                "SELECT 1 FROM project_folders WHERE project_id=? AND parent_id IS ? AND name=? COLLATE NOCASE",
+                (project_id, parent_id, name),
+            ).fetchone():
+                raise ValueError("同级文件夹名称已存在")
+            folder_id = connection.execute(
+                """INSERT INTO project_folders(project_id, parent_id, name, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?)""", (project_id, parent_id, name, now, now),
+            ).lastrowid
+            return dict(connection.execute("SELECT * FROM project_folders WHERE id=?", (folder_id,)).fetchone())
 
     def delete_folder(self, project_id: int, folder_id: int) -> None:
         with self.database.transaction() as connection:
@@ -531,28 +528,116 @@ class WorkspaceService:
                 (project_id, file["id"]),
             ).fetchone():
                 return []
-            added = []
-            for path in dict.fromkeys(folder_paths or [()]):
-                parent = base_folder_id
-                for name in path:
-                    row = connection.execute(
-                        "SELECT id FROM project_folders WHERE project_id = ? AND parent_id IS ? AND name = ?",
-                        (project_id, parent, name),
-                    ).fetchone()
-                    parent = row["id"] if row else connection.execute(
-                        "INSERT INTO project_folders(project_id, parent_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                        (project_id, parent, name, now, now),
-                    ).lastrowid
-                asset_id = self._insert_asset(
-                    connection, project_id, file, parent, title, user_id, now,
-                    description=description, rating=rating, tags=normalized,
-                )
-                added.append(asset_id)
-                if colors:
-                    connection.execute(
-                        "INSERT INTO asset_palettes (asset_id, colors_json) VALUES (?, ?)", (asset_id, json.dumps(colors)),
-                    )
+            return self._insert_imported_asset(connection, project_id, file, user_id, title, now,
+                                               folder_paths or [()], {(): base_folder_id},
+                                               description, rating, normalized, colors)
+
+    @staticmethod
+    def _import_folder(connection, project_id, folders, path, now):
+        for length in range(1, len(path) + 1):
+            part = path[:length]
+            if part in folders:
+                continue
+            parent = folders[part[:-1]]
+            row = connection.execute(
+                "SELECT id FROM project_folders WHERE project_id=? AND parent_id IS ? AND name=?",
+                (project_id, parent, part[-1]),
+            ).fetchone()
+            folders[part] = row["id"] if row else connection.execute(
+                "INSERT INTO project_folders(project_id,parent_id,name,created_at,updated_at) VALUES (?,?,?,?,?)",
+                (project_id, parent, part[-1], now, now),
+            ).lastrowid
+        return folders[path]
+
+    def _insert_imported_asset(self, connection, project_id, file, user_id, title, now, paths,
+                               folders, description, rating, tags, colors):
+        added = []
+        for path in dict.fromkeys(paths):
+            folder_id = self._import_folder(connection, project_id, folders, path, now)
+            asset_id = self._insert_asset(connection, project_id, file, folder_id, title, user_id, now,
+                                          description=description, rating=rating, tags=tags)
+            if colors:
+                connection.execute("INSERT INTO asset_palettes(asset_id, colors_json) VALUES (?,?)",
+                                   (asset_id, json.dumps(colors)))
+            added.append(asset_id)
         return added
+
+    def import_eagle_package(
+        self, project_id: int, user_id: int | None, parent_id: int | None, source_key: str,
+        name: str, declared: list[tuple[str, ...]], items: list[tuple[dict, EagleAsset | None]],
+        cancelled: Callable[[], bool],
+    ) -> int:
+        if not items:
+            raise ValueError("Eagle 素材包中没有可导入的原件")
+        now = utc_now()
+        with self.database.transaction() as connection:
+            if user_id is not None:
+                user = self.database.get_user(user_id)
+                if not user or not user["enabled"] or self.access_role(
+                    project_id, user_id, user["role"] in {"admin", "owner"}
+                ) not in EDIT_ROLES:
+                    raise PermissionError("需要项目编辑权限")
+            if parent_id is not None and not connection.execute(
+                "SELECT id FROM project_folders WHERE id=? AND project_id=?", (parent_id, project_id),
+            ).fetchone():
+                raise ValueError("导入目标文件夹已移除")
+            existing = {row[0] for row in connection.execute(
+                """SELECT DISTINCT v.file_id FROM asset_versions v JOIN assets a ON a.id=v.asset_id
+                   WHERE a.project_id=? AND v.file_id IS NOT NULL""", (project_id,),
+            )}
+            owned = connection.execute(
+                """SELECT f.id, f.parent_id FROM project_eagle_imports e
+                   JOIN project_folders f ON f.id=e.folder_id WHERE e.project_id=? AND e.source_key=?""",
+                (project_id, source_key),
+            ).fetchone()
+            # Old imports put assets directly in the chosen folder. Leave that layout intact on retry.
+            legacy = not owned and any(file["id"] in existing for file, _ in items)
+            if all(file["id"] in existing for file, _ in items):
+                return 0
+            if owned:
+                if owned["parent_id"] != parent_id:
+                    raise ValueError("已导入的素材包文件夹已移动，请检查目标位置")
+                root = owned["id"]
+            elif legacy:
+                root = parent_id
+            else:
+                if connection.execute(
+                    "SELECT 1 FROM project_folders WHERE project_id=? AND parent_id IS ? AND name=? COLLATE NOCASE",
+                    (project_id, parent_id, name),
+                ).fetchone():
+                    raise ValueError("目标位置已有同名文件夹，请更换导入位置或给素材包改名")
+                root = connection.execute(
+                    "INSERT INTO project_folders(project_id,parent_id,name,created_at,updated_at) VALUES (?,?,?,?,?)",
+                    (project_id, parent_id, name, now, now),
+                ).lastrowid
+                connection.execute("INSERT INTO project_eagle_imports(project_id, source_key, folder_id) VALUES (?,?,?)",
+                                   (project_id, source_key, root))
+            folders = {(): root}
+            if not legacy:
+                roots = {path[0] for path in declared if path}
+                if len(roots) == 1:
+                    exported_root = roots.pop()
+                    if exported_root.casefold() == name.casefold():
+                        folders[(exported_root,)] = root
+                for path in declared:
+                    if cancelled():
+                        raise InterruptedError
+                    self._import_folder(connection, project_id, folders, path, now)
+            added = 0
+            for file, entry in items:
+                if cancelled():
+                    raise InterruptedError
+                if file["id"] in existing:
+                    continue
+                added += len(self._insert_imported_asset(
+                    connection, project_id, file, user_id, entry.title if entry else file["name"], now,
+                    entry.folder_paths if entry else [()], folders, entry.description if entry else "",
+                    entry.rating if entry else 0, normalize_project_tags(entry.tags) if entry else {},
+                    entry.colors if entry else None,
+                ))
+            if cancelled():
+                raise InterruptedError
+            return added
 
     def add_version(
         self,

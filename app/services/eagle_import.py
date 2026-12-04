@@ -44,11 +44,11 @@ def _palette(item: dict) -> list[str]:
     return list(dict.fromkeys(colors))[:12]
 
 
-def _folder_paths(folders: list, parent: tuple[str, ...] = ()) -> dict[str, tuple[str, ...]]:
+def _folder_paths(folders: list) -> dict[str, tuple[str, ...]]:
     result = {}
-    if len(parent) >= 16:
-        return result
-    for entry in folders:
+    pending = [(entry, ()) for entry in reversed(folders)]
+    while pending:
+        entry, parent = pending.pop()
         if not isinstance(entry, dict) or not entry.get("name"):
             continue
         name = str(entry["name"]).strip()[:120]
@@ -58,11 +58,11 @@ def _folder_paths(folders: list, parent: tuple[str, ...] = ()) -> dict[str, tupl
         folder_id = entry.get("id")
         if isinstance(folder_id, str):
             result[folder_id] = path
-        result.update(_folder_paths(_list(entry.get("children")), path))
+        pending.extend((child, path) for child in reversed(_list(entry.get("children"))))
     return result
 
 
-def read_eagle_export(root: Path) -> tuple[dict[Path, EagleAsset | None], set[Path]]:
+def read_eagle_export(root: Path) -> tuple[dict[Path, EagleAsset | None], set[Path], list[tuple[str, ...]]]:
     metadata_names = {"metadata.json", "pack.json", "eaglepack.json"}
     files = [file for file in root.rglob("*") if file.is_file()]
     metadata = {file: _read_metadata(file) for file in files if file.name.lower() in metadata_names}
@@ -80,13 +80,12 @@ def read_eagle_export(root: Path) -> tuple[dict[Path, EagleAsset | None], set[Pa
         by_id.setdefault(file.parent.name.removesuffix(".info"), []).append(file)
         local.setdefault(file.parent, []).append(file)
     paths = {}
-    for info in metadata.values():
-        paths.update(_folder_paths(_list(info.get("folders"))))
     entries = []
     for source, data in metadata.items():
-        bonus = data.get("library")
-        if isinstance(bonus, dict):
-            paths.update(_folder_paths(_list(bonus.get("folders"))))
+        if not source.parent.name.endswith(".info"):
+            for tree in (data, data.get("library")):
+                if isinstance(tree, dict):
+                    paths.update(_folder_paths([tree.get("folder"), *_list(tree.get("folders"))]))
         for key in ("items", "images", "assets"):
             entries.extend((source.parent, entry, False) for entry in _list(data.get(key)) if isinstance(entry, dict))
         if data.get("name") and (source.parent.name.endswith(".info") or "ext" in data):
@@ -136,4 +135,4 @@ def read_eagle_export(root: Path) -> tuple[dict[Path, EagleAsset | None], set[Pa
             folders,
             _palette(item) or (previous.colors if previous else []),
         )
-    return assets, skip
+    return assets, skip, list(dict.fromkeys(paths.values()))
