@@ -3656,6 +3656,21 @@ async function loadAllReviewTasks() {
   } catch (error) { toast(error.message, true); }
 }
 
+function deliveryScopeLabel(link) {
+  if (link.asset_id) return link.asset_title || '单个素材';
+  switch (link.scope) {
+    case 'project': return '整个项目';
+    case 'selection': return `已选 ${fmtCount(link.selected_asset_count)} 项素材`;
+    case 'folder': return link.folder_name ? `文件夹 · ${link.folder_name}` : '原文件夹已删除';
+    case 'smart': return link.smart_folder_name ? `智能文件夹 · ${link.smart_folder_name}` : '原智能文件夹已删除';
+    case 'folders': {
+      const folders = `${fmtCount(link.folder_count)} 个文件夹`;
+      return link.selected_asset_count ? `${folders}及 ${fmtCount(link.selected_asset_count)} 项单独素材` : folders;
+    }
+    default: return '项目分享';
+  }
+}
+
 async function loadDeliveries() {
   try {
     const projects = state.projects.length ? state.projects : await loadProjects(true);
@@ -3671,7 +3686,7 @@ async function loadDeliveries() {
       statsCard('最近访问', fmtCount(shares.filter(item => item.last_access_at).length), '仅记录访问时间，不跟踪访客', 'activity'),
     ].join('');
     $('#deliveryList').innerHTML = shares.length
-      ? shares.map(item => `<article class="delivery-row"><span>${icon('files')}</span><div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${item.asset_title ? esc(item.asset_title) : '整个项目'} · ${item.expires_at ? `有效期至 ${fmtDate(item.expires_at)}` : '长期有效'}${item.watermark_resolution ? ` · 带水印视频最高 ${esc(item.watermark_resolution)}` : ''}</small></div><div class="delivery-actions"><span class="user-state ${item.enabled ? 'enabled' : ''}">${item.enabled ? '已启用' : '已关闭'}</span>${item.enabled && item.cloud_configured ? `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}" data-watermark-resolution="${esc(item.watermark_resolution || '')}">${item.cloud_quality ? `${esc(item.cloud_quality)} 云缓存 · ${item.cloud_ready || 0} 个就绪` : '配置云缓存'}</button>` : ''}<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button><button class="secondary" data-open-project-delivery="${item.project_id}">管理</button></div></article>`).join('')
+      ? shares.map(item => `<article class="delivery-row"><span>${icon('files')}</span><div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${esc(deliveryScopeLabel(item))} · ${item.expires_at ? `有效期至 ${fmtDate(item.expires_at)}` : '长期有效'}${item.watermark_resolution ? ` · 带水印视频最高 ${esc(item.watermark_resolution)}` : ''}</small></div><div class="delivery-actions"><span class="user-state ${item.enabled ? 'enabled' : ''}">${item.enabled ? '已启用' : '已关闭'}</span>${item.enabled && item.cloud_configured ? `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}" data-watermark-resolution="${esc(item.watermark_resolution || '')}">${item.cloud_quality ? `${esc(item.cloud_quality)} 云缓存 · ${item.cloud_ready || 0} 个就绪` : '配置云缓存'}</button>` : ''}<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button><button class="secondary" data-open-project-delivery="${item.project_id}">管理</button></div></article>`).join('')
       : '<div class="empty-state"><b>还没有外部分享</b><p>进入项目后创建带权限和水印的审阅链接。</p></div>';
   } catch (error) { toast(error.message, true); }
 }
@@ -5012,6 +5027,22 @@ async function loadLookPickerResults(query = '') {
   } catch (error) { toast(error.message, true); }
 }
 
+function renderShareFolderChoices(folders, currentFolderId) {
+  const byId = new Map(folders.map(folder => [folder.id, folder]));
+  const choices = folders.map(folder => {
+    const names = [];
+    const seen = new Set();
+    for (let parent = folder; parent && !seen.has(parent.id); parent = byId.get(parent.parent_id)) {
+      seen.add(parent.id);
+      names.push(parent.name);
+    }
+    return { id: folder.id, path: names.reverse().join(' / ') };
+  });
+  choices.sort((a, b) => a.path.localeCompare(b.path, 'zh-CN'));
+  $('#shareFolderChoices').innerHTML = choices.map(({ id, path }) =>
+    `<label class="check-row"><input type="checkbox" name="folder_ids" value="${id}" ${id === currentFolderId ? 'checked' : ''}><span>${esc(path)}</span></label>`).join('');
+}
+
 function updateShareOptions() {
   const form = $('#shareForm');
   const fields = form.elements;
@@ -5080,6 +5111,11 @@ async function openShareCreator(assetId = '', scope = '') {
     fields.folder_id.innerHTML = '<option value="">请选择</option>' + state.projectDetails.folders.map(folder =>
       `<option value="${folder.id}">${'　'.repeat(folderDepth(folder, state.projectDetails.folders))}${esc(folder.name)}</option>`).join('');
     fields.folder_id.value = state.projectFolderId || '';
+    renderShareFolderChoices(state.projectDetails.folders, state.projectFolderId);
+    fields.scope.querySelector('[value=folders]').disabled = !state.projectDetails.folders.length;
+    $('#shareIncludeSelected').hidden = !selectedAtOpen.length;
+    $('#shareIncludeSelected span').textContent = `同时分享已选的 ${fmtCount(selectedAtOpen.length)} 项素材`;
+    fields.include_selected.checked = selectedAtOpen.length > 0;
     fields.smart_folder_id.innerHTML = '<option value="">请选择</option>' + state.projectDetails.smart_folders.map(folder =>
       `<option value="${folder.id}">${esc(folder.name)}</option>`).join('');
     fields.smart_folder_id.value = state.projectSmartFolderId || '';
@@ -8042,6 +8078,12 @@ $('#shareForm').addEventListener('submit', async event => {
   if (versionMode === 'locked' && !versionId) return toast('请选择指定交付版本', true);
   const range = {};
   if (scope === 'selection') range.asset_ids = state.shareSelection;
+  if (scope === 'folders') {
+    range.folder_ids = data.getAll('folder_ids').map(Number);
+    if (!range.folder_ids.length) return toast('请至少选择一个分享文件夹', true);
+    if (range.folder_ids.length > 500) return toast('一次最多分享 500 个文件夹', true);
+    if (data.has('include_selected') && state.shareSelection.length) range.asset_ids = state.shareSelection;
+  }
   for (const [kind, field] of [['asset', 'asset_id'], ['folder', 'folder_id'], ['smart', 'smart_folder_id']]) {
     if (scope !== kind) continue;
     if (!data.get(field)) return toast('请选择具体分享对象', true);
@@ -8053,7 +8095,8 @@ $('#shareForm').addEventListener('submit', async event => {
   button.disabled = true;
   try {
     const logo = await readBrandFile(file);
-    const share = await api(`/api/projects/${projectId}/shares`, {
+    const endpoint = `/api/projects/${projectId}/shares${scope === 'folders' ? '/folders' : ''}`;
+    const share = await api(endpoint, {
       method: 'POST',
       body: JSON.stringify({
         name: data.get('name'),

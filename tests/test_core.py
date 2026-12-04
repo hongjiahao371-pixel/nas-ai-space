@@ -3560,6 +3560,44 @@ class APITests(unittest.TestCase):
         self.assertIsNone(updated["folder_id"])
         self.assertEqual(updated["tags"], ["保留"])
 
+    def test_mixed_folder_share_tracks_subtrees_and_explicit_assets(self) -> None:
+        ws = state.workspaces
+        project = ws.create_project("组合交付", "", "#7c8cff", None)["id"]
+        exterior = ws.create_project("另一个项目", "", "#7c8cff", None)["id"]
+        first = ws.create_folder(project, "海报", None)["id"]
+        nested = ws.create_folder(project, "校样", first)["id"]
+        second = ws.create_folder(project, "成片", None)["id"]
+        outside = ws.create_folder(exterior, "其他", None)["id"]
+        file = self.client.post("/api/uploads", content=b"proof", headers={"X-Filename": "proof.txt"}).json()["file"]
+        def add(title, folder=None):
+            return ws.create_asset(project, file, folder, title, None)["id"]
+        child = add("A", nested)
+        direct = add("B", second)
+        extra = add("C")
+        unshared = add("D")
+        endpoint = f"/api/projects/{project}/shares/folders"
+        options = {"name": "两组校样", "folder_ids": [first, nested, second, first],
+                   "asset_ids": [extra, direct], "sort": "name", "can_download": True}
+        for patch, expected in (({"folder_ids": []}, 422), ({"folder_ids": [first, outside]}, 404),
+                                ({"smart_folder_id": 123}, 400)):
+            self.assertEqual(self.client.post(endpoint, json=options | patch).status_code, expected)
+        share = self.client.post(endpoint, json=options)
+        self.assertEqual(share.status_code, 201)
+        url = f"/api/public/shares/{share.json()['token']}"
+        def page(**query):
+            return self.client.post(url, json=query).json()
+        before = page()
+        self.assertEqual([a["id"] for a in before["assets"]], [child, direct, extra])
+        self.assertEqual([a["id"] for a in page(offset=1, limit=1)["assets"]], [direct])
+        original = before["assets"][0]["versions"][0]["download_url"]
+        batch = f"/api/projects/{project}/assets/batch"
+        for ids, folder_id in (([child, direct], None), ([unshared], nested)):
+            self.assertEqual(self.client.patch(batch, json={"asset_ids": ids, "folder_id": folder_id}).status_code, 200)
+        self.assertEqual([a["id"] for a in page()["assets"]], [direct, extra, unshared])
+        self.assertEqual(self.client.post(url, json={"asset_id": child}).status_code, 404)
+        self.assertEqual(self.client.get(original).status_code, 403)
+        self.assertEqual([a["id"] for a in page(asset_id=extra)["assets"]], [extra])
+
     def test_version_submission_can_be_retried_without_replacing_a_later_cover(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
