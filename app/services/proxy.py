@@ -9,7 +9,7 @@ import time
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from app.config import Settings
 from app.database import Database
@@ -66,27 +66,34 @@ def low_bitrate_path(source: Path, quality: str) -> Path:
     return source.with_name(f"{source.stem}-{quality}.mp4")
 
 
-def _render_low_bitrate(source: Path, output: Path, quality: str, input_format: str = "") -> None:
+def _render_low_bitrate(source: Path, output: Path, quality: str, input_format: str = "", *, fit_portrait: bool = False) -> None:
     width, height, rate, buffer, audio_rate = LOW_BITRATE_PROFILES[quality]
     input_options = ["-protocol_whitelist", "file", "-f", input_format] if input_format else []
+    max_w, max_h = str(width), str(height)
+    if fit_portrait:
+        max_w, max_h = f"if(gte(iw,ih),{width},{height})", f"if(gte(iw,ih),{height},{width})"
+    scale = f"scale='min(iw,{max_w})':'min(ih,{max_h})':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    if fit_portrait:
+        scale += ",setsar=1"
     _run([
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *input_options,
         "-i", str(source), "-map", "0:v:0?" if input_format else "0:v:0", "-map", "0:a:0?",
-        "-vf", f"scale='min(iw,{width})':'min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-vf", scale,
         "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "25",
         "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", audio_rate, "-movflags", "+faststart", str(output),
     ])
 
 
-def generate_low_bitrate_variants(source: Path, cancelled: Callable[[], bool]) -> None:
-    for quality in LOW_BITRATE_PROFILES:
+def generate_low_bitrate_variants(source: Path, cancelled: Callable[[], bool], *,
+                                  qualities: Iterable[str] = LOW_BITRATE_PROFILES, fit_portrait: bool = False) -> None:
+    for quality in qualities:
         if cancelled():
             raise InterruptedError
         with tempfile.TemporaryDirectory(prefix=".quality-", dir=source.parent) as work:
             destination = low_bitrate_path(source, quality)
             temporary = Path(work) / destination.name
-            _render_low_bitrate(source, temporary, quality)
+            _render_low_bitrate(source, temporary, quality, fit_portrait=fit_portrait)
             if cancelled():
                 raise InterruptedError
             temporary.replace(destination)

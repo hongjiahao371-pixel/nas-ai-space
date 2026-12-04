@@ -1749,7 +1749,7 @@ async function openWorkspaceBranding() {
     const brand = await api('/api/branding/workspace');
     const form = $('#workspaceBrandingForm');
     form.reset();
-    for (const key of ['name', 'color', 'share_origin', 'internal_watermark']) form.elements[key].value = brand[key];
+    for (const key of ['name', 'color', 'share_origin', 'internal_watermark', 'watermark_resolution']) form.elements[key].value = brand[key];
     updateBrandingAccessAddress();
     for (const key of ['logo', 'poster']) {
       showBrandImage($(`[data-brand-preview="${key}"]`), brand[key]);
@@ -1779,7 +1779,7 @@ $('#workspaceBrandingForm').addEventListener('submit', async event => {
   const fields = form.elements;
   const button = $('button.primary', form);
   const payload = {};
-  for (const key of ['name', 'color', 'share_origin', 'internal_watermark']) payload[key] = fields[key].value.trim();
+  for (const key of ['name', 'color', 'share_origin', 'internal_watermark', 'watermark_resolution']) payload[key] = fields[key].value.trim();
   button.disabled = true;
   try {
     for (const key of ['logo', 'poster']) {
@@ -3556,7 +3556,7 @@ async function loadDeliveries() {
       statsCard('最近访问', fmtCount(shares.filter(item => item.last_access_at).length), '仅记录访问时间，不跟踪访客', 'activity'),
     ].join('');
     $('#deliveryList').innerHTML = shares.length
-      ? shares.map(item => `<article class="delivery-row"><span>${icon('files')}</span><div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${item.asset_title ? esc(item.asset_title) : '整个项目'} · ${item.expires_at ? `有效期至 ${fmtDate(item.expires_at)}` : '长期有效'}</small></div><div class="delivery-actions"><span class="user-state ${item.enabled ? 'enabled' : ''}">${item.enabled ? '已启用' : '已关闭'}</span>${item.enabled && item.cloud_configured ? `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}">${item.cloud_quality ? `${esc(item.cloud_quality)} 云缓存 · ${item.cloud_ready || 0} 个就绪` : '配置云缓存'}</button>` : ''}<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button><button class="secondary" data-open-project-delivery="${item.project_id}">管理</button></div></article>`).join('')
+      ? shares.map(item => `<article class="delivery-row"><span>${icon('files')}</span><div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${item.asset_title ? esc(item.asset_title) : '整个项目'} · ${item.expires_at ? `有效期至 ${fmtDate(item.expires_at)}` : '长期有效'}${item.watermark_resolution ? ` · 带水印视频最高 ${esc(item.watermark_resolution)}` : ''}</small></div><div class="delivery-actions"><span class="user-state ${item.enabled ? 'enabled' : ''}">${item.enabled ? '已启用' : '已关闭'}</span>${item.enabled && item.cloud_configured ? `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}" data-watermark-resolution="${esc(item.watermark_resolution || '')}">${item.cloud_quality ? `${esc(item.cloud_quality)} 云缓存 · ${item.cloud_ready || 0} 个就绪` : '配置云缓存'}</button>` : ''}<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button><button class="secondary" data-open-project-delivery="${item.project_id}">管理</button></div></article>`).join('')
       : '<div class="empty-state"><b>还没有外部分享</b><p>进入项目后创建带权限和水印的审阅链接。</p></div>';
   } catch (error) { toast(error.message, true); }
 }
@@ -4915,6 +4915,12 @@ function updateShareOptions() {
     if (input.disabled) input.checked = false;
   }
   $('#shareWatermarkHelp').hidden = !fields.file_watermark.checked;
+  $('#shareWatermarkResolution').hidden = !fields.file_watermark.checked;
+  fields.watermark_resolution.disabled = !fields.file_watermark.checked;
+  const resolution = fields.watermark_resolution.value || state.branding?.watermark_resolution;
+  const limited = fields.file_watermark.checked && resolution === '480p';
+  fields.cloud_quality.querySelector('[value="720p"]').disabled = limited;
+  if (limited && fields.cloud_quality.value === '720p') fields.cloud_quality.value = '480p';
   fields.watermark_text.required = fields.file_watermark.checked && !fields.watermark_logo.checked;
   $('#shareDownloadLabel').textContent = fields.file_watermark.checked ? '允许下载带水印副本' : '允许下载原文件';
 }
@@ -6697,6 +6703,7 @@ document.addEventListener('click', async event => {
   if (editCloud) {
     const form = $('#shareCloudForm');
     form.dataset.share = editCloud.dataset.editShareCloud;
+    form.elements.quality.querySelector('[value="720p"]').disabled = editCloud.dataset.watermarkResolution === '480p';
     form.elements.quality.value = editCloud.dataset.cloudQuality || '';
     return openModal($('#shareCloudModal'));
   }
@@ -7923,6 +7930,7 @@ $('#shareForm').addEventListener('submit', async event => {
         watermark_position: data.get('watermark_position'),
         watermark_scale: Number(data.get('watermark_scale') || 55),
         file_watermark: form.elements.file_watermark.checked,
+        watermark_resolution: data.get('watermark_resolution') || null,
         visible_fields: data.getAll('visible_fields'),
         editable_fields: data.getAll('editable_fields'),
         layout: data.get('layout'),
@@ -7956,6 +7964,7 @@ $('#shareForm [name=version_mode]').addEventListener('change', () => {
 });
 $('#shareForm [name=asset_id]').addEventListener('change', () => loadShareVersions());
 $('#shareForm [name=file_watermark]').addEventListener('change', updateShareOptions);
+$('#shareForm [name=watermark_resolution]').addEventListener('change', updateShareOptions);
 $('#shareForm [name=watermark_logo]').addEventListener('change', updateShareOptions);
 for (const input of $$('#shareForm [name=visible_fields]')) input.addEventListener('change', updateShareOptions);
 
