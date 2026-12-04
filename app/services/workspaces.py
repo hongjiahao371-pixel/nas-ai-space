@@ -790,6 +790,7 @@ class WorkspaceService:
         include_tags: bool = False,
         asset_ids: list[int] | None = None,
         recursive_folder: bool = False,
+        folder_selection: tuple[list[int], list[int]] | None = None,
         file_filters: ProjectFileFilters | None = None,
         external_comments_only: bool = False,
     ) -> dict[str, Any]:
@@ -800,18 +801,28 @@ class WorkspaceService:
                 return {"total": 0, "items": []}
             clauses.append(f"a.id IN ({','.join('?' for _ in asset_ids)})")
             params.extend(asset_ids)
-        if folder_id is not None:
-            if recursive_folder:
-                clauses.append("""a.folder_id IN (
-                    WITH RECURSIVE tree(id) AS (
-                        SELECT id FROM project_folders WHERE id = ? AND project_id = ?
-                        UNION SELECT f.id FROM project_folders f JOIN tree t ON f.parent_id = t.id WHERE f.project_id = ?
-                    ) SELECT id FROM tree
-                )""")
-                params.extend((folder_id, project_id, project_id))
-            else:
-                clauses.append("a.folder_id = ?")
-                params.append(folder_id)
+        if folder_id is not None and recursive_folder:
+            folder_selection = ([folder_id], [])
+        if folder_selection is not None:
+            roots, separate_assets = folder_selection
+            if not roots:
+                return {"total": 0, "items": []}
+            slots = ",".join("?" for _ in roots)
+            in_folders = f"""a.folder_id IN (
+                WITH RECURSIVE tree(id) AS (
+                    SELECT id FROM project_folders WHERE project_id = ? AND id IN ({slots})
+                    UNION SELECT f.id FROM project_folders f JOIN tree t ON f.parent_id = t.id WHERE f.project_id = ?
+                ) SELECT id FROM tree
+            )"""
+            params.extend([project_id, *roots, project_id])
+            if separate_assets:
+                slots = ",".join("?" for _ in separate_assets)
+                in_folders = f"({in_folders} OR a.id IN ({slots}))"
+                params.extend(separate_assets)
+            clauses.append(in_folders)
+        elif folder_id is not None:
+            clauses.append("a.folder_id = ?")
+            params.append(folder_id)
         if status:
             clauses.append("a.status = ?")
             params.append(status)
@@ -1373,6 +1384,8 @@ class WorkspaceService:
                 return {"asset_ids": options.get("asset_ids", [])}
             case "folder":
                 return {"folder_id": options["folder_id"], "recursive_folder": True}
+            case "folders":
+                return {"folder_selection": (options.get("folder_ids", []), options.get("asset_ids", []))}
             case "smart":
                 rules = self.smart_folder(share["project_id"], options["smart_folder_id"])
                 return (rules | {"external_comments_only": True}) if rules else {"asset_ids": []}
@@ -1403,6 +1416,10 @@ class WorkspaceService:
                sl.can_download, sl.can_comment, sl.can_view_versions, sl.watermark_text,
                sl.brand_name, sl.enabled, sl.created_by, sl.created_at, sl.last_access_at,
                a.title AS asset_title,
+               COALESCE(json_extract(so.options_json, '$.scope'), 'project') AS scope,
+               COALESCE(json_array_length(so.options_json, '$.folder_ids'), 0) AS folder_count,
+               COALESCE(json_array_length(so.options_json, '$.asset_ids'), 0) AS selected_asset_count,
+               pf.name AS folder_name, sf.name AS smart_folder_name,
                COALESCE(json_extract(so.options_json, '$.cloud_quality'), '') AS cloud_quality,
                json_extract(so.options_json, '$.watermark_resolution') AS watermark_resolution,
                (SELECT count(*) FROM cloud_cache_links l JOIN cloud_cache_objects o USING(object_key)
@@ -1410,6 +1427,8 @@ class WorkspaceService:
                CASE WHEN sl.access_code_hash != '' THEN 1 ELSE 0 END AS access_code_required
                FROM share_links sl LEFT JOIN assets a ON a.id = sl.asset_id
                LEFT JOIN share_options so ON so.share_id = sl.id
+               LEFT JOIN project_folders pf ON pf.id=json_extract(so.options_json, '$.folder_id') AND pf.project_id=sl.project_id
+               LEFT JOIN project_smart_folders sf ON sf.id=json_extract(so.options_json, '$.smart_folder_id') AND sf.project_id=sl.project_id
                WHERE sl.project_id = ? ORDER BY sl.id DESC""",
             (project_id,),
         )

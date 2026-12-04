@@ -410,6 +410,7 @@ class ShareCreate(BaseModel):
     asset_ids: Optional[list[Annotated[int, Field(gt=0)]]] = Field(default=None, min_length=1, max_length=500)
     folder_id: Optional[int] = Field(default=None, gt=0)
     smart_folder_id: Optional[int] = Field(default=None, gt=0)
+    folder_ids: list[Annotated[int, Field(gt=0)]] | None = Field(default=None, min_length=1, max_length=500)
     visible_fields: Optional[list[Literal["description", "status", "rating", "tags", "metadata"]]] = Field(default=None, max_length=5)
     editable_fields: list[Literal["description", "status", "rating"]] = Field(default_factory=list, max_length=3)
     layout: Literal["list", "grid"] = "list"
@@ -417,6 +418,10 @@ class ShareCreate(BaseModel):
     cloud_quality: Literal["", "480p", "720p"] = ""
     file_watermark: bool = False
     watermark_resolution: WatermarkResolution | None = None
+
+
+class FolderShareCreate(ShareCreate):
+    folder_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=500)
 
 
 class PublicShareAccess(BaseModel):
@@ -3783,9 +3788,20 @@ async def create_share_link(
     payload: ShareCreate,
     principal: Auth,
 ) -> dict[str, Any]:
+    return await _create_share_link(project_id, payload, principal)
+
+
+@app.post("/api/projects/{project_id}/shares/folders", status_code=201)
+async def create_folder_share_link(project_id: int, payload: FolderShareCreate, principal: Auth) -> dict[str, Any]:
+    return await _create_share_link(project_id, payload, principal)
+
+
+async def _create_share_link(project_id: int, payload: ShareCreate, principal: dict[str, Any]) -> dict[str, Any]:
     _project_context(project_id, principal, MANAGE_ROLES)
-    scopes = [payload.asset_id, payload.asset_ids, payload.folder_id, payload.smart_folder_id]
-    if sum(value is not None for value in scopes) > 1:
+    folders = list(dict.fromkeys(payload.folder_ids or []))
+    scopes = [payload.asset_id is not None, payload.asset_ids is not None or bool(folders),
+              payload.folder_id is not None, payload.smart_folder_id is not None]
+    if sum(scopes) > 1:
         raise HTTPException(status_code=400, detail="请选择一种分享范围")
     options: dict[str, Any] = {}
     if payload.version_id is not None:
@@ -3797,6 +3813,15 @@ async def create_share_link(
         if state.workspaces.list_assets(project_id, asset_ids=ids, limit=1)["total"] != len(ids):
             raise HTTPException(status_code=409, detail="部分分享素材不属于当前项目")
         options.update(scope="selection", asset_ids=ids)
+    if folders:
+        placeholders = ",".join("?" for _ in folders)
+        found = state.database.fetchone(
+            f"SELECT COUNT(*) AS n FROM project_folders WHERE project_id = ? AND id IN ({placeholders})",
+            [project_id, *folders],
+        )
+        if found["n"] != len(folders):
+            raise HTTPException(status_code=404, detail="部分分享文件夹不存在或不属于当前项目")
+        options.update(scope="folders", folder_ids=folders)
     elif payload.folder_id is not None:
         if not state.database.fetchone("SELECT 1 AS present FROM project_folders WHERE id = ? AND project_id = ?",
                                        (payload.folder_id, project_id)):
