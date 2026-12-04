@@ -524,7 +524,7 @@ class AppState:
     workspaces: WorkspaceService
     productivity: ProductivityService
     media_tickets: dict[str, tuple[int, float]]
-    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str, bool, int | None]]
+    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str, bool, int | None, int]]
 
 
 state = AppState()
@@ -976,6 +976,7 @@ def _workspace_ticket(
     cloud_object: str = "",
     text_preview: bool = False,
     video_comment_id: int | None = None,
+    preview_pages: int = 0,
 ) -> str:
     source = Path(path)
     if not source.is_file():
@@ -1001,6 +1002,7 @@ def _workspace_ticket(
             cloud_object,
             text_preview,
             video_comment_id,
+            preview_pages,
         )
     return f"/api/workspace-media/{ticket}"
 
@@ -1216,6 +1218,7 @@ def _public_asset_payload(
         public_name = version["file_name"] if "metadata" in visible else f"素材-V{version['version_number']}{Path(version['file_name']).suffix}"
         watermark_status = ""
         cloud_recipe = ""
+        preview_pages = 0
         if protected:
             copy = watermark_copy(state.database, settings, share, version)
             watermark_status = "unavailable"
@@ -1223,8 +1226,19 @@ def _public_asset_payload(
                 cloud_recipe = copy.key
                 media_path = download_path = str(copy.destination)
                 media_type = copy.mime
-                public_name = f"{Path(public_name).stem}-watermarked{copy.destination.suffix}"
                 watermark_status = "ready"
+                if copy.kind == "pdf_pages":
+                    download_path = ""
+                    try:
+                        with zipfile.ZipFile(copy.destination) as archive:
+                            preview_pages = len(archive.infolist())
+                    except (OSError, zipfile.BadZipFile):
+                        pass
+                    if not preview_pages:
+                        media_path = ""
+                        watermark_status = "error"
+                else:
+                    public_name = f"{Path(public_name).stem}-watermarked{copy.destination.suffix}"
             elif copy is not None:
                 task = state.database.fetchone(
                     """SELECT status FROM tasks WHERE type = 'share_watermark'
@@ -1258,7 +1272,8 @@ def _public_asset_payload(
             media_type = "text/plain"
         media_url = (
             _workspace_ticket(media_path, media_type, public_name, share_token=share_token,
-                              share_asset_id=asset_id, share_version_id=version["id"], text_preview=text_preview)
+                              share_asset_id=asset_id, share_version_id=version["id"], text_preview=text_preview,
+                              preview_pages=preview_pages)
             if media_path else ""
         )
         qualities = {}
@@ -1290,6 +1305,8 @@ def _public_asset_payload(
             media["kind"] = "image"
         media |= {"file_name": public_name, "mime_type": media_type,
                   "media_url": media_url, "download_url": download_url, "watermark_status": watermark_status}
+        if preview_pages:
+            media.update(preview_format="pdf_pages", page_count=preview_pages)
         if text_preview:
             media["preview_format"] = "text"
         if qualities:
@@ -4216,7 +4233,7 @@ def _workspace_media_entry(ticket: str):
         ):
             raise HTTPException(status_code=403, detail="分享版本已移出审阅")
         object_key = entry[8] if len(entry) > 8 else ""
-        if (object_key or text_preview or video_comment_id) and version_id is not None:
+        if (object_key or text_preview or video_comment_id or (len(entry) > 11 and entry[11])) and version_id is not None:
             pinned = share["options"].get("version_id")
             if pinned is None and not share["can_view_versions"]:
                 asset = state.database.fetchone("SELECT cover_version_id FROM assets WHERE id = ?", (asset_id,))
@@ -4265,11 +4282,16 @@ async def prepare_comment_video(ticket: str, retry: bool = False, audio_only: bo
 
 
 @app.get("/api/workspace-media/{ticket}")
-def workspace_media(ticket: str, local: bool = False, comment_preview: bool = False) -> Response:
+def workspace_media(ticket: str, local: bool = False, comment_preview: bool = False, page: int = 1) -> Response:
     entry, share = _workspace_media_entry(ticket)
     path, mime_type, filename, _, download = entry[:5]
     object_key = entry[8] if len(entry) > 8 else ""
     text_preview = len(entry) > 9 and entry[9]
+    if len(entry) > 11 and entry[11]:
+        if not 1 <= page <= entry[11] or not Path(path).is_file():
+            raise HTTPException(status_code=404, detail="该页预览不存在")
+        with zipfile.ZipFile(path) as archive:
+            return Response(archive.read(f"{page}.jpg"), media_type="image/jpeg")
     if comment_preview:
         if len(entry) <= 10 or not entry[10] or not Path(path).is_file():
             raise HTTPException(status_code=404, detail="评论视频不存在")

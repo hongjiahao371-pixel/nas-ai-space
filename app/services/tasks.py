@@ -396,6 +396,7 @@ class TaskManager:
                     await asyncio.to_thread(
                         prepare_share_watermark, self.database, self.settings,
                         int(payload["share_id"]), int(payload["version_id"]), payload["key"],
+                        lambda: self.database.is_task_cancelled(task_id),
                     )
                     message = "带水印的分享文件已准备"
                 elif task["type"] == "collect_project_inbox":

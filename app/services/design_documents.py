@@ -32,7 +32,7 @@ def safe_xml(data: bytes):
     return root
 
 
-def _run(command, stage: Path, cancelled, stdout=None, seconds=120):
+def _run(command, stage: Path, cancelled, stdout=None, seconds=120, *, max_output_bytes=MAX_BYTES):
     # Do not forward NAS credentials, model keys or user Python startup settings.
     environment = {key: os.environ[key] for key in ("PATH", "LANG", "LD_LIBRARY_PATH") if key in os.environ}
     environment.update(QT_QPA_PLATFORM="offscreen", XDG_CONFIG_HOME=str(stage / "config"),
@@ -46,7 +46,7 @@ def _run(command, stage: Path, cancelled, stdout=None, seconds=120):
     (stage / "tmp").mkdir(mode=0o700, exist_ok=True)
     limiter = shutil.which("prlimit")
     if limiter:
-        command = [limiter, "--as=2147483648", "--cpu=120", "--fsize=67108864", "--", *command]
+        command = [limiter, "--as=2147483648", "--cpu=120", f"--fsize={max_output_bytes}", "--", *command]
     with subprocess.Popen(command, cwd=stage, env=environment, start_new_session=True,
                           stdin=subprocess.DEVNULL, stdout=stdout or subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as process:
@@ -57,7 +57,7 @@ def _run(command, stage: Path, cancelled, stdout=None, seconds=120):
                     raise InterruptedError("预览任务已取消")
                 if time.monotonic() > deadline:
                     raise TimeoutError("设计文档预览超时，请简化文件后重试")
-                if any(p.stat().st_size > MAX_BYTES for p in stage.glob("preview.*")):
+                if any(p.stat().st_size > max_output_bytes for p in stage.glob("preview.*")):
                     raise ValueError("设计文档预览超出大小限制")
                 time.sleep(.1)
         finally:

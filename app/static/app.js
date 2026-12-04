@@ -5163,6 +5163,11 @@ function publicStage(version) {
   if (version?.watermark_status === 'error') return '<div class="empty-state"><b>水印生成失败，请联系项目负责人</b></div>';
   if (version?.watermark_status === 'unavailable') return '<div class="empty-state"><b>此素材暂无带水印的预览</b></div>';
   if (!version?.media_url) return '<div class="empty-state"><b>媒体暂时离线</b></div>';
+  if (version.preview_format === 'pdf_pages') {
+    const count = version.page_count;
+    const controls = count > 1 ? `<nav aria-label="PDF 翻页"><button type="button" class="secondary" data-page-step="-1" disabled>上一页</button><span aria-live="polite">1 / ${count}</span><button type="button" class="secondary" data-page-step="1">下一页</button></nav>` : '';
+    return `<div class="public-pdf-pages" data-total="${count}" data-page="1" data-src="${esc(version.media_url)}"><img src="${esc(version.media_url)}" alt="PDF 第 1 页">${controls}</div>`;
+  }
   if (version.preview_format === 'text') {
     return `<iframe class="public-text-preview" sandbox loading="lazy" title="${esc(version.file_name)} · 文本预览" src="${esc(version.media_url)}"></iframe>`;
   }
@@ -7994,6 +7999,22 @@ function switchPublicPlayback(video, url) {
 $('#publicAssets').addEventListener('click', event => {
   const card = event.target.closest('[data-public-asset]');
   if (!card) return;
+  const step = event.target.closest('[data-page-step]');
+  if (step) {
+    const viewer = step.closest('.public-pdf-pages');
+    const total = Number(viewer.dataset.total);
+    const page = Math.max(1, Math.min(total, Number(viewer.dataset.page) + Number(step.dataset.pageStep)));
+    const url = new URL(viewer.dataset.src, location.origin);
+    url.searchParams.set('page', page);
+    const image = $('img', viewer);
+    image.alt = `PDF 第 ${page} 页`;
+    image.src = url.href;
+    viewer.dataset.page = String(page);
+    $('nav span', viewer).textContent = `${page} / ${total}`;
+    $('[data-page-step="-1"]', viewer).disabled = page === 1;
+    $('[data-page-step="1"]', viewer).disabled = page === total;
+    return;
+  }
   const form = $('[data-public-comment-form]', card);
   const stage = $('.public-asset-stage', card);
   const reply = event.target.closest('[data-reply-public]');
