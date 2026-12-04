@@ -45,6 +45,7 @@ from app.services.ingest import project_inbox
 from app.services.local_ai import LocalAIClient
 from app.services.look_files import LUT_EXTENSIONS
 from app.services.productivity import ARTIFACT_TYPES, ProductivityService
+from app.services.proxy import comment_is_audio_only, comment_video_cache, comment_video_revision
 from app.services.proxy import LOW_BITRATE_PROFILES, library_proxy_path, low_bitrate_path, needs_browser_proxy, needs_browser_audio_proxy
 from app.services.recycle import RecycleBin
 from app.services.review_interchange import export_review_markers
@@ -520,7 +521,7 @@ class AppState:
     workspaces: WorkspaceService
     productivity: ProductivityService
     media_tickets: dict[str, tuple[int, float]]
-    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str, bool]]
+    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str, bool, int | None]]
 
 
 state = AppState()
@@ -971,6 +972,7 @@ def _workspace_ticket(
     share_version_id: int | None = None,
     cloud_object: str = "",
     text_preview: bool = False,
+    video_comment_id: int | None = None,
 ) -> str:
     source = Path(path)
     if not source.is_file():
@@ -995,13 +997,14 @@ def _workspace_ticket(
             share_version_id,
             cloud_object,
             text_preview,
+            video_comment_id,
         )
     return f"/api/workspace-media/{ticket}"
 
 
 def _comment_attachment_path(name: str) -> Path:
     safe_name = Path(str(name)).name
-    if not safe_name or safe_name != str(name):
+    if not safe_name or safe_name in {".", ".."} or safe_name != str(name):
         raise HTTPException(status_code=404, detail="评论附件不存在")
     return settings.data_dir / "comment-attachments" / safe_name
 
@@ -1016,27 +1019,35 @@ def _comment_attachment_payload(
         return None
     if not path.is_file():
         return None
-    return {
-        "name": attachment["name"],
-        "original_name": attachment["original_name"],
-        "mime": attachment["mime"],
-        "size_bytes": attachment["size_bytes"],
-        **({"upload_id": attachment["upload_id"]} if attachment.get("upload_id") else {}),
-        "url": _workspace_ticket(
-            str(path),
-            str(attachment["mime"] or ""),
-            str(attachment["original_name"] or attachment["name"]),
-            share_token=share_token,
-            share_asset_id=share_asset_id,
-            share_version_id=share_version_id,
-        ),
+    mime = str(attachment["mime"] or "")
+    video = mime.startswith("video/")
+    url = _workspace_ticket(
+        str(path), mime, str(attachment["original_name"] or attachment["name"]), share_token=share_token,
+        share_asset_id=share_asset_id, share_version_id=share_version_id,
+        video_comment_id=attachment["comment_id"] if video else None,
+    )
+    payload = {
+        "name": attachment["name"], "original_name": attachment["original_name"],
+        "mime": mime, "size_bytes": attachment["size_bytes"], "url": url,
     }
+    if attachment.get("upload_id"):
+        payload["upload_id"] = attachment["upload_id"]
+    if video:
+        try:
+            cached = comment_video_cache(settings, path) / (comment_video_revision(path) + ".mp4")
+        except FileNotFoundError:
+            return None
+        if cached.is_file():
+            payload["preview_url"] = url + "?comment_preview=true"
+    return payload
 
 
 def _remove_comment_attachment_files(names: list[str]) -> None:
     for name in names:
         try:
-            _comment_attachment_path(name).unlink(missing_ok=True)
+            source = _comment_attachment_path(name)
+            source.unlink(missing_ok=True)
+            shutil.rmtree(comment_video_cache(settings, source), ignore_errors=True)
         except (HTTPException, OSError):
             continue
 
@@ -4161,8 +4172,7 @@ def read_notifications(
     return {"ok": True}
 
 
-@app.get("/api/workspace-media/{ticket}")
-def workspace_media(ticket: str, local: bool = False) -> Response:
+def _workspace_media_entry(ticket: str):
     with WORKSPACE_TICKETS_LOCK:
         entry = state.workspace_tickets.get(ticket)
         if not entry or entry[3] <= time.monotonic():
@@ -4171,7 +4181,9 @@ def workspace_media(ticket: str, local: bool = False) -> Response:
     if not entry:
         raise HTTPException(status_code=404, detail="媒体访问链接已失效")
     # 旧票据可能没有分享及版本标识。
-    path, mime_type, filename, _, download = entry[:5]
+    path = entry[0]
+    video_comment_id = entry[10] if len(entry) > 10 else None
+    share = None
     text_preview = len(entry) > 9 and entry[9]
     share_token = str(entry[5]) if len(entry) > 5 else ""
     if share_token:
@@ -4187,17 +4199,70 @@ def workspace_media(ticket: str, local: bool = False) -> Response:
         ):
             raise HTTPException(status_code=403, detail="分享版本已移出审阅")
         object_key = entry[8] if len(entry) > 8 else ""
-        if (object_key or text_preview) and version_id is not None:
+        if (object_key or text_preview or video_comment_id) and version_id is not None:
             pinned = share["options"].get("version_id")
             if pinned is None and not share["can_view_versions"]:
                 asset = state.database.fetchone("SELECT cover_version_id FROM assets WHERE id = ?", (asset_id,))
                 pinned = asset["cover_version_id"] if asset else None
             if pinned is not None and pinned != version_id:
                 raise HTTPException(status_code=403, detail="分享的交付版本已更新")
-        if object_key and not local:
-            cloud_url = state.tasks.share_cloud_cache.signed_url(share["id"], object_key)
-            if cloud_url:
-                return RedirectResponse(cloud_url, status_code=307)
+    if video_comment_id is not None:
+        row = state.database.fetchone(
+            """SELECT rc.asset_id, rc.visibility FROM comment_attachments ca
+               JOIN review_comments rc ON rc.id=ca.comment_id WHERE ca.comment_id=? AND ca.name=?""",
+            (video_comment_id, Path(path).name),
+        )
+        if not row or (share and (row["asset_id"] != entry[6] or row["visibility"] != "external")):
+            raise HTTPException(status_code=404, detail="评论视频已移除")
+    return entry, share
+
+
+@app.post("/api/workspace-media/{ticket}/comment-preview")
+async def prepare_comment_video(ticket: str, retry: bool = False, audio_only: bool = False) -> dict[str, str]:
+    entry, _ = _workspace_media_entry(ticket)
+    comment_id = entry[10] if len(entry) > 10 else None
+    if not comment_id:
+        raise HTTPException(status_code=404, detail="评论视频不存在")
+    source = Path(entry[0])
+    try:
+        revision = comment_video_revision(source)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="评论视频已移除")
+    if (comment_video_cache(settings, source) / (revision + ".mp4")).is_file():
+        return {"status": "ready", "url": f"/api/workspace-media/{ticket}?comment_preview=true"}
+    if audio_only and await asyncio.to_thread(comment_is_audio_only, source, revision, entry[1]):
+        return {"status": "audio_only"}
+    latest = state.database.fetchone(
+        """SELECT status FROM tasks WHERE type='comment_video_preview' AND json_extract(payload_json,'$.comment_id')=?
+           AND json_extract(payload_json,'$.name')=? AND json_extract(payload_json,'$.revision')=?
+           ORDER BY id DESC LIMIT 1""", (comment_id, source.name, revision),
+    )
+    if latest and latest["status"] in {"pending", "running"}:
+        return {"status": "processing"}
+    if latest and latest["status"] in {"failed", "cancelled"} and not retry:
+        return {"status": "error"}
+    await state.tasks.submit_unique("comment_video_preview", {
+        "comment_id": comment_id, "name": source.name, "revision": revision,
+    }, priority=5)
+    return {"status": "processing"}
+
+
+@app.get("/api/workspace-media/{ticket}")
+def workspace_media(ticket: str, local: bool = False, comment_preview: bool = False) -> Response:
+    entry, share = _workspace_media_entry(ticket)
+    path, mime_type, filename, _, download = entry[:5]
+    object_key = entry[8] if len(entry) > 8 else ""
+    text_preview = len(entry) > 9 and entry[9]
+    if comment_preview:
+        if len(entry) <= 10 or not entry[10] or not Path(path).is_file():
+            raise HTTPException(status_code=404, detail="评论视频不存在")
+        source = Path(path)
+        path = comment_video_cache(settings, source) / (comment_video_revision(source) + ".mp4")
+        mime_type, filename = "video/mp4", Path(filename).stem + ".mp4"
+    if share and object_key and not local:
+        cloud_url = state.tasks.share_cloud_cache.signed_url(share["id"], object_key)
+        if cloud_url:
+            return RedirectResponse(cloud_url, status_code=307)
     if not Path(path).is_file():
         raise HTTPException(status_code=404, detail="媒体文件不存在")
     if text_preview:

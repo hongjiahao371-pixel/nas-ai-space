@@ -204,6 +204,7 @@ const taskTitle = task => ({
   repair_index: '修复部分 AI 索引',
   generate_proxy: '生成审阅代理媒体',
   library_media_proxy: '生成媒体库播放预览',
+  comment_video_preview: '生成评论视频预览',
   office_preview: '生成文档排版预览',
   share_cloud_cache: '准备交付视频云缓存',
   project_nas_sync: '同步项目 NAS 目录',
@@ -3732,12 +3733,90 @@ function renderAnnotations() {
     Number(item.version_id) === Number(state.currentVersionId)), state.annotationStrokes);
 }
 
-function commentAttachmentHtml(file) {
+function commentAttachmentHtml(file, allowOriginal) {
   if (!file?.url) return '';
   const label = esc(file.original_name || file.name);
   if ((file.mime || '').startsWith('image/')) return `<a href="${esc(file.url)}" target="_blank" rel="noopener"><img class="comment-attachment-image" src="${esc(file.url)}" alt="${label}" loading="lazy"></a>`;
-  if ((file.mime || '').startsWith('video/')) return `<video class="comment-attachment-video" controls preload="metadata" src="${esc(file.url)}"></video>`;
+  if ((file.mime || '').startsWith('video/')) return `<div class="comment-video-attachment">
+    <video class="comment-attachment-video" aria-label="${label}" controls playsinline preload="metadata"
+      data-original="${esc(file.url)}" src="${esc(file.preview_url || file.url)}"></video>
+    <span class="attachment-playback-status" role="status"></span>
+    <button type="button" class="secondary" data-retry-comment-video hidden>重试预览</button>
+    ${allowOriginal ? `<a class="comment-attachment-link" href="${esc(file.url)}" download="${label}">下载原附件</a>` : ''}</div>`;
   return `<a class="comment-attachment-link" href="${esc(file.url)}" target="_blank" rel="noopener">${label}</a>`;
+}
+
+async function prepareCommentVideo(video, retry = false) {
+  if (video.dataset.preparing || !video.isConnected) return;
+  video.dataset.preparing = 'true';
+  const status = $('.attachment-playback-status', video.parentElement);
+  const button = $('[data-retry-comment-video]', video.parentElement);
+  status.textContent = '正在准备兼容预览…';
+  button.hidden = true;
+  const audioOnly = video.readyState >= 1 && !video.error && !video.videoWidth;
+  try {
+    let delay = 1000;
+    while (video.isConnected) {
+      const query = new URLSearchParams({retry: String(retry), audio_only: String(audioOnly)});
+      const endpoint = video.dataset.original + '/comment-preview?' + query;
+      const result = await api(endpoint, {method:'POST'});
+      if (!video.isConnected) return;
+      if (result.status === 'audio_only') {
+        status.textContent = '';
+        return;
+      }
+      if (result.status === 'ready') {
+        status.textContent = '';
+        const time = video.currentTime;
+        const playing = !video.paused && !video.ended;
+        video.addEventListener('loadedmetadata', () => {
+          if (time > 0 && time < video.duration) video.currentTime = time;
+          if (playing) video.play().catch(() => {});
+        }, {once:true});
+        video.src = result.url;
+        return;
+      }
+      if (result.status !== 'processing') throw new Error('无法转换此视频附件');
+      retry = false;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 8000);
+    }
+  } catch (error) {
+    status.textContent = error.message;
+    button.hidden = false;
+  } finally {
+    delete video.dataset.preparing;
+  }
+}
+
+for (const container of [$('#reviewComments'), $('#publicAssets')]) {
+  container.addEventListener('loadedmetadata', event => {
+    const video = event.target;
+    if (video.matches?.('.comment-attachment-video') && video.getAttribute('src') === video.dataset.original &&
+        !video.videoWidth) prepareCommentVideo(video);
+  }, true);
+  container.addEventListener('error', event => {
+    const video = event.target;
+    if (!video.matches?.('.comment-attachment-video')) return;
+    if (video.getAttribute('src') === video.dataset.original && [3, 4].includes(video.error?.code)) {
+      prepareCommentVideo(video);
+    } else {
+      $('.attachment-playback-status', video.parentElement).textContent = '视频暂时无法播放';
+      $('[data-retry-comment-video]', video.parentElement).hidden = false;
+    }
+  }, true);
+  container.addEventListener('click', event => {
+    const retry = event.target.closest('[data-retry-comment-video]');
+    if (!retry) return;
+    const video = $('video', retry.parentElement);
+    if (video.error?.code === 2) {
+      retry.hidden = true;
+      $('.attachment-playback-status', video.parentElement).textContent = '';
+      video.load();
+    } else {
+      prepareCommentVideo(video, true);
+    }
+  });
 }
 
 async function uploadCommentAttachment(url, file, uploadKey, shareAccessCode = '') {
@@ -4033,7 +4112,7 @@ function renderReviewComments() {
   const manager = ['owner', 'manager'].includes(state.currentAsset.access_role);
   const canComment = manager || ['editor', 'reviewer'].includes(state.currentAsset.access_role);
   const itemMarkup = (item, isReply = false) => {
-    const attachments = (item.attachments || []).map(commentAttachmentHtml).join('');
+    const attachments = (item.attachments || []).map(file => commentAttachmentHtml(file, true)).join('');
     const canDelete = canComment && !item.replies?.length && (manager || (state.user?.username && item.username === state.user.username));
     const jumpLabel = commentJumpLabel(item);
     return `<article class="review-comment${isReply ? ' comment-reply' : ''}${item.resolved ? ' resolved' : ''}" data-review-comment="${item.id}">
@@ -5122,12 +5201,13 @@ function publicWatermark(share) {
 
 function publicComments(asset, versionId, share) {
   confirmUploadedFiles(asset.comments || [], attachmentScope(share));
+  const attachment = file => commentAttachmentHtml(file, share.can_download && !share.file_watermark);
   return commentThreads(asset.comments || [], versionId).map(item => {
     const replyMarkup = item.replies.map(reply => `<article class="public-comment comment-reply"><b>${esc(reviewCommentAuthor(reply))}</b>
-      <p>${esc(reply.body)}</p>${(reply.attachments || []).map(commentAttachmentHtml).join('')}${share.can_comment ? commentUploadStatus(reply.id, attachmentScope(share)) : ''}</article>`).join('');
+      <p>${esc(reply.body)}</p>${(reply.attachments || []).map(attachment).join('')}${share.can_comment ? commentUploadStatus(reply.id, attachmentScope(share)) : ''}</article>`).join('');
     return `<article class="public-comment" data-public-review="${item.id}"><b>${esc(reviewCommentAuthor(item))}</b>
       ${item.time_start != null || item.x != null ? `<button type="button" class="secondary" data-jump-public-comment="${item.id}">${esc(commentJumpLabel(item))}</button>` : ''}
-      <p>${esc(item.body)}</p>${(item.attachments || []).map(commentAttachmentHtml).join('')}${share.can_comment ? commentUploadStatus(item.id, attachmentScope(share)) : ''}
+      <p>${esc(item.body)}</p>${(item.attachments || []).map(attachment).join('')}${share.can_comment ? commentUploadStatus(item.id, attachmentScope(share)) : ''}
       ${share.can_comment ? `<button type="button" class="secondary" data-reply-public="${item.id}">回复</button>` : ''}
       ${replyMarkup ? `<div class="review-comment-replies">${replyMarkup}</div>` : ''}
     </article>`;

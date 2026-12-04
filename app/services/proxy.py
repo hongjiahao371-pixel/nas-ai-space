@@ -66,24 +66,88 @@ def low_bitrate_path(source: Path, quality: str) -> Path:
     return source.with_name(f"{source.stem}-{quality}.mp4")
 
 
+def _render_low_bitrate(source: Path, output: Path, quality: str, input_format: str = "") -> None:
+    width, height, rate, buffer, audio_rate = LOW_BITRATE_PROFILES[quality]
+    input_options = ["-protocol_whitelist", "file", "-f", input_format] if input_format else []
+    _run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *input_options,
+        "-i", str(source), "-map", "0:v:0?" if input_format else "0:v:0", "-map", "0:a:0?",
+        "-vf", f"scale='min(iw,{width})':'min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "25",
+        "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", audio_rate, "-movflags", "+faststart", str(output),
+    ])
+
+
 def generate_low_bitrate_variants(source: Path, cancelled: Callable[[], bool]) -> None:
-    for quality, (width, height, rate, buffer, audio_rate) in LOW_BITRATE_PROFILES.items():
+    for quality in LOW_BITRATE_PROFILES:
         if cancelled():
             raise InterruptedError
         with tempfile.TemporaryDirectory(prefix=".quality-", dir=source.parent) as work:
             destination = low_bitrate_path(source, quality)
             temporary = Path(work) / destination.name
-            _run([
-                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
-                "-vf", f"scale='min(iw,{width})':'min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2",
-                "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "25",
-                "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", audio_rate, "-movflags", "+faststart", str(temporary),
-            ])
+            _render_low_bitrate(source, temporary, quality)
             if cancelled():
                 raise InterruptedError
             temporary.replace(destination)
+
+
+def comment_video_cache(settings: Settings, source: Path) -> Path:
+    return settings.cache_dir / "comment-video" / hashlib.sha256(source.name.encode()).hexdigest()
+
+
+def comment_video_revision(source: Path) -> str:
+    info = source.stat()
+    return f"{info.st_size}-{info.st_mtime_ns}"
+
+
+COMMENT_VIDEO_FORMATS = {
+    "video/quicktime": "mov", "video/mp4": "mov", "video/webm": "matroska", "video/x-matroska": "matroska",
+}
+
+
+@lru_cache(maxsize=128)
+def comment_is_audio_only(source: Path, revision: str, mime: str) -> bool:
+    # A browser may read only the audio track of a MOV with an unsupported picture codec.
+    try:
+        streams = subprocess.run([
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", COMMENT_VIDEO_FORMATS[mime],
+            "-show_entries", "stream=codec_type:stream_disposition=attached_pic", "-of", "json", str(source),
+        ], capture_output=True, timeout=12, check=True)
+        tracks = json.loads(streams.stdout)["streams"]
+        return (any(t.get("codec_type") == "audio" for t in tracks)
+                and not any(t.get("codec_type") == "video" and not t.get("disposition", {}).get("attached_pic")
+                            for t in tracks))
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def generate_comment_video(settings: Settings, db: Database, comment_id: int, name: str,
+                           revision: str, cancelled: Callable[[], bool]) -> None:
+    if not name or Path(name).name != name or name in {".", ".."}:
+        raise ValueError("不支持的视频附件")
+    source = settings.data_dir / "comment-attachments" / name
+    lookup = "SELECT mime FROM comment_attachments WHERE comment_id=? AND name=?"
+    row = db.fetchone(lookup, (comment_id, name))
+    input_format = COMMENT_VIDEO_FORMATS.get(row["mime"]) if row else None
+    if not input_format or comment_video_revision(source) != revision:
+        raise ValueError("视频附件已移除或更改")
+    directory = comment_video_cache(settings, source)
+    destination = directory / (revision + ".mp4")
+    if destination.is_file():
+        return
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".render-", dir=directory.parent) as work:
+        staged = Path(work) / "preview.mp4"
+        _render_low_bitrate(source, staged, "720p", input_format)
+        if cancelled():
+            raise InterruptedError
+        # Serialize publication with the comment deletion that removes this cache.
+        with db.transaction() as connection:
+            if not connection.execute(lookup, (comment_id, name)).fetchone() or comment_video_revision(source) != revision:
+                raise ValueError("视频附件已移除或更改")
+            directory.mkdir(exist_ok=True)
+            staged.replace(destination)
 
 
 def _run(command: list[str], timeout: int = 7200) -> None:

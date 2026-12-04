@@ -18,7 +18,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -231,6 +231,7 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     assert [(m.findtext("in"), m.findtext("out")) for m in sequence.findall("marker")] == [("37", "66")]
 
     verify_guest_attachment_retry(request, guest, aid, clip)
+    verify_attachment_playback(request, team, guest, pid, aid, vid, lib)
 
 
 def verify_guest_attachment_retry(request, page, asset_id, clip):
@@ -275,6 +276,44 @@ def verify_guest_attachment_retry(request, page, asset_id, clip):
     assert attempts == [frame.name, clip.name, clip.name]
     page.unroute("**/comments/*/attachments", interrupted)
     print("Review attachment retry: saved image receipt, interrupted video and reload recovery verified")
+
+
+def verify_attachment_playback(request, team, page, project_id, asset_id, version_id, lib):
+    source = lib / "camera.mov"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=192x108:r=25:d=2",
+        "-f", "lavfi", "-i", "sine=frequency=523:duration=2", "-c:a", "pcm_s16le", "-c:v", "prores_ks",
+        "-threads", "1", "-pix_fmt", "yuv422p10le", str(source),
+    ], check=True)
+    comment = request("POST", f"/api/assets/{asset_id}/comments", json={
+        "body": "Camera review clip", "version_id": version_id, "visibility": "external",
+    })
+    request("POST", f"/api/comments/{comment['id']}/attachments", headers={"X-Filename": source.name},
+            content=source.read_bytes())
+    page.reload()
+    video = page.locator(f'[data-public-review="{comment["id"]}"] video.comment-attachment-video')
+    expect(video).to_be_visible()
+    # Some Chromium builds accept the sound track even when they cannot display the picture.
+    expect(video).to_have_js_property("videoWidth", 192, timeout=45_000)
+    video.evaluate("async v => { v.muted=true; await v.play(); }")
+    video.evaluate("""async v => {
+        const limit = performance.now() + 5000;
+        while (v.currentTime < 0.12 && performance.now() < limit) await new Promise(r => setTimeout(r, 40));
+        if (v.currentTime < 0.12) throw Error('Comment video did not play');
+    }""")
+    video.evaluate("v => {v.pause(); v.currentTime=1.2}")
+    expect_position(video, 1.2)
+    expect(page.get_by_role("link", name="下载原附件")).to_have_count(0)
+    original = video.get_attribute("data-original")
+    assert page.request.get(urljoin(page.url, original)).body() == source.read_bytes()
+    assert page.request.get(urljoin(page.url, video.get_attribute("src")), headers={"Range": "bytes=0-63"}).status == 206
+    team.goto(urljoin(page.url, f"/#project?project={project_id}&asset={asset_id}"))
+    row = team.locator(f'[data-review-comment="{comment["id"]}"]')
+    with team.expect_download() as download:
+        row.get_by_role("link", name="下载原附件").click()
+    saved = download.value
+    assert saved.suggested_filename == source.name and Path(saved.path()).read_bytes() == source.read_bytes()
+    print("Comment attachment: ProRes picture, playback, seek, range and original download verified")
 
 
 def verify(c, base, lib, chrome):

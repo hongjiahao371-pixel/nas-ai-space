@@ -1190,6 +1190,10 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .attachment-reselect { position: relative; overflow: hidden; cursor: pointer; text-decoration: underline; }
 .attachment-reselect input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .attachment-reselect:focus-within { outline: 2px solid currentColor; }
+.comment-video-attachment { display: grid; justify-items: start; gap: 4px; max-width: 100%; }
+.comment-video-attachment video { width: min(220px, 100%); }
+.attachment-playback-status { color: var(--muted); font-size: var(--fs-xs); }
+.attachment-playback-status:empty { display: none; }
 .comment-attachment-link { color: var(--accent); font-size: var(--fs-xs); }
 .attachment-picker input[type=file] { display: block; max-width: 140px; margin-top: 4px; color: var(--muted-2); font-size: var(--fs-xs); }
 #reviewCommentForm { margin: 0 -14px -14px; padding: 12px 14px 14px; border-top: 1px solid var(--line-soft); background: var(--inset); }
