@@ -85,3 +85,25 @@ class BackupScheduleTests(unittest.TestCase):
                 self.assertEqual(len(list((root/'backups').glob('*.db'))), 1)
                 asyncio.run(task._run_automatic_backup(plan))
                 self.assertEqual(task.recovery.create.call_count, 2)
+
+    def test_idle_weekly_plan_waits_without_minute_database_reads(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock, patch
+        from app.services.tasks import TaskManager
+        instant = datetime.fromisoformat('2026-12-04T09:10:00+00:00')
+        plan = BackupSchedule(mode='calendar', timezone='UTC', weekdays=[1], start='12:00')
+        manager = Mock()
+        manager.stopping = False
+        manager.backup_schedule.return_value = plan
+        manager.backup_changed = asyncio.Event()
+        manager._run_automatic_backup = AsyncMock()
+        waits = []
+        async def observe_wait(coroutine, timeout):
+            coroutine.close()
+            waits.append(timeout)
+            raise asyncio.CancelledError
+        with patch('app.services.tasks.datetime') as clock, patch('app.services.tasks.asyncio.wait_for', observe_wait):
+            clock.now.return_value = instant
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(TaskManager._backup_loop(manager))
+        self.assertEqual(waits, [3600])

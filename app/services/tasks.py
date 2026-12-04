@@ -1108,7 +1108,13 @@ class TaskManager:
             try:
                 plan = self.backup_schedule()
                 await self._run_automatic_backup(plan)
-                delay = 60 - time.time() % 60 + 0.05 if plan.mode == 'calendar' else 3600
+                delay = 3600
+                if plan.mode == 'calendar':
+                    now = datetime.now(timezone.utc)
+                    upcoming = plan.next_after(now)
+                    if upcoming:
+                        # Sleep until a due time or a settings change; recheck the wall clock at least hourly.
+                        delay = min(delay, max(0.05, upcoming.timestamp() - now.timestamp() + 0.05))
             except Exception as exc:
                 self.maintenance_state['backup_error'] = f'{type(exc).__name__}: {exc}'[:1000]
                 logger.exception('Automatic backup failed')
