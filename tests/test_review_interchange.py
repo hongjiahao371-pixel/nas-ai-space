@@ -92,6 +92,43 @@ class ReviewInterchangeTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
                 export_review_markers([row | changes], "premiere", "00:00:00:00", False)
 
+    def test_edl_uses_each_original_timecode_in_a_mixed_project(self):
+        rows = [
+            self.row() | dict(title="25fps", frame_rate=25, source_timecode="02:00:59:00",
+                              time_start=37 / 25, time_end=66 / 25),
+            self.row() | dict(title="DF", version_id=2, frame_rate=30000 / 1001,
+                              source_timecode="01:00:59;00", time_start=37 * 1001 / 30000,
+                              time_end=66 * 1001 / 30000),
+        ]
+        data, _, _ = export_review_markers(rows, "edl", "00:00:00:00", False, source_timeline=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            expected = [("FCM: NON-DROP FRAME", "02:01:00:12", "02:01:01:16"),
+                        ("FCM: DROP FRAME", "01:01:00;09", "01:01:01;08")]
+            for name, tokens in zip(archive.namelist(), expected, strict=True):
+                content = archive.read(name).decode()
+                for token in (*tokens, "|D:29"):
+                    self.assertIn(token, content)
+
+    def test_fcpxml_source_timeline_keeps_asset_level_notes(self):
+        clip = self.row()
+        note = clip | dict(version_id=None, kind=None, source_timecode=None, time_start=None, time_end=None, body="几帧之外的意见")
+        data, _, _ = export_review_markers([clip, note], "fcpxml", "02:00:00:00", True, source_timeline=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            sequences = [ET.fromstring(archive.read(name)).find(".//sequence") for name in archive.namelist()]
+            self.assertEqual([s.get("tcStart") for s in sequences], ["600s", "0s"])
+            self.assertIn(note["body"], sequences[1].find(".//gap/marker").get("value"))
+
+    def test_source_timeline_requires_unambiguous_valid_timecode(self):
+        cases = [
+            {"source_timecode": None}, {"timecode_conflict": True},
+            {"source_timecode": "01:00:59;00", "frame_rate": 25},
+            {"source_timecode": "01:01:00;01", "frame_rate": 30000 / 1001},
+            {"source_timecode": "no-timecode"}, {"frame_rate": 240},
+        ]
+        for change in cases:
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "手动填写"):
+                export_review_markers([self.row() | change], "edl", "00:00:00:00", False, source_timeline=True)
+
     def test_edl_rejects_outside_markers_when_duration_is_known(self):
         row = self.row() | {"duration": 4, "time_start": 3, "time_end": 4}
         data, _, _ = export_review_markers([row], "edl", "01:00:00:00", False)

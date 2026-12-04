@@ -294,8 +294,30 @@ def _fcpxml(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     return b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + ET.tostring(root, encoding="utf-8")
 
 
+def _original_timeline(first: dict) -> tuple[str, bool]:
+    if first.get("kind") != "video":
+        # Project-wide FCPXML includes image and asset-level notes on separate gaps.
+        return "00:00:00:00", False
+    code = first.get("source_timecode")
+    try:
+        if first.get("timecode_conflict"):
+            raise ValueError("原片包含互相冲突的时间码")
+        if not isinstance(code, str) or not code or not first.get("frame_rate"):
+            raise ValueError("缺少原片时间码或帧率")
+        fps, base, ntsc = _rate(first["frame_rate"])
+        if abs(float(first["frame_rate"]) - float(fps)) > .012:
+            raise ValueError("原片帧率不适用于当前时间码格式")
+        is_drop = ";" in code
+        if is_drop and not (ntsc and base in {30, 60}):
+            raise ValueError("原片的丢帧标记与帧率不匹配")
+        _start_frame(code, base, base // 15 if is_drop else 0)
+    except ValueError as exc:
+        raise ValueError(f"《{first['title']}》版本 {first['version_number'] or 0}：{exc}。请核对素材，或选择手动填写时间线起点。") from exc
+    return code, is_drop
+
+
 def export_review_markers(
-    rows: list[dict], format: str, timecode: str, drop_frame: bool,
+    rows: list[dict], format: str, timecode: str, drop_frame: bool, *, source_timeline: bool = False,
 ) -> tuple[bytes, str, str]:
     groups = defaultdict(list)
     for row in rows:
@@ -307,8 +329,10 @@ def export_review_markers(
     suffix = {"premiere": ".xml", "edl": ".edl", "fcpxml": ".fcpxml"}[format]
     files = {}
     for (version_id, asset_id), group in groups.items():
-        title = re.sub(r"[^\w-]+", "-", group[0]["title"]).strip("-")[:100] or "review"
-        files[f"{title}-v{group[0]['version_number'] or 0}-{version_id or 'asset-' + str(asset_id)}{suffix}"] = build(group, timecode, drop_frame)
+        first = group[0]
+        title = re.sub(r"[^\w-]+", "-", first["title"]).strip("-")[:100] or "review"
+        start, is_drop = _original_timeline(first) if source_timeline else (timecode, drop_frame)
+        files[f"{title}-v{first['version_number'] or 0}-{version_id or 'asset-' + str(asset_id)}{suffix}"] = build(group, start, is_drop)
     if len(files) == 1:
         name, data = next(iter(files.items()))
         return data, name, "text/plain; charset=utf-8" if format == "edl" else "application/xml"
