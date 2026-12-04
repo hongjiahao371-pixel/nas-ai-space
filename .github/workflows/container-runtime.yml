@@ -44,6 +44,13 @@ jobs:
           mkdir -p restore-evidence
           python_bin=python3
           if [[ "${{ matrix.arch }}" == amd64 ]]; then
+            # Use the same Chinese font as the application image for readable browser evidence.
+            font_dir="$HOME/.local/share/fonts"
+            mkdir -p "$font_dir"
+            docker run --rm --network none --entrypoint sh nas-ai-space:test -ec \
+              'font=$(fc-match -f "%{file}" "WenQuanYi Zen Hei:lang=zh"); test -f "$font"; cat "$font"' \
+              > "$font_dir/nas-ai-wizard.ttc"
+            fc-cache "$font_dir"
             python3 -m venv "$RUNNER_TEMP/backup-wizard-venv"
             python_bin="$RUNNER_TEMP/backup-wizard-venv/bin/python"
             "$python_bin" -m pip install 'playwright>=1.50,<2'
