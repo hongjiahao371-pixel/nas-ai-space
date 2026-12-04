@@ -220,3 +220,5 @@ class BackupStore:
                 else:
                     target._insert(dest, name, row['created'], json.loads(row['metadata']),
                                    self._read(src, row), expected)
+                    # The UI reports bytes added when this backup was created on its original disk.
+                    dest.execute('UPDATE points SET added=? WHERE name=?', (row['added'], name))

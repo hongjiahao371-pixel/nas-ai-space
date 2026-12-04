@@ -37,6 +37,10 @@ class IncrementalBackupTests(unittest.TestCase):
         self.assertEqual(c['reused_bytes'], 19 * 16384)
         self.assertEqual(len(self.store.list()), 2)
         self.assertEqual(self.exported(self.store, b['name']), b''.join(change))
+        empty_disk = BackupStore(self.root / 'empty disk')
+        self.store.merge_into(empty_disk)
+        for copied, source in zip(empty_disk.list(), self.store.list(), strict=True):
+            self.assertEqual((copied['name'], copied['added_bytes']), (source['name'], source['added_bytes']))
         self.store.merge_into(destination)
         destination.merge_into(self.store)
         self.assertEqual(self.exported(self.store, a['name']), b''.join(self.blocks))
