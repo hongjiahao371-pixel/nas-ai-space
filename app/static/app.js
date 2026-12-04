@@ -4200,7 +4200,7 @@ async function refreshEditingProxy(sequence = ++editingProxySequence) {
     const rate=m?.original.fps.split('/').map(Number);
     const fps=rate?Number((rate[0]/(rate[1]||1)).toFixed(2)):0;
     $('#editingProxyStatus').textContent = m
-      ? `已校验 · ${fps} fps${m.original.timecode?.includes(';')?'（丢帧时间码）':''} · ${m.original.frames} 帧 · ${m.original.timecode || '原片无时间码'} · ${m.original.audio.map(a=>a.channels+' 声道').join(' / ') || '无音轨'} · ${fmtBytes(m.proxy_bytes)}`
+      ? `已校验 · ${fps} fps${m.original.timecode?.includes(';')?'（丢帧时间码）':''} · ${m.original.frames} 帧 · ${m.original.timecode || '原片无时间码'} · ${m.original.audio.map(a=>a.channels+' 声道').join(' / ') || '无音轨'} · ${fmtBytes(m.proxy_bytes)}${m.original.display_matrix ? ' · 已保留原片显示方向' : ''}`
       : active ? (info.task.message || '正在排队准备') : info.task?.status === 'failed' ? (info.task.error || '生成失败，可重试') : '尚未生成此分辨率的剪辑代理';
     if (active) setTimeout(()=>refreshEditingProxy(sequence), 2000);
   } catch (error) {
