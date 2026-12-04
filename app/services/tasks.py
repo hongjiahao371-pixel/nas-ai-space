@@ -26,7 +26,7 @@ from app.services.ingest import collect_project_inbox
 from app.services.local_ai import LocalAIClient
 from app.services.albums import analyze_events, analyze_places
 from app.services.organizer import analyze_duplicates, analyze_similar
-from app.services.proxy import generate_library_proxy, generate_look_preview, generate_proxy
+from app.services.proxy import generate_comment_video, generate_library_proxy, generate_look_preview, generate_proxy
 from app.services.productivity import ProductivityService
 from app.services.scanner import scan_library
 from app.services.share_cloud_cache import ShareCloudCache
@@ -160,6 +160,8 @@ class TaskManager:
             return task_type, tuple(sorted({int(value) for value in payload.get("file_ids", [])}))
         if task_type == "share_watermark":
             return task_type, payload.get("share_id"), payload.get("version_id"), payload.get("key")
+        if task_type == "comment_video_preview":
+            return task_type, payload["comment_id"], payload["name"], payload["revision"]
         if task_type == "library_media_proxy":
             return task_type, payload.get("file_id"), payload.get("source_revision")
         if task_type == "office_preview":
@@ -341,6 +343,13 @@ class TaskManager:
                         lambda: self.database.is_task_cancelled(task_id),
                     )
                     message = "剪辑代理已生成并完成媒体属性校验"
+                elif task["type"] == "comment_video_preview":
+                    payload = task["payload"]
+                    await asyncio.to_thread(
+                        generate_comment_video, self.settings, self.database, payload["comment_id"],
+                        payload["name"], payload["revision"], lambda: self.database.is_task_cancelled(task_id),
+                    )
+                    message = "评论视频播放预览已生成"
                 elif task["type"] == "library_media_proxy":
                     payload = task["payload"]
                     await asyncio.to_thread(

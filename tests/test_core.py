@@ -4889,6 +4889,38 @@ class PreviewSecurityTests(unittest.TestCase):
         self.assertEqual(len(detail["comments"]), 1)
         self.assertEqual(len(detail["comments"][0]["attachments"]), 1)
 
+    def test_comment_video_preview_follows_comment_lifetime_and_share(self) -> None:
+        from app.services.proxy import comment_video_cache, comment_video_revision
+
+        project, aid = self._shared_asset("comment-preview")
+        comment = self.client.post(f"/api/assets/{aid}/comments",
+                                   json={"body": "clip", "visibility": "external"}).json()
+        cid = comment["id"]
+        original = b"stored review attachment"
+        saved = self.client.post(f"/api/comments/{cid}/attachments", headers={"X-Filename": "review.mov"},
+                                 content=original).json()
+        source = settings.data_dir / "comment-attachments" / saved["name"]
+        cache = comment_video_cache(settings, source)
+        cache.mkdir(parents=True)
+        (cache / (comment_video_revision(source) + ".mp4")).write_bytes(b"cached review")
+        member = self.client.get(f"/api/assets/{aid}").json()["comments"][0]["attachments"][0]
+        self.assertEqual(self.client.get(member["url"]).content, original)
+        self.assertEqual(self.client.post(member["url"] + "/comment-preview").json()["url"], member["preview_url"])
+
+        share = self.client.post(f"/api/projects/{project}/shares",
+                                 json={"name": "Review clip", "asset_id": aid, "can_download": False}).json()
+        guest = self.client.post(f"/api/public/shares/{share['token']}", json={}).json()
+        clip = guest["assets"][0]["comments"][0]["attachments"][0]
+        self.assertEqual(self.client.get(clip["preview_url"]).content, b"cached review")
+        self.client.put(f"/api/shares/{share['id']}/enabled?enabled=false").raise_for_status()
+        self.assertEqual(self.client.get(clip["preview_url"]).status_code, 403)
+        self.assertEqual(self.client.post(clip["url"] + "/comment-preview").status_code, 403)
+        self.assertEqual(self.client.get(member["preview_url"]).status_code, 200)
+        self.client.delete(f"/api/comments/{cid}").raise_for_status()
+        self.assertFalse(cache.exists())
+        self.assertFalse(source.exists())
+        self.assertEqual(self.client.get(member["preview_url"]).status_code, 404)
+
     def test_comment_attachment_per_comment_limit(self) -> None:
         _, asset_id = self._shared_asset("attach-limit")
         comment = self.client.post(f"/api/assets/{asset_id}/comments", json={"body": "附件上限"})
