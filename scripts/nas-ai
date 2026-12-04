@@ -84,6 +84,7 @@ NAS AI Space 管理工具
   status     显示容器和应用健康状态
   logs       持续查看日志，可追加服务名
   backup     创建数据库与索引备份
+  backup-location PATH|--default  更换备份存储位置并保留恢复点
   restore    恢复完整恢复包；兼容旧版 SQLite 备份
   update     校验官方版本、备份并升级（Git 与压缩包安装均支持）
   rollback   恢复上次升级前的程序
@@ -179,6 +180,7 @@ profile_files() {
     *) die "未知硬件方案：$profile" ;;
   esac
   if [ "$(env_value NAS_AI_SEARCH_MODE)" = media ]; then printf '%s\n' compose.media.yml; fi
+  if [ -n "$(env_value NAS_AI_BACKUP_PATH)" ]; then printf '%s\n' compose.backups.yml; fi
   if [ "$(env_value NAS_AI_SEARCH_MEMORY_PROFILE)" = true ]; then
     printf '%s\n' compose.search-memory.yml
     if [ "$(env_value NAS_AI_SEARCH_MODE)" = media ]; then printf '%s\n' compose.search-media-memory.yml; fi
@@ -743,6 +745,7 @@ case "$command" in
   compose-exec) compose "$@" ;;
   rollback) python3 "$SCRIPT_DIR/manage.py" rollback ;;
   mode) python3 "$SCRIPT_DIR/manage.py" mode "$@" ;;
+  backup-location) python3 "$SCRIPT_DIR/manage.py" backup-location "$@" ;;
   download-proxy) python3 "$SCRIPT_DIR/manage.py" download-proxy "$@" ;;
   setup) setup_command "$@" ;;
   doctor) doctor_command ;;

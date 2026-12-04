@@ -60,13 +60,18 @@ class Wizard:
 
     def status(self):
         config = manage.configuration()
-        data = ROOT / config.get('NAS_AI_DATA_PATH', 'data')
+        directory_root = manage.backup_directory(config)
         backup_notice = ''
         backups = []
-        catalogs = [(data / 'backups/recovery', 'recovery-*.tar')]
+        catalogs = [(directory_root / 'recovery', 'recovery-*.tar')]
         if config.get('NAS_AI_SEARCH_MODE') != 'media':
-            catalogs.append((data / 'backups', 'nas-ai-space-*.db'))
+            catalogs.append((directory_root, 'nas-ai-space-*.db'))
         try:
+            if config.get('NAS_AI_BACKUP_PATH'):
+                try:
+                    directory_root.stat()
+                except FileNotFoundError:
+                    backup_notice = '备份位置不可用，请检查相应存储空间是否已挂载。'
             for directory, pattern in catalogs:
                 try:
                     backups.extend(sorted((p.name for p in directory.iterdir() if p.match(pattern)
@@ -82,7 +87,8 @@ class Wizard:
                 backup_notice = '当前账号无法读取备份目录，应用也未能提供列表。请检查应用是否启动以及部署账号的目录权限。'
         return {'configured': (ROOT / '.env').is_file(), 'busy': self.busy, 'result': self.result,
                 'logs': list(self.log), 'port': config.get('NAS_AI_PORT', '8766'),
-                'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': backups, 'backup_notice': backup_notice}
+                'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': backups, 'backup_notice': backup_notice,
+                'backup_path': str(directory_root), 'external_backup': bool(config.get('NAS_AI_BACKUP_PATH'))}
 
     def start(self, payload):
         if not isinstance(payload, dict):
@@ -113,6 +119,14 @@ class Wizard:
             commands = [['mode', payload['mode']]]
         elif action == 'network' and config:
             commands = [['download-proxy', manage.validate_proxy(str(payload.get('proxy', '')))]]
+        elif action == 'backup-location' and config:
+            if payload.get('default') is True:
+                commands = [['backup-location', '--default']]
+            else:
+                value = payload.get('folder')
+                if not isinstance(value, str) or not value or not Path(value).is_absolute():
+                    raise ValueError('请选择用于备份的存储空间或文件夹')
+                commands = [['backup-location', str(self.folder(value))]]
         elif action == 'restore' and config:
             name = str(payload.get('name', ''))
             if name not in self.status()['backups'] or payload.get('confirm') != '恢复':

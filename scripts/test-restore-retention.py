@@ -1,4 +1,5 @@
 """Run both installer restore paths on an isolated Docker project with retention set to one."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,9 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
+from http.server import ThreadingHTTPServer
 from urllib.request import ProxyHandler, Request, build_opener
 
 REPO = Path(__file__).resolve().parents[1]
@@ -30,7 +33,45 @@ def unused_port():
         return sock.getsockname()[1]
 
 
-def exercise(project, mode):
+def wizard_location(project, folder, reset):
+    from playwright.sync_api import expect, sync_playwright
+
+    spec = importlib.util.spec_from_file_location('restore_wizard', project/'scripts/setup-web.py')
+    wizard_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wizard_module)
+    wizard = wizard_module.Wizard([folder])
+    with ThreadingHTTPServer(('127.0.0.1', 0), wizard_module.handler_for(wizard)) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(executable_path=os.environ['NAS_AI_TEST_WIZARD_CHROME'])
+                page = browser.new_page(viewport={'width': 760, 'height': 900})
+                page.goto(f'http://127.0.0.1:{server.server_port}/#{wizard.token}')
+                panel = page.locator('#backupLocation')
+                panel.locator('summary').click()
+                if reset:
+                    panel.get_by_text('换回默认位置', exact=True).click()
+                else:
+                    panel.get_by_text('可用存储位置', exact=True).click()
+                    panel.get_by_role('button', name=folder.name, exact=True).click()
+                    expect(panel.locator('input')).to_have_value(str(folder))
+                    panel.get_by_text('使用这个位置', exact=True).click()
+                page.wait_for_function("document.querySelector('#result').textContent.length > 0", timeout=180000)
+                assert page.locator('#result').inner_text() == '操作完成', list(wizard.log)
+                assert bool(wizard.status()['external_backup']) != reset
+                assert page.locator('#currentBackup').inner_text() == wizard.status()['backup_path']
+                output = REPO/'restore-evidence'
+                output.mkdir(exist_ok=True)
+                panel.screenshot(path=str(output/f'{project.name}-{"default" if reset else "external"}.png'))
+                print('Browser completed backup location change:', project.name, 'default' if reset else 'external', flush=True)
+                browser.close()
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def exercise(project, mode, external):
     project.mkdir()
     name = 'restore-check-' + secrets.token_hex(5)
     key = secrets.token_hex(24)
@@ -42,6 +83,9 @@ def exercise(project, mode):
     for folder in ('media', 'uploads', 'recycle', 'custom data'):
         (project / folder).mkdir()
     shutil.copytree(REPO / 'scripts', project / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copyfile(REPO/'compose.backups.yml', project/'compose.backups.yml')
+    storage = project.parent / (project.name + ' backup disk')
+    storage.mkdir()
     control = project / 'scripts/nas-ai'
     (project / '.nas-ai-profile').write_text('cpu\n')
     config = {
@@ -59,10 +103,12 @@ def exercise(project, mode):
     app_env = {'NAS_AI_API_TOKEN': key, 'NAS_AI_QDRANT_URL': 'http://qdrant:6333',
                'NAS_AI_LOCAL_AI_URL': 'http://ollama:11434/v1', 'NAS_AI_DATA_DIR': '/app/data',
                'NAS_AI_MULTIMODAL_ENABLED': str(mode == 'media').lower(),
-               'NAS_AI_AUTOMATIC_BACKUP_ENABLED': 'false', 'NAS_AI_AUTOMATIC_BACKUP_RETENTION': '1',
+               'NAS_AI_AUTOMATIC_BACKUP_ENABLED': '${QA_SCHEDULED:-false}', 'NAS_AI_AUTOMATIC_BACKUP_RETENTION': '1',
                'NAS_AI_WATCH_ENABLED': 'false', 'NAS_AI_AUTO_INDEX_ENABLED': 'false'}
     app = {'image': 'nas-ai-space:test', 'environment': app_env,
            'ports': [f'127.0.0.1:{port}:8000'], 'volumes': ['${NAS_AI_DATA_PATH}:/app/data']}
+    if external:
+        app['user'] = f'{os.getuid()}:{os.getgid()}'
     services = {'app': app, 'ollama': {'image': image('ollama/ollama')},
                 'qdrant': {'image': image('qdrant/qdrant'), 'volumes': ['vectors:/qdrant/storage'],
                            'ports': [f'127.0.0.1:{vector_port}:6333'], 'healthcheck': {
@@ -73,6 +119,8 @@ def exercise(project, mode):
     if mode == 'media':
         worker = {'image': app['image'], 'environment': app_env, 'volumes': app['volumes'],
                   'command': ['python', '-m', 'app.services.multimodal_worker']}
+        if external:
+            worker['user'] = app['user']
         (project/'compose.media.yml').write_text(json.dumps({'services': {'multimodal-indexer': worker}}))
 
     def run(*args):
@@ -107,6 +155,23 @@ def exercise(project, mode):
             media_policy("service.set_policy({'paused':True,'batch_size':4})")
         first = request(base, '/api/operations/backups', {}, token=key)
         selected = first['recovery']['name'] if collections else first['name']
+        def verify_paths(left, right, relative):
+            test = ("from pathlib import Path; import sys,filecmp; p=Path(sys.argv[1]); "
+                    "assert filecmp.cmp(Path('/left')/p,Path('/right')/p,shallow=False)")
+            run('compose-exec','run','--rm','--no-deps','-v',str(left)+':/left:ro','-v',str(right)+':/right:ro',
+                '--entrypoint','python','app','-c',test,str(relative))
+        store = project/'custom data'/'backups'
+        if external:
+            if os.environ.get('NAS_AI_TEST_WIZARD_CHROME'):
+                wizard_location(project, storage, False)
+            else:
+                run('backup-location', str(storage))
+            stores = list(storage.glob('nas-ai-space-backups-*'))
+            assert len(stores) == 1
+            store = stores[0]
+            # The original point must also remain on the original disk, untouched.
+            relative = Path('recovery', selected) if collections else Path(selected)
+            verify_paths(project/'custom data'/'backups', store, relative)
         request(base, '/api/projects', {'name':'客户修订'}, token=user)
         for collection, dims in collections:
             request(vectors, '/collections/' + collection + '/points?wait=true',
@@ -126,16 +191,57 @@ def exercise(project, mode):
         # Read with the image user, including on hosts where app data is owner-only.
         inspection = """import glob,json,sqlite3,sys
 from pathlib import Path
-root=Path('/old/backups')
+root=Path('/old')
 assert not list(root.glob('.restore-input-*'))
 dbs=list(root.glob('nas-ai-space-*.db'));assert len(dbs)==1
 with sqlite3.connect(dbs[0].as_uri()+'?mode=ro&immutable=1',uri=True) as db:assert {x[0] for x in db.execute('SELECT name FROM projects')}=={'交付初稿','客户修订'}
 assert not list(root.glob(sys.argv[1])) and not list((root/'recovery').glob(sys.argv[1]))
 print('Safety backup retains both projects; selected backup rotated and staging cleaned.')
 """
-        run('compose-exec','run','--rm','--no-deps','-v',str(project/'custom data')+':/old:ro',
+        run('compose-exec','run','--rm','--no-deps','-v',str(store)+':/old:ro',
             '--entrypoint','python','app','-c',inspection,selected)
-        print(json.dumps({'mode':mode,'restored_projects':len(projects),'verified_vector_collections':len(collections),
+        if external:
+            # An actual scheduler cycle writes to the selected disk after its interval expires.
+            old = request(base, '/api/operations/backups', token=key)
+            with env.open('a') as f:
+                f.write('QA_SCHEDULED=true\n')
+            for kind, names in old.items():
+                for name_to_age in names:
+                    path = store / ('recovery' if kind == 'recovery' else '') / name_to_age
+                    os.utime(path, (1, 1))
+            run('compose-exec', 'up', '-d', '--no-deps', 'app')
+            for _ in range(125):
+                try:
+                    new = request(base, '/api/operations/backups', token=key)
+                    kinds = ['database', 'recovery'] if collections else ['database']
+                    if all(set(new[k]) - set(old[k]) for k in kinds):
+                        break
+                except OSError:
+                    pass
+                time.sleep(1)
+            else:
+                raise AssertionError('Scheduled backup did not create a new point on the chosen disk')
+            for kind in kinds:
+                relative_dir = Path('recovery') if kind == 'recovery' else Path()
+                filename, = set(new[kind]) - set(old[kind])
+                assert (store / relative_dir / filename).is_file()
+                assert not (project/'custom data'/'backups'/relative_dir/filename).exists()
+            # Reopen the app on the default path and locate the safety copy there, too.
+            safety = request(base, '/api/operations/backups', token=key)
+            safety_name = safety['recovery'][0] if collections else safety['database'][0]
+            assert safety_name != selected
+            if os.environ.get('NAS_AI_TEST_WIZARD_CHROME'):
+                wizard_location(project, storage, True)
+            else:
+                run('backup-location', '--default')
+            after = request(base, '/api/operations/backups', token=key)
+            assert safety_name in after['recovery' if collections else 'database'], after
+            current_data = project / 'custom data'
+            if collections:
+                current_data, = (project / '.nas-ai-restores').glob('*/data')
+            verify_paths(store, current_data/'backups', Path('recovery',safety_name) if collections else Path(safety_name))
+            assert [p['name'] for p in request(base,'/api/projects',token=user)] == ['交付初稿']
+        print(json.dumps({'mode':mode,'backup_disk':'changed and returned' if external else 'default','scheduled_on_new_disk':external,'restored_projects':len(projects),'verified_vector_collections':len(collections),
                           'media_policy_restored':bool(collections),'retention':1,'safety_copy':'verified'},ensure_ascii=False),flush=True)
     finally:
         subprocess.run(['bash',str(control),'compose-exec','down','-v','--remove-orphans'],cwd=project,check=False)
@@ -147,4 +253,6 @@ print('Safety backup retains both projects; selected backup rotated and staging 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='restore-retention-') as root:
         for mode in ('text', 'media'):
-            exercise(Path(root)/mode, mode)
+            for external in (False, True):
+                project = Path(root) / (mode + ('-external' if external else '-default'))
+                exercise(project, mode, external)
