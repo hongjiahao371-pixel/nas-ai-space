@@ -98,13 +98,24 @@ def exercise(project, mode):
             url = '/collections/' + collection
             request(vectors, url, {'vectors': {'size':dims, 'distance':'Cosine'}}, method='PUT')
             request(vectors, url + '/points?wait=true', {'points':[point(collection, dims, 0)]}, method='PUT')
+        # Previously indexed data must survive even with the model endpoint removed.
+        policy = ("from app.config import settings; from app.services.multimodal import MultimodalService; "
+                  "service=MultimodalService(settings); ")
+        def media_policy(code):
+            run('compose-exec','run','--rm','--no-deps','--entrypoint','python','app','-c',policy + code)
+        if collections:
+            media_policy("service.set_policy({'paused':True,'batch_size':4})")
         first = request(base, '/api/operations/backups', {}, token=key)
         selected = first['recovery']['name'] if collections else first['name']
         request(base, '/api/projects', {'name':'客户修订'}, token=user)
         for collection, dims in collections:
             request(vectors, '/collections/' + collection + '/points?wait=true',
                     {'points':[point(collection, dims, 1)]}, method='PUT')
+        if collections:
+            media_policy("service.set_policy({'paused':True,'batch_size':7})")
         run('restore', selected, '--yes')
+        if collections:
+            media_policy("assert service.policy()['batch_size']==4")
         projects = request(base, '/api/projects', token=user)
         assert [p['name'] for p in projects] == ['交付初稿'], projects
         for collection, dims in collections:
@@ -125,7 +136,7 @@ print('Safety backup retains both projects; selected backup rotated and staging 
         run('compose-exec','run','--rm','--no-deps','-v',str(project/'custom data')+':/old:ro',
             '--entrypoint','python','app','-c',inspection,selected)
         print(json.dumps({'mode':mode,'restored_projects':len(projects),'verified_vector_collections':len(collections),
-                          'retention':1,'safety_copy':'verified'},ensure_ascii=False),flush=True)
+                          'media_policy_restored':bool(collections),'retention':1,'safety_copy':'verified'},ensure_ascii=False),flush=True)
     finally:
         subprocess.run(['bash',str(control),'compose-exec','down','-v','--remove-orphans'],cwd=project,check=False)
         subprocess.run(['docker','volume','rm',name+'_original'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

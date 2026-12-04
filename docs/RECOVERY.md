@@ -16,7 +16,7 @@ python scripts/restore-recovery.py recovery-NAME.tar \
 
 A `--prefix restore_` option is available for isolated collection names. Use a fresh Qdrant instance for an actual appliance restoration, then point the stopped application at restored volumes and restore the original mounted media/uploads paths before startup. Do not replace databases underneath running services. Preserve the previous deployment and volumes until login, search, projects and index consistency have been checked.
 
-Recovery sets exclude original media, uploads (including artifact/comment attachments), recycle contents, generated clip files, models, executable runtime and `.env`. Preserve those with NAS volume snapshots or a backup suite. An archive alone is not complete appliance disaster recovery.
+Recovery sets exclude original media, uploads, review attachments stored in the application data directory under `comment-attachments/`, recycle contents, generated clip files, models, executable runtime and `.env`. Preserve those with NAS volume snapshots or a backup suite. An archive alone is not complete appliance disaster recovery.
 
 ## Optional external notifications
 
@@ -29,4 +29,4 @@ Configure `NAS_AI_NOTIFICATION_WEBHOOK_URL` in the private deployment environmen
 
 候选版在保存当前状态之前，先为所选备份建立独立引用，即使保留数量设为一份也能恢复较早状态。支持硬链接的文件系统共用原文件，不支持时会复制一份，需要相应可用空间。恢复失败且原备份已被清理时，会将所选文件放回备份目录；如果原名已被另一份备份占用，则以带 `-retry-` 的名称供重试。普通备份保留规则在后续轮换时继续生效。
 
-轻量数据库和完整索引恢复包均支持这一流程。原件和上传目录仍需单独做 NAS 备份。[Seek 备份范围](https://help.fnnas.com/articles/v1/seek/seek-backup)
+轻量数据库和完整索引恢复包均支持这一流程。完整模式即使暂时清空模型服务地址，也会备份已有的素材索引数据库和两个向量集合。原件和上传目录仍需单独做 NAS 备份。[Seek 备份范围](https://help.fnnas.com/articles/v1/seek/seek-backup)

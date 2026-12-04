@@ -56,19 +56,21 @@ class RecoveryService:
         self.directory.mkdir(parents=True,exist_ok=True);self.directory.chmod(0o700)
         name='recovery-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+os.urandom(3).hex()+'.tar'
         target=self.directory/name;partial=target.with_suffix('.part')
+        # Existing indexes still need recovery when their model endpoint is unconfigured.
+        include_media = self.settings.multimodal_enabled
         manifest={'schema':1,'created_at':datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                  'multimodal':self.multimodal.enabled,'collections':{},'files':{},
+                  'multimodal':include_media,'collections':{},'files':{},
                   'scope':'application metadata and both vector indexes; excludes original media, uploads, models and runtime'}
         try:
-            with self.multimodal.maintenance_lock() if self.multimodal.enabled else nullcontext():
+            with self.multimodal.maintenance_lock() if include_media else nullcontext():
                 with tempfile.TemporaryDirectory(dir=self.directory,prefix='.staging-') as tmp:
                     staging=Path(tmp)
                     self.database.backup(staging/'main.db')
-                    if self.multimodal.enabled and self.multimodal.state_path.exists():
+                    if include_media and self.multimodal.state_path.exists():
                         with sqlite3.connect('file:'+str(self.multimodal.state_path)+'?mode=ro',uri=True) as source:
                             with sqlite3.connect(staging/'multimodal.db') as dest:source.backup(dest)
                         verify_sqlite(staging/'multimodal.db')
-                    stores=[self.vectors]+([self.multimodal.vectors] if self.multimodal.enabled else [])
+                    stores=[self.vectors]+([self.multimodal.vectors] if include_media else [])
                     for index,store in enumerate(stores):
                         collection=store.settings.qdrant_collection
                         response=store._http().get(f'{store.settings.qdrant_url}/collections/{collection}',timeout=30)
