@@ -5417,7 +5417,6 @@ function renderPublicShare(data, append = false) {
     }
   }
   const pagination = data.pagination || { total: data.assets.length, offset: 0, has_more: false };
-  state.publicShareNextOffset = Number(pagination.offset || 0) + data.assets.length;
   state.publicShareHasMore = Boolean(pagination.has_more);
   $('#publicLoadMore').hidden = !state.publicShareHasMore;
   state.publicShareData = append && state.publicShareData
@@ -5425,27 +5424,65 @@ function renderPublicShare(data, append = false) {
     : data;
 }
 
+let publicShareRevision = 0;
+let publicShareRefreshing = false;
+
 async function loadPublicShare(accessCode = '', offset = 0, append = false) {
+  if (append && (publicShareRefreshing || !state.publicShareData)) return;
+  const revision = append ? publicShareRevision : ++publicShareRevision;
+  if (!append) publicShareRefreshing = true;
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
-  const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ access_code: accessCode, limit: 200, offset }),
-  });
-  if (response.status === 401) {
-    $('#publicAccessForm').hidden = false;
-    if (accessCode) toast('访问码错误', true);
-    return;
+  const loaded = !append && state.publicShareData ? state.publicShareNextOffset : 0;
+  const existing = new Set(append ? state.publicShareData.assets.map(item => item.id) : []);
+  const assets = new Map();
+  let next = offset;
+  let data;
+  try {
+    do {
+      const limit = next > offset && loaded > next ? Math.min(200, loaded - next) : 200;
+      const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ access_code: accessCode, limit, offset: next }),
+      });
+      if (revision !== publicShareRevision) return;
+      if (response.status === 401) {
+        $('#publicAccessForm').hidden = false;
+        $('#publicAssets').replaceChildren();
+        $('#publicLoadMore').hidden = true;
+        state.publicShareData = null;
+        if (accessCode) toast('访问码错误', true);
+        return;
+      }
+      if (!response.ok) {
+        let detail = '分享不存在或已过期';
+        try { detail = (await response.json()).detail || detail; } catch {}
+        if (revision !== publicShareRevision) return;
+        if (state.publicShareData && (response.status >= 500 || response.status === 429)) {
+          toast('暂时无法更新分享，请稍后重试', true);
+          return;
+        }
+        state.publicShareData = null;
+        $('#publicAssets').innerHTML = `<div class="empty-state"><b>${esc(detail)}</b></div>`;
+        $('#publicLoadMore').hidden = true;
+        return;
+      }
+      data = await response.json();
+      if (revision !== publicShareRevision) return;
+      for (const item of data.assets) {
+        if (!existing.has(item.id)) assets.set(item.id, item);
+      }
+      next += data.assets.length;
+    } while (data.assets.length && data.pagination?.has_more && next < loaded);
+    state.publicAccessCode = accessCode;
+    $('#publicAccessForm').hidden = true;
+    renderPublicShare({...data, assets: [...assets.values()]}, append);
+    state.publicShareNextOffset = next;
+  } catch (error) {
+    if (revision === publicShareRevision) toast(error.message || '暂时无法读取分享', true);
+  } finally {
+    if (!append && revision === publicShareRevision) publicShareRefreshing = false;
   }
-  if (!response.ok) {
-    let detail = '分享不存在或已过期';
-    try { detail = (await response.json()).detail || detail; } catch {}
-    $('#publicAssets').innerHTML = `<div class="empty-state"><b>${esc(detail)}</b></div>`;
-    return;
-  }
-  state.publicAccessCode = accessCode;
-  $('#publicAccessForm').hidden = true;
-  renderPublicShare(await response.json(), append);
 }
 
 function bootPublicShare() {

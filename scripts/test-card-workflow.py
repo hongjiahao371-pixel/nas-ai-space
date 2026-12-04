@@ -1,5 +1,6 @@
 """Check direct card editing against a real temporary project and a customer share."""
 import argparse
+import json
 import re
 import runpy
 import secrets
@@ -39,6 +40,35 @@ def fixture(client):
     api("PUT", f"/api/projects/{project}/members", json={"user_id":viewer["id"], "role":"viewer"})
     reader = api("POST", "/api/auth/login", json={"username":"card-viewer", "password":pwd})["token"]
     return api, owner, reader, project, target, other, folder
+
+
+def verify_paged_review_drafts(api, base, browser, project):
+    share = api("POST", f"/api/projects/{project}/shares", json={
+        "name": "分页审阅", "sort": "name", "visible_fields": ["rating"], "editable_fields": ["rating"],
+    })
+    page = browser.new_page()
+    # The real service honours a smaller page size so two assets exercise the boundary.
+    def one_per_page(route):
+        payload = route.request.post_data_json
+        route.continue_(post_data=json.dumps({**payload, "limit": 1}))
+
+    page.route(f"**/api/public/shares/{share['token']}", one_per_page)
+    page.goto(base + share["url"])
+    cards = page.locator(".public-asset")
+    expect(cards).to_have_count(1)
+    page.locator("#publicLoadMore").click()
+    expect(cards).to_have_count(2)
+    for i in range(2):
+        cards.nth(i).locator("textarea[name=body]").fill(f"草稿 {i}")
+    last = cards.last
+    last.locator(".public-field-editor summary").click()
+    last.locator("[data-public-edit] [name=rating]").select_option("2")
+    last.locator("[data-public-edit] button").click()
+    expect(last.locator(".public-visible-fields")).to_contain_text("2 / 5")
+    expect(cards).to_have_count(2)
+    for i in range(2):
+        expect(cards.nth(i).locator("textarea[name=body]")).to_have_value(f"草稿 {i}")
+    page.close()
 
 
 def verify(client, base, chromium, output):
@@ -166,6 +196,7 @@ def verify(client, base, chromium, output):
                 expect(items).not_to_contain_text("状态：")
             guest.close()
         assert api("GET", f"/api/assets/{other}")["rating"] == 0
+        verify_paged_review_drafts(api, base, browser, project)
         browser.close()
     print("Card workflow: 0–5 scores, custom/cleared status, comment count, selection, layout, viewer and customer verified.")
 
