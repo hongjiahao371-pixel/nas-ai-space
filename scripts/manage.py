@@ -359,6 +359,8 @@ def change_backup_location(parent):
     probe = ('from pathlib import Path; import sys,tempfile; p=Path(sys.argv[1]); '
              'p.mkdir(exist_ok=True,mode=0o700); tempfile.TemporaryFile(dir=p).close()')
     run(*helper, probe, destination)
+    if not previous:
+        run(*helper, 'from pathlib import Path; Path("/app/data/backups").mkdir(mode=0o700,exist_ok=True)')
     running = bool(run('compose-exec', 'ps', '--status', 'running', '-q', 'app', capture=True).stdout.strip())
     config_changed = False
     try:
@@ -447,6 +449,10 @@ def restore_bundle(name, identifier, held, config):
         run('compose-exec', 'run', '--rm', '--no-deps', '-v', str(held) + ':/source:ro',
             '-v', str(target) + ':/target', '-e', 'NAS_AI_DATA_DIR=/source', '--entrypoint', 'python',
             'app', 'scripts/restore-recovery.py', name, '--confirm', name, '--target', '/target', '--qdrant-url', 'http://qdrant:6333')
+        # Otherwise Docker creates a root-owned mount point hidden behind the external disk.
+        # When the user returns to this default location the app must be able to write here.
+        if config.get('NAS_AI_BACKUP_PATH'):
+            (target / 'backups').mkdir(mode=0o700)
         set_config({'NAS_AI_DATA_PATH': str(target)})
         checked_start()
     except Exception:

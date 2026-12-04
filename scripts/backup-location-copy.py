@@ -17,6 +17,8 @@ def checksum(path):
 
 def copy_points(source, target):
     # Use the app's UID, including for installations with owner-only directories.
+    if not source.is_dir():
+        raise ValueError('原备份位置不可用，请先重新连接原存储空间')
     target.mkdir(mode=0o700, exist_ok=True)
     files = []
     for subdir, suffix in [('', '.db'), ('recovery', '.tar')]:
