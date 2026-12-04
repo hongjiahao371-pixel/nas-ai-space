@@ -1,5 +1,8 @@
 """Hold the selected backup on its own volume while normal backup rotation runs."""
 import filecmp
+import json
+import tarfile
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -38,13 +41,31 @@ def restore_input(action, data, key, name):
     selected = data / relative
     held = root / relative
     if action == 'hold':
-        if not selected.is_file() or selected.is_symlink():
+        if selected.is_symlink():
             raise ValueError('选中的备份已经不可用，请重新选择')
         root.mkdir(mode=0o700)
         try:
             held.parent.mkdir(parents=True)
-            link_or_copy(selected, held)
-            if (data / sidecar).is_file():
+            if selected.is_file():
+                link_or_copy(selected, held)
+            elif (data / 'backups/incremental.sqlite3').is_file():
+                from app.services.backup_store import BackupStore
+                info = BackupStore(data / 'backups').export(name, held)
+                if info.get('verified'):
+                    if name.endswith('.tar'):
+                        with tarfile.open(held, 'r:') as bundle:
+                            manifest = bundle.extractfile('manifest.json')
+                            with manifest:
+                                record = json.load(manifest)
+                    else:
+                        record = {'bytes': held.stat().st_size, 'quick_check': 'ok',
+                                  'verified_at': datetime.now(timezone.utc).isoformat()}
+                    with (root / sidecar).open('x') as marker:
+                        os.fchmod(marker.fileno(), 0o600)
+                        json.dump(record, marker)
+            else:
+                raise ValueError('选中的备份已经不可用，请重新选择')
+            if (data / sidecar).is_file() and not (root / sidecar).exists():
                 link_or_copy(data / sidecar, root / sidecar)
         except Exception:
             shutil.rmtree(root)
@@ -59,6 +80,11 @@ def restore_input(action, data, key, name):
         if selected.exists() and not os.path.samefile(selected, held) and not filecmp.cmp(selected, held, shallow=False):
             destination = selected.with_name(selected.stem + '-retry-' + key + selected.suffix)
             marker = destination.with_suffix('.json' if name.endswith('.tar') else '.db.verified')
+        if not destination.exists() and (data / 'backups/incremental.sqlite3').exists():
+            from app.services.backup_store import BackupStore
+            if any(p['name'] == name for p in BackupStore(data / 'backups').list()):
+                shutil.rmtree(root)
+                return
         if not destination.exists():
             link_or_copy(held, destination)
             if (root / sidecar).is_file() and not marker.exists():

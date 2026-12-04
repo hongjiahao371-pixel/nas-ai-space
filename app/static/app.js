@@ -2049,6 +2049,11 @@ function openUserModal(user = null) {
   openModal($('#userModal'));
 }
 
+$('#backupExportPoint').addEventListener('change', event => {
+  event.target.dataset.expired = 'false';
+  $('#downloadSelectedBackup').disabled = !event.target.value;
+});
+
 async function loadOperations() {
   loadRecovery();
   if (!isAdmin()) return;
@@ -2058,6 +2063,30 @@ async function loadOperations() {
       api('/api/audit?limit=100'),
       api('/api/operations/vector-snapshots'),
     ]);
+    const incremental = data.backups.format === 'incremental';
+    const formatButton = $('#toggleBackupFormat');
+    formatButton.dataset.next = incremental ? 'full' : 'incremental';
+    formatButton.textContent = incremental ? '切换到完整文件备份' : '启用增量备份';
+    formatButton.disabled = false;
+    const points = data.backups.points;
+    const point = points[0];
+    const picker = $('#backupExportPoint');
+    const selected = picker.value;
+    const options = points.map((item, index) => new Option(
+      (index === 0 ? '最新 · ' : '') + new Date(item.mtime * 1000).toLocaleString('zh-CN') + ' · ' + fmtBytes(item.bytes), item.name));
+    const previous = points.some(item => item.name === selected);
+    const expired = (selected && !previous) || (!selected && picker.dataset.expired === 'true');
+    if (!points.length || expired) options.unshift(new Option(points.length ? '原恢复点已清理，请重新选择' : '尚无备份', ''));
+    picker.replaceChildren(...options);
+    picker.value = previous ? selected : expired ? '' : (point?.name || '');
+    picker.dataset.expired = String(Boolean(expired && points.length));
+    picker.disabled = !point;
+    $('#downloadSelectedBackup').disabled = !picker.value;
+    const latestUsage = point?.storage === 'incremental'
+      ? ` 上次数据库备份新增 ${fmtBytes(point.added_bytes)}，复用 ${fmtBytes(point.reused_bytes)}（按原始数据计）。` : '';
+    $('#backupFormatStatus').textContent = (incremental
+      ? '增量备份已启用。手动和定时备份共用已有数据块，可独立恢复每个保留点。'
+      : '当前按完整文件保存。启用增量备份后，只为不同的数据块增加存储。') + latestUsage;
     const healthy = data.database.quick_check === 'ok';
     $('#opsStatus').innerHTML = [
       statsCard('索引数据库', healthy ? '正常' : data.database.quick_check, fmtBytes(data.database.bytes), healthy ? 'check' : 'activity'),
@@ -5917,6 +5946,20 @@ document.addEventListener('click', async event => {
   }
   const editUser = event.target.closest('[data-edit-user]');
   if (editUser) return openUserModal(state.users.find(user => user.id === Number(editUser.dataset.editUser)));
+  const formatButton = event.target.closest('#toggleBackupFormat');
+  if (formatButton) {
+    formatButton.disabled = true;
+    try {
+      await api('/api/operations/backups/format/' + formatButton.dataset.next, {method: 'PUT'});
+      await loadOperations();
+    } catch (error) { toast(error.message, true); } finally { formatButton.disabled = false; }
+    return;
+  }
+  if (event.target.closest('#downloadSelectedBackup')) {
+    const name = $('#backupExportPoint').value;
+    if (!name) return;
+    return downloadAuthenticated('/api/operations/backups/' + encodeURIComponent(name) + '/download', name);
+  }
   if (event.target.closest('#createBackup')) {
     try {
       const backup = await api('/api/operations/backups', { method: 'POST' });
@@ -8664,7 +8707,7 @@ $('#clipForm').addEventListener('submit',async event=>{
 });
 async function loadRecovery(){
  if(!isAdmin())return;
- try{const data=await api('/api/operations/recovery');$('#externalNotifyStatus').textContent=data.notifications.configured?'外部通知已启用':'外部通知未配置';$('#recoveryList').innerHTML=data.items.length?data.items.map(item=>`<div class="snapshot-row"><span>${icon('backup')}</span><div><b>${esc(item.name)}</b><small>${fmtBytes(item.bytes)} · ${fmtTime(item.created_at)} · ${item.verified?'已校验':'需要校验'}</small></div><button class="secondary" data-recovery-verify="${esc(item.name)}">校验</button><button class="secondary" data-recovery-download="${esc(item.name)}">下载</button></div>`).join(''):'<div class="empty-state compact"><b>尚无完整恢复包</b><p>点击立即备份，或等待自动备份。</p></div>';}catch(error){toast(error.message,true)}
+ try{const data=await api('/api/operations/recovery');$('#externalNotifyStatus').textContent=data.notifications.configured?'外部通知已启用':'外部通知未配置';$('#recoveryList').innerHTML=data.items.length?data.items.map(item=>`<div class="snapshot-row"><span>${icon('backup')}</span><div><b>${esc(item.name)}</b><small>${fmtBytes(item.bytes)} · ${fmtTime(item.created_at)} · ${item.verified?'已校验':'需要校验'}</small></div><button class="secondary" data-recovery-verify="${esc(item.name)}">校验</button><button class="secondary" data-recovery-download="${esc(item.name)}">下载</button></div>`).join(''):(data.multimodal_enabled?'<div class="empty-state compact"><b>尚无完整恢复包</b><p>点击立即备份，或等待自动备份。</p></div>':'<p class="hint">轻量模式保存数据库。启用素材语义检索后，备份还会包含双索引恢复包。</p>');}catch(error){toast(error.message,true)}
 }
 
 

@@ -1736,6 +1736,9 @@ button.applied-project-tag::after { content: ' ×'; color: var(--muted); }
 
 /* ===== 阶段五（修复批量选择） ===== */
 .repair-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.backup-controls { flex-wrap: wrap; margin: 12px 0 8px; }
+.backup-controls label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.backup-panel #recoveryList { margin-top: 12px; }
 .repair-actions .repair-limit { min-width: 86px; }
 
 /* ===== 阶段六（控件一致性）：统一控件规格 =====

@@ -10,11 +10,14 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess
+import sqlite3
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location('nas_manage', ROOT / 'scripts/manage.py')
 manage = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(manage)
@@ -78,7 +81,14 @@ class Wizard:
                                            and not p.is_symlink() and p.is_file()), reverse=True))
                 except FileNotFoundError:
                     continue
-        except PermissionError:
+            if (directory_root / 'incremental.sqlite3').is_file():
+                from app.services.backup_store import BackupStore
+                store = BackupStore(directory_root)
+                incremental = store.list('recovery') if len(catalogs) == 1 else store.list()
+                backups = sorted(set(backups).union(p['name'] for p in incremental), reverse=True)
+        except ValueError as error:
+            backup_notice = str(error)
+        except (PermissionError, sqlite3.Error):
             try:
                 catalog = manage.request('/api/operations/backups', timeout=2)
                 backups = catalog['recovery'] + (catalog['database'] if len(catalogs) == 2 else [])

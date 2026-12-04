@@ -324,9 +324,9 @@ class VectorStore:
             for path in sorted(directory.glob("*.snapshot"), key=lambda item: item.stat().st_mtime, reverse=True)
         ]
 
-    def create_snapshot(self, retain: int = 3) -> dict[str, Any]:
+    def create_snapshot(self, retain: int = 3, *, directory: Path | None = None) -> dict[str, Any]:
         with self._snapshot_lock:
-            directory = self.settings.vector_backup_dir
+            directory = directory or self.settings.vector_backup_dir
             directory.mkdir(parents=True, exist_ok=True)
             collection = self.settings.qdrant_collection
             client = self._http()

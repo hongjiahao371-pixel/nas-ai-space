@@ -71,7 +71,7 @@ def wizard_location(project, folder, reset):
             thread.join()
 
 
-def exercise(project, mode, external):
+def exercise(project, mode, external, incremental=False):
     project.mkdir()
     name = 'restore-check-' + secrets.token_hex(5)
     key = secrets.token_hex(24)
@@ -86,6 +86,9 @@ def exercise(project, mode, external):
     shutil.copyfile(REPO/'compose.backups.yml', project/'compose.backups.yml')
     storage = project.parent / (project.name + ' backup disk')
     storage.mkdir()
+    module = project/'app/services/backup_store.py'
+    module.parent.mkdir(parents=True)
+    shutil.copyfile(REPO/'app/services/backup_store.py', module)
     control = project / 'scripts/nas-ai'
     (project / '.nas-ai-profile').write_text('cpu\n')
     config = {
@@ -153,11 +156,34 @@ def exercise(project, mode, external):
             run('compose-exec','run','--rm','--no-deps','--entrypoint','python','app','-c',policy + code)
         if collections:
             media_policy("service.set_policy({'paused':True,'batch_size':4})")
+        if incremental:
+            request(base, '/api/operations/backups/format/incremental', method='PUT', token=key)
+            baseline = request(base, '/api/operations/backups', {}, token=key)
         first = request(base, '/api/operations/backups', {}, token=key)
+        if incremental:
+            for initial, latest in [(baseline, first)] + ([(baseline['recovery'], first['recovery'])] if collections else []):
+                assert latest['storage'] == 'incremental' and latest['reused_bytes'] > 0
+                assert initial['name'] != latest['name']
+            catalog = request(base, '/api/operations/backups', token=key)
+            assert baseline['name'] not in catalog['database']
+            if collections:
+                assert baseline['recovery']['name'] not in catalog['recovery']
+                assert request(base, '/api/operations/recovery/'+first['recovery']['name']+'/verify', {}, token=key)['verified']
         selected = first['recovery']['name'] if collections else first['name']
         def verify_paths(left, right, relative):
             test = ("from pathlib import Path; import sys,filecmp; p=Path(sys.argv[1]); "
                     "assert filecmp.cmp(Path('/left')/p,Path('/right')/p,shallow=False)")
+            if incremental:
+                test = """from pathlib import Path
+from app.services.backup_store import BackupStore
+import filecmp,sys,tempfile
+name=Path(sys.argv[1]).name
+with tempfile.TemporaryDirectory() as tmp:
+    output=Path(tmp)
+    for side in ('left', 'right'):
+        BackupStore(Path('/')/side).export(name,output/side)
+    assert filecmp.cmp(output/'left',output/'right',shallow=False)
+"""
             run('compose-exec','run','--rm','--no-deps','-v',str(left)+':/left:ro','-v',str(right)+':/right:ro',
                 '--entrypoint','python','app','-c',test,str(relative))
         store = project/'custom data'/'backups'
@@ -193,7 +219,16 @@ def exercise(project, mode, external):
 from pathlib import Path
 root=Path('/old')
 assert not list(root.glob('.restore-input-*'))
-dbs=list(root.glob('nas-ai-space-*.db'));assert len(dbs)==1
+dbs=list(root.glob('nas-ai-space-*.db'))
+if (root/'incremental.sqlite3').exists():
+    from app.services.backup_store import BackupStore
+    import tempfile
+    tmp=tempfile.TemporaryDirectory()
+    contents=BackupStore(root)
+    assert sys.argv[1] not in {p['name'] for p in contents.list()}
+    items=contents.list('database');assert len(items)==1 and not dbs
+    dbs=[Path(tmp.name)/'restore.db'];contents.export(items[0]['name'],dbs[0])
+assert len(dbs)==1
 with sqlite3.connect(dbs[0].as_uri()+'?mode=ro&immutable=1',uri=True) as db:assert {x[0] for x in db.execute('SELECT name FROM projects')}=={'交付初稿','客户修订'}
 assert not list(root.glob(sys.argv[1])) and not list((root/'recovery').glob(sys.argv[1]))
 print('Safety backup retains both projects; selected backup rotated and staging cleaned.')
@@ -205,7 +240,11 @@ print('Safety backup retains both projects; selected backup rotated and staging 
             old = request(base, '/api/operations/backups', token=key)
             with env.open('a') as f:
                 f.write('QA_SCHEDULED=true\n')
-            for kind, names in old.items():
+            if incremental:
+                import sqlite3
+                with sqlite3.connect(store / 'incremental.sqlite3') as db:
+                    db.execute('UPDATE points SET created=1')
+            for kind, names in ({} if incremental else old).items():
                 for name_to_age in names:
                     path = store / ('recovery' if kind == 'recovery' else '') / name_to_age
                     os.utime(path, (1, 1))
@@ -224,7 +263,13 @@ print('Safety backup retains both projects; selected backup rotated and staging 
             for kind in kinds:
                 relative_dir = Path('recovery') if kind == 'recovery' else Path()
                 filename, = set(new[kind]) - set(old[kind])
-                assert (store / relative_dir / filename).is_file()
+                if incremental:
+                    import sqlite3
+                    with sqlite3.connect(store / 'incremental.sqlite3') as db:
+                        assert db.execute('SELECT count(*) FROM points WHERE name=?',(filename,)).fetchone()[0] == 1
+                    assert not (store / relative_dir / filename).exists()
+                else:
+                    assert (store / relative_dir / filename).is_file()
                 assert not (project/'custom data'/'backups'/relative_dir/filename).exists()
             # Reopen the app on the default path and locate the safety copy there, too.
             safety = request(base, '/api/operations/backups', token=key)
@@ -241,7 +286,7 @@ print('Safety backup retains both projects; selected backup rotated and staging 
                 current_data, = (project / '.nas-ai-restores').glob('*/data')
             verify_paths(store, current_data/'backups', Path('recovery',safety_name) if collections else Path(safety_name))
             assert [p['name'] for p in request(base,'/api/projects',token=user)] == ['交付初稿']
-        print(json.dumps({'mode':mode,'backup_disk':'changed and returned' if external else 'default','scheduled_on_new_disk':external,'restored_projects':len(projects),'verified_vector_collections':len(collections),
+        print(json.dumps({'mode':mode,'backup_disk':'changed and returned' if external else 'default','scheduled_on_new_disk':external,'incremental':incremental,'restored_projects':len(projects),'verified_vector_collections':len(collections),
                           'media_policy_restored':bool(collections),'retention':1,'safety_copy':'verified'},ensure_ascii=False),flush=True)
     finally:
         subprocess.run(['bash',str(control),'compose-exec','down','-v','--remove-orphans'],cwd=project,check=False)
@@ -256,3 +301,4 @@ if __name__ == '__main__':
             for external in (False, True):
                 project = Path(root) / (mode + ('-external' if external else '-default'))
                 exercise(project, mode, external)
+            exercise(Path(root)/(mode + '-incremental'), mode, True, incremental=True)
