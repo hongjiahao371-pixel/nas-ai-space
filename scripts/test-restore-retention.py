@@ -57,11 +57,15 @@ def wizard_location(project, folder, reset):
                     panel.get_by_text('可用存储位置', exact=True).click()
                     panel.get_by_role('button', name=folder.name, exact=True).click()
                     expect(panel.locator('input')).to_have_value(str(folder))
+                    expect(panel.locator('#targetBackupSpace')).to_contain_text('可用')
                     panel.get_by_text('使用这个位置', exact=True).click()
                 page.wait_for_function("document.querySelector('#result').textContent.length > 0", timeout=180000)
                 assert page.locator('#result').inner_text() == '操作完成', list(wizard.log)
                 assert bool(wizard.status()['external_backup']) != reset
                 assert page.locator('#currentBackup').inner_text() == wizard.status()['backup_path']
+                expect(panel.locator('#currentBackupSpace')).to_contain_text('可用')
+                space = wizard.status()['backup_space']
+                assert space['total'] == shutil.disk_usage(wizard.status()['backup_path']).total
                 output = REPO/'restore-evidence'
                 output.mkdir(exist_ok=True)
                 panel.screenshot(path=str(output/f'{project.name}-{"default" if reset else "external"}.png'))
