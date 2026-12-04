@@ -1041,35 +1041,14 @@ class TaskManager:
                 )
                 self.maintenance_state["last_pruned"] = pruned
                 if self.settings.automatic_backup_enabled:
-                    backup_directory = self.settings.data_dir / "backups"
-                    backup_directory.mkdir(parents=True, exist_ok=True)
-                    backups = sorted(
-                        backup_directory.glob("nas-ai-space-*.db"),
-                        key=lambda path: path.stat().st_mtime,
-                        reverse=True,
-                    )
-                    latest_age = time.time() - backups[0].stat().st_mtime if backups else float("inf")
-                    interval = self.settings.automatic_backup_interval_hours * 3600
-                    if latest_age >= interval:
-                        filename = Database.backup_filename()
-                        destination = backup_directory / filename
-                        await asyncio.to_thread(self.database.backup, destination)
-                        backups = sorted(
-                            backup_directory.glob("nas-ai-space-*.db"),
-                            key=lambda path: path.stat().st_mtime,
-                            reverse=True,
-                        )
-                        for path in backups[self.settings.automatic_backup_retention:]:
-                            path.unlink(missing_ok=True)
-                            path.with_suffix(path.suffix + ".verified").unlink(missing_ok=True)
-                        self.database.audit(
-                            "backup.automatic",
-                            "system",
-                            target_type="backup",
-                            target_id=filename,
-                            detail={"bytes": destination.stat().st_size},
-                        )
-                        self.maintenance_state["last_backup"] = filename
+                    from app.services.recovery import create_database_backup, database_points
+                    backups = await asyncio.to_thread(database_points, self.settings.data_dir / 'backups')
+                    latest_age = time.time() - backups[0]['mtime'] if backups else float('inf')
+                    if latest_age >= self.settings.automatic_backup_interval_hours * 3600:
+                        backup = await asyncio.to_thread(create_database_backup, self.database, self.settings)
+                        self.database.audit('backup.automatic', 'system', target_type='backup',
+                                            target_id=backup['name'], detail={'bytes': backup['bytes']})
+                        self.maintenance_state['last_backup'] = backup['name']
                 if self.settings.automatic_backup_enabled and self.settings.multimodal_enabled:
                     bundles=self.recovery.list()
                     interval=self.settings.automatic_backup_interval_hours*3600

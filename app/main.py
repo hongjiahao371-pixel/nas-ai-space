@@ -36,6 +36,8 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.database import Database, configure_database
 from app.security import hash_password, session_token, token_digest, verify_password
+from app.services.backup_store import BackupStore
+from app.services.recovery import create_database_backup, database_points
 from app.services.document_preview import document_preview, supports_document_preview
 from app.services.document_preview import LAYOUT_EXTENSIONS
 from app.services.office_preview import office_pdf_path
@@ -1596,6 +1598,7 @@ def _production_readiness() -> dict[str, Any]:
         "本地模型端点可用" if local_ai.get("reachable") else "一个或多个本地模型端点不可达",
         True,
     )
+    bundled_vector = False
     if settings.multimodal_enabled:
         mm=state.search.multimodal.status()
         mm_health=state.search.multimodal.health()
@@ -1607,6 +1610,7 @@ def _production_readiness() -> dict[str, Any]:
         add('multimodal_errors','warning' if mm.get('errors') else 'ok',f"{mm.get('errors',0)} 个素材失败，{mm.get('terminal_errors',0)} 个需要人工检查")
         bundles=state.tasks.recovery.list()
         fresh=bool(bundles and bundles[0].get('verified') and bundles[0]['age_seconds']<=max(48,settings.automatic_backup_interval_hours*2)*3600)
+        bundled_vector = fresh and settings.qdrant_collection in bundles[0].get('captured_collections', [])
         add('recovery_backup','ok' if fresh else 'warning',bundles[0]['name'] if fresh else '缺少新鲜、已校验的双索引恢复包')
     token_ok = len(settings.api_token) >= 32
     add(
@@ -1640,26 +1644,29 @@ def _production_readiness() -> dict[str, Any]:
         f"可用内存 {available / 1024**3:.1f} GiB，Swap 剩余 {free_swap / 1024**3:.1f} GiB",
     )
     backup_directory = settings.data_dir / "backups"
-    backups = sorted(backup_directory.glob("nas-ai-space-*.db"), key=lambda path: path.stat().st_mtime, reverse=True)
-    backup_age = time.time() - backups[0].stat().st_mtime if backups else None
+    backups = database_points(backup_directory)
+    backup_age = time.time() - backups[0]["mtime"] if backups else None
     backup_ok = backup_age is not None and backup_age <= max(48, settings.automatic_backup_interval_hours * 2) * 3600
     add(
         "backup",
         "ok" if backup_ok else "warning",
-        backups[0].name if backup_ok else "缺少 48 小时内的 SQLite 备份",
+        backups[0]["name"] if backup_ok else "缺少 48 小时内的 SQLite 备份",
     )
     vector_snapshots = state.vectors.list_snapshots()
-    add(
-        "vector_backup",
-        "ok" if vector_snapshots and time.time()-datetime.fromisoformat(vector_snapshots[0]['created_at']).timestamp()<=48*3600 else "warning",
-        vector_snapshots[0]["name"] if vector_snapshots and time.time()-datetime.fromisoformat(vector_snapshots[0]['created_at']).timestamp()<=48*3600 else "缺少48小时内的向量快照",
-    )
+    recent_snapshot = bool(vector_snapshots and
+        time.time() - datetime.fromisoformat(vector_snapshots[0]['created_at']).timestamp() <= 48 * 3600)
+    vector_detail = "缺少近期向量备份"
+    if recent_snapshot:
+        vector_detail = vector_snapshots[0]["name"]
+    elif bundled_vector:
+        vector_detail = "完整恢复包中已保存向量索引"
+    add("vector_backup", "ok" if recent_snapshot or bundled_vector else "warning", vector_detail)
     sensitive_paths = [
         settings.data_dir,
         backup_directory,
         settings.vector_backup_dir,
         settings.database_path,
-        *(backups[:1]),
+        *(backup_directory / (BackupStore.filename if p["storage"] == "incremental" else p["name"]) for p in backups[:1]),
         *[
             settings.vector_backup_dir / item["name"]
             for item in vector_snapshots[:1]
@@ -1677,8 +1684,7 @@ def _production_readiness() -> dict[str, Any]:
         True,
     )
     if backups:
-        marker = backups[0].with_suffix(backups[0].suffix + ".verified")
-        marker_ok = marker.is_file() and marker.stat().st_mtime >= backups[0].stat().st_mtime
+        marker_ok = backups[0]["verified"]
         add(
             "backup_verification",
             "ok" if marker_ok else "warning",
@@ -2091,7 +2097,8 @@ async def retry_caption_failures(principal:Auth):
 @app.get('/api/operations/recovery')
 def list_recovery(principal:Auth):
     _require_admin(principal)
-    return {'items':state.tasks.recovery.list(),'notifications':state.tasks.external_notifications.status()}
+    return {'items': state.tasks.recovery.list(), 'notifications': state.tasks.external_notifications.status(),
+            'multimodal_enabled': settings.multimodal_enabled}
 
 @app.post('/api/operations/recovery/{name}/verify')
 async def verify_recovery(name:str,principal:Auth):
@@ -2100,12 +2107,46 @@ async def verify_recovery(name:str,principal:Auth):
     except FileNotFoundError as exc:raise HTTPException(404,str(exc)) from exc
     except (ValueError,tarfile.TarError) as exc:raise HTTPException(409,str(exc)) from exc
 
-@app.get('/api/operations/recovery/{name}/download')
-def download_recovery(name:str,principal:Auth):
+def _recovery_download_path(name: str, principal: Auth):
     _require_admin(principal)
-    try:path=state.tasks.recovery._bundle(name)
-    except (FileNotFoundError,ValueError) as exc:raise HTTPException(404,str(exc)) from exc
-    return FileResponse(path,media_type='application/x-tar',filename=name)
+    try:
+        with state.tasks.recovery.open_bundle(name) as path:
+            yield path
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, tarfile.TarError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get('/api/operations/recovery/{name}/download')
+def download_recovery(name: str, path: Path = Depends(_recovery_download_path, scope='request')):
+    return FileResponse(path, media_type='application/x-tar', filename=name)
+
+
+def _database_download_path(name: str, principal: Auth):
+    _require_admin(principal)
+    if not re.fullmatch(r'nas-ai-space-[A-Za-z0-9-]+\.db', name):
+        raise HTTPException(404, '备份名称无效')
+    root = settings.data_dir / 'backups'
+    ordinary = root / name
+    if ordinary.is_file() and not ordinary.is_symlink():
+        yield ordinary
+        return
+    try:
+        with tempfile.TemporaryDirectory(dir=root, prefix='.export-') as tmp:
+            path = Path(tmp) / name
+            BackupStore(root).export(name, path)
+            yield path
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get('/api/operations/backups/{name}/download')
+def download_database_backup(name: str, path: Path = Depends(_database_download_path, scope='request')):
+    return FileResponse(path, media_type='application/octet-stream', filename=name)
+
 
 @app.post('/api/files/{file_id}/clips',status_code=202)
 async def create_clip(file_id:int,payload:ClipExportRequest,principal:Auth):
@@ -6433,7 +6474,7 @@ def face_thumbnail(face_id: int, principal: Auth) -> FileResponse:
 def operations_status(principal: Auth) -> dict[str, Any]:
     _require_admin(principal)
     backups = settings.data_dir / "backups"
-    backup_files = sorted(backups.glob("nas-ai-space-*.db"), reverse=True) if backups.exists() else []
+    backup_files = database_points(backups)
     database_bytes = sum(
         path.stat().st_size for path in (
             settings.database_path,
@@ -6456,8 +6497,10 @@ def operations_status(principal: Auth) -> dict[str, Any]:
         },
         "backups": {
             "count": len(backup_files),
-            "latest": backup_files[0].name if backup_files else "",
-            "latest_bytes": backup_files[0].stat().st_size if backup_files else 0,
+            "latest": backup_files[0]["name"] if backup_files else "",
+            "latest_bytes": backup_files[0]["bytes"] if backup_files else 0,
+            "format": "incremental" if state.database.get_setting("incremental_backups", False) is True else "full",
+            "points": backup_files,
         },
         "storage": {"total": disk.total, "used": disk.used, "free": disk.free},
         "tasks": task_stats,
@@ -6569,37 +6612,26 @@ async def repair_index_consistency(principal: Auth) -> dict[str, Any]:
 def list_backup_choices(principal: Auth) -> dict[str, list[str]]:
     _require_admin(principal)
     directory = settings.data_dir / "backups"
-    return {
-        kind: sorted((p.name for p in folder.glob(pattern) if not p.is_symlink() and p.is_file()), reverse=True)
-        for kind, folder, pattern in (("database", directory, "nas-ai-space-*.db"),
-                                      ("recovery", directory / "recovery", "recovery-*.tar"))
-    }
+    return {'database': [p['name'] for p in database_points(directory)],
+            'recovery': [p['name'] for p in state.tasks.recovery.list()]}
+
+
+@app.put('/api/operations/backups/format/{mode}')
+def set_backup_format(mode: Literal['full', 'incremental'], principal: Auth):
+    _require_admin(principal)
+    state.database.set_setting('incremental_backups', mode == 'incremental')
+    _audit(principal, 'backup.format', 'backup', mode, {})
+    return {'format': mode}
 
 
 @app.post("/api/operations/backups", status_code=201)
 async def create_backup(principal: Auth) -> dict[str, Any]:
     _require_admin(principal)
-    backup_directory = settings.data_dir / "backups"
-    filename = Database.backup_filename()
-    destination = backup_directory / filename
     async with state.tasks.quiesce():
-        await asyncio.to_thread(state.database.backup,destination)
-        recovery=await asyncio.to_thread(state.tasks.recovery.create) if settings.multimodal_enabled else None
-    old_backups = sorted(
-        backup_directory.glob("nas-ai-space-*.db"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )[settings.automatic_backup_retention:]
-    for path in old_backups:
-        path.unlink(missing_ok=True)
-        path.with_suffix(path.suffix + ".verified").unlink(missing_ok=True)
-    _audit(principal, "backup.create", "backup", filename, {"bytes": destination.stat().st_size})
-    return {
-        "name": filename,
-        "bytes": destination.stat().st_size,
-        "retained": settings.automatic_backup_retention,
-        "recovery": recovery,
-    }
+        point = await asyncio.to_thread(create_database_backup, state.database, settings)
+        recovery = await asyncio.to_thread(state.tasks.recovery.create) if settings.multimodal_enabled else None
+    _audit(principal, 'backup.create', 'backup', point['name'], {'bytes': point['bytes']})
+    return {**point, 'retained': settings.automatic_backup_retention, 'recovery': recovery}
 
 
 @app.post("/api/operations/database/compact")

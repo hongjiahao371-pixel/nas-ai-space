@@ -8,12 +8,13 @@ import sqlite3
 import tarfile
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime,timezone
 from pathlib import Path
 import httpx
 from app.database import Database
+from app.services.backup_store import BackupStore
 from app.services.multimodal import MultimodalService
 from app.services.vectors import VectorStore
 
@@ -31,39 +32,90 @@ def verify_sqlite(path):
             raise ValueError('备份数据库完整性校验失败')
 
 
+def database_points(directory):
+    items = {p['name']: p for p in BackupStore(directory).list('database')}
+    for path in directory.glob('nas-ai-space-*.db'):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            stat = path.stat()
+            marker = path.with_suffix('.db.verified')
+            verified = marker.is_file() and marker.stat().st_mtime >= stat.st_mtime
+        except FileNotFoundError:
+            continue
+        items[path.name] = {'name': path.name, 'bytes': stat.st_size, 'mtime': stat.st_mtime,
+                            'verified': verified, 'storage': 'full'}
+    return sorted(items.values(), key=lambda point: (point['mtime'], point['name']), reverse=True)
+
+
+def prune_points(directory, store, expired, sidecar_suffix):
+    store.remove([p['name'] for p in expired])
+    for p in expired:
+        path = directory / p['name']
+        path.unlink(missing_ok=True)
+        path.with_suffix(sidecar_suffix).unlink(missing_ok=True)
+
+
+def create_database_backup(database, settings):
+    root = settings.data_dir / 'backups'
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    store = BackupStore(root)
+    name = Database.backup_filename()
+    retain = settings.automatic_backup_retention
+    if database.get_setting('incremental_backups', False) is True:
+        with tempfile.TemporaryDirectory(dir=settings.data_dir, prefix='.capture-') as temporary:
+            path = Path(temporary) / name
+            database.backup(path)
+            info = store.save(name, {'verified': True}, store.file_blocks(path), retain)
+    else:
+        path = root / name
+        database.backup(path)
+        info = {'name': name, 'bytes': path.stat().st_size, 'verified': True, 'storage': 'full'}
+    prune_points(root, store, database_points(root)[retain:], '.db.verified')
+    return info
+
+
 class RecoveryService:
     def __init__(self,database,settings,vectors=None,multimodal=None):
         self.database=database;self.settings=settings
         self.vectors=vectors or VectorStore(settings)
         self.multimodal=multimodal or MultimodalService(settings)
         self.directory=settings.data_dir/'backups'/'recovery'
+        self.store = BackupStore(self.directory.parent)
 
     def list(self):
-        if not self.directory.exists():return []
-        items=[]
-        for p in sorted(self.directory.glob('recovery-*.tar'),key=lambda x:x.stat().st_mtime,reverse=True):
+        items = {p['name']: p for p in self.store.list('recovery')}
+        for p in self.directory.glob('recovery-*.tar'):
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                stat = p.stat()
+            except FileNotFoundError:
+                continue
             manifest_path=p.with_suffix('.json')
             try:
                 manifest=json.loads(manifest_path.read_text())
-                items.append({'name':p.name,'bytes':p.stat().st_size,'created_at':manifest['created_at'],
-                              'collections':list(manifest['collections']),'multimodal':bool(manifest.get('multimodal')),
-                              'age_seconds':round(time.time()-p.stat().st_mtime),'verified':bool(manifest.get('verified_at'))})
-            except (OSError,ValueError,KeyError):
-                items.append({'name':p.name,'bytes':p.stat().st_size,'verified':False,'age_seconds':round(time.time()-p.stat().st_mtime)})
-        return items
+                details = {'created_at': manifest['created_at'], 'collections': list(manifest['collections']),
+                           'multimodal': bool(manifest.get('multimodal')), 'verified': bool(manifest.get('verified_at'))}
+            except (OSError, ValueError, KeyError):
+                details = {'verified': False}
+            items[p.name] = {**details, 'name': p.name, 'storage': 'full', 'mtime': stat.st_mtime,
+                             'bytes': stat.st_size, 'age_seconds': round(time.time() - stat.st_mtime)}
+        return sorted(items.values(), key=lambda item: (item['mtime'], item['name']), reverse=True)
 
     def create(self):
         self.directory.mkdir(parents=True,exist_ok=True);self.directory.chmod(0o700)
         name='recovery-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+os.urandom(3).hex()+'.tar'
         target=self.directory/name;partial=target.with_suffix('.part')
         # Existing indexes still need recovery when their model endpoint is unconfigured.
+        incremental = self.database.get_setting('incremental_backups', False) is True
         include_media = self.settings.multimodal_enabled
         manifest={'schema':1,'created_at':datetime.now(timezone.utc).isoformat(timespec='seconds'),
                   'multimodal':include_media,'collections':{},'files':{},
                   'scope':'application metadata and both vector indexes; excludes original media, uploads, models and runtime'}
         try:
             with self.multimodal.maintenance_lock() if include_media else nullcontext():
-                with tempfile.TemporaryDirectory(dir=self.directory,prefix='.staging-') as tmp:
+                with tempfile.TemporaryDirectory(dir=self.settings.data_dir if incremental else self.directory,prefix='.staging-') as tmp:
                     staging=Path(tmp)
                     self.database.backup(staging/'main.db')
                     if include_media and self.multimodal.state_path.exists():
@@ -77,9 +129,13 @@ class RecoveryService:
                         if response.status_code==404:
                             manifest['collections'][collection]={'absent':True};continue
                         response.raise_for_status();info=response.json()['result']
-                        snapshot=store.create_snapshot(self.settings.automatic_backup_retention)
+                        snapshot_dir = staging/'snapshots'/str(index) if incremental else store.settings.vector_backup_dir
+                        if incremental:
+                            snapshot = store.create_snapshot(1, directory=snapshot_dir)
+                        else:
+                            snapshot = store.create_snapshot(self.settings.automatic_backup_retention)
                         file_name=f'vectors-{index}.snapshot'
-                        source_snapshot=store.settings.vector_backup_dir/snapshot['name']
+                        source_snapshot=snapshot_dir/snapshot['name']
                         # Snapshots are immutable. A same-filesystem hard link
                         # avoids copying the whole index before archiving it.
                         try:os.link(source_snapshot,staging/file_name)
@@ -91,15 +147,24 @@ class RecoveryService:
                             manifest['files'][p.name]={'bytes':p.stat().st_size,'sha256':digest(p)}
                     manifest['verified_at']=datetime.now(timezone.utc).isoformat(timespec='seconds')
                     (staging/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False))
-                    with tarfile.open(partial,'w') as archive:
-                        for file_name in ['manifest.json',*manifest['files']]:
-                            archive.add(staging/file_name,arcname=file_name,recursive=False)
-                    partial.chmod(0o600);partial.replace(target)
-                    sidecar=target.with_suffix('.json');sidecar.write_text(json.dumps(manifest,ensure_ascii=False));sidecar.chmod(0o600)
-            for old in self.list()[self.settings.automatic_backup_retention:]:
-                (self.directory/old['name']).unlink(missing_ok=True)
-                (self.directory/old['name']).with_suffix('.json').unlink(missing_ok=True)
-            return self.list()[0]
+                    members = ['manifest.json', *manifest['files']]
+                    if incremental:
+                        metadata = {'created_at': manifest['created_at'], 'verified': True,
+                                    'collections': list(manifest['collections']), 'multimodal': include_media,
+                                    'captured_collections': [key for key, spec in manifest['collections'].items()
+                                                             if not spec.get('absent')]}
+                        self.store.save(name, metadata, self.store.archive_blocks(staging, members),
+                                        self.settings.automatic_backup_retention)
+                    else:
+                        with tarfile.open(partial, 'w') as archive:
+                            for file_name in members:
+                                archive.add(staging/file_name, arcname=file_name, recursive=False)
+                        partial.chmod(0o600)
+                        partial.replace(target)
+                        sidecar=target.with_suffix('.json');sidecar.write_text(json.dumps(manifest,ensure_ascii=False));sidecar.chmod(0o600)
+            points = self.list()
+            prune_points(self.directory, self.store, points[self.settings.automatic_backup_retention:], '.json')
+            return next(point for point in points if point['name'] == name)
         except Exception:
             partial.unlink(missing_ok=True)
             raise
@@ -110,6 +175,20 @@ class RecoveryService:
         p=self.directory/name
         if not p.is_file():raise FileNotFoundError('恢复包不存在')
         return p
+
+    @contextmanager
+    def open_bundle(self, name, scratch=None):
+        try:
+            path = self._bundle(name)
+        except FileNotFoundError:
+            if not self.store.path.is_file():
+                raise
+            with tempfile.TemporaryDirectory(dir=scratch or self.settings.data_dir, prefix='.export-') as tmp:
+                path = Path(tmp) / name
+                self.store.export(name, path)
+                yield path
+        else:
+            yield path
 
     @staticmethod
     def _manifest(archive):
@@ -129,7 +208,7 @@ class RecoveryService:
         return manifest,members
 
     def unpack_verified(self,name,directory):
-        with tarfile.open(self._bundle(name),'r') as archive:
+        with self.open_bundle(name, directory) as path, tarfile.open(path,'r') as archive:
             manifest,members=self._manifest(archive)
             for m in members:
                 if m.name=='manifest.json':continue
@@ -148,7 +227,7 @@ class RecoveryService:
         # The container's /tmp can be a 256 MiB tmpfs, smaller than a recovery
         # bundle. Stream snapshot hashes; only SQLite files require disk copies.
         self.directory.mkdir(parents=True,exist_ok=True)
-        with tarfile.open(self._bundle(name),'r') as archive, tempfile.TemporaryDirectory(
+        with self.open_bundle(name) as path, tarfile.open(path,'r') as archive, tempfile.TemporaryDirectory(
                 dir=self.directory,prefix='.verify-') as tmp:
             manifest,members=self._manifest(archive)
             for member in members:
