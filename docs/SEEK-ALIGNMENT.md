@@ -128,4 +128,4 @@ X 作品采集按正文自身时间链接匹配，排除引用／推荐媒体，
 
 ### 素材版本快捷操作
 
-项目卡片右键支持添加版本，详情页支持本机上传或选已有文件。版本管理支持鼠标、触摸拖动及上下移按钮。[官方版本说明](https://help.fnnas.com/articles/v1/seek/seek-add-version) · [逐项验收](ACCEPTANCE-v1.14.4.md)
+项目卡片右键支持添加版本，详情页支持本机上传或选已有文件。候选版还支持把本机修订文件直接拖到目标卡片，确认前可取消，提交回执丢失后可重试。[桌面浏览器验收](ACCEPTANCE-local-version-drop.md) 版本管理支持鼠标、触摸拖动及上下移按钮。[官方版本说明](https://help.fnnas.com/articles/v1/seek/seek-add-version) · [逐项验收](ACCEPTANCE-v1.14.4.md)

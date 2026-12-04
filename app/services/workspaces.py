@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -554,12 +555,24 @@ class WorkspaceService:
         label: str,
         notes: str,
         user_id: int | None,
+        request_key: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.database.transaction() as connection:
             asset = connection.execute("SELECT project_id FROM assets WHERE id = ?", (asset_id,)).fetchone()
             if not asset:
                 raise ValueError("素材不存在")
+            if request_key:
+                payload = json.dumps([file["id"], label.strip(), notes.strip(), user_id])
+                payload_hash = hashlib.sha256(payload.encode()).digest()
+                saved = connection.execute(
+                    "SELECT version_id, payload_hash FROM asset_version_submissions WHERE asset_id = ? AND request_key = ?",
+                    (asset_id, request_key),
+                ).fetchone()
+                if saved:
+                    if saved["payload_hash"] != payload_hash:
+                        raise ValueError("上一次添加已完成，请在版本列表核对后再编辑或添加")
+                    return {**self.version(saved["version_id"]), "replayed": True}
             current = connection.execute(
                 "SELECT COALESCE(MAX(version_number), 0) AS number FROM asset_versions WHERE asset_id = ?",
                 (asset_id,),
@@ -582,6 +595,11 @@ class WorkspaceService:
                 ),
             )
             version_id = int(cursor.lastrowid)
+            if request_key:
+                connection.execute(
+                    "INSERT INTO asset_version_submissions(asset_id, request_key, payload_hash, version_id) VALUES (?, ?, ?, ?)",
+                    (asset_id, request_key, payload_hash, version_id),
+                )
             connection.execute(
                 "UPDATE assets SET cover_version_id = ?, updated_at = ? WHERE id = ?",
                 (version_id, now, asset_id),

@@ -822,6 +822,11 @@ main { grid-column: 2; min-width: 0; }
 .modal-card label { color: var(--muted); font-size: var(--fs-sm); }
 .modal-card input:not([type="checkbox"]):not([type="radio"]) { display: block; width: 100%; height: 40px; margin-top: 7px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; outline: 0; background: var(--field); color: var(--text); font-size: var(--fs-md); }
 .modal-card .form-hint { margin-top: -3px; color: var(--muted-2); font-size: var(--fs-xs); line-height: 1.55; }
+#versionForm .version-fields { display: contents; }
+#versionModalTitle, #versionFileSelection { overflow-wrap: anywhere; }
+#versionPickerResults:empty { display: none; }
+#versionLibraryPicker summary { cursor: pointer; color: var(--accent-ink); font-size: var(--fs-sm); }
+#versionLibraryPicker .version-picker-search { margin: 10px 0; }
 .modal-card form .primary { margin-top: 3px; }
 .file-modal-card { width: min(1180px, 96vw); height: min(760px, 92vh); padding: 0; overflow: hidden; }
 .file-modal-card .modal-close { z-index: 6; top: 14px; right: 16px; background: rgba(9,12,17,.78); color: #e4edfc; }
@@ -996,8 +1001,13 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .project-asset-check input { width: 15px; height: 15px; cursor: pointer; }
 .asset-drag-handle { position: absolute; z-index: 2; left: 41px; bottom: 6px; width: 30px; height: 30px; padding: 0; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--panel); color: var(--muted); cursor: grab; }
 .asset-drag-handle:active { cursor: grabbing; }
-.asset-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
+.asset-drop-target, .local-version-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (pointer: coarse) { .asset-drag-handle { display: none; } }
+.local-version-target::after {
+  content: "松开以添加新版本"; position: absolute; inset: auto 6px 6px; padding: 6px 9px;
+  border-radius: var(--radius-sm); background: var(--accent); color: #fff;
+  font-size: var(--fs-sm); text-align: center; pointer-events: none;
+}
 .project-grid-selectable .asset-card .project-asset-tags { display: flex; gap: 4px; margin-top: 6px; overflow: hidden; }
 .project-asset-tags span { flex: 0 1 auto; min-width: 0; padding: 2px 5px; border-radius: 5px; background: var(--chip); color: var(--text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); }
 .project-selection-box { position: fixed; z-index: 60; pointer-events: none; border: 1px solid var(--accent); background: var(--accent-soft); }

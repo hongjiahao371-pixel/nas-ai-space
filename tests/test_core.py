@@ -3548,6 +3548,29 @@ class APITests(unittest.TestCase):
         self.assertIsNone(updated["folder_id"])
         self.assertEqual(updated["tags"], ["保留"])
 
+    def test_version_submission_can_be_retried_without_replacing_a_later_cover(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        project = state.workspaces.create_project("版本回执", "", "#123456", None)
+        file = self.client.post("/api/uploads", content=b"cut", headers={"X-Filename": "cut.txt"}).json()["file"]
+        asset = state.workspaces.create_asset(project["id"], file, None, "原件", None)
+        url = f"/api/assets/{asset['id']}/versions"
+        payload = {"file_id": file["id"], "label": "复核", "notes": "调色", "request_key": "f" * 32}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: self.client.post(url, json=payload), range(2)))
+        self.assertEqual([r.status_code for r in responses], [201, 201])
+        saved, other = (r.json() for r in responses)
+        self.assertEqual(saved["id"], other["id"])
+        self.assertEqual(sum(bool(v.get("replayed")) for v in (saved, other)), 1)
+        latest = self.client.post(url, json={"file_id": file["id"]}).json()
+        self.assertEqual(latest["version_number"], 3)
+        self.assertEqual(self.client.post(url, json=payload).json()["id"], saved["id"])
+        self.assertEqual(self.client.post(url, json=payload | {"notes": "不同意见"}).status_code, 409)
+        self.assertEqual(self.client.post(url, json=payload | {"request_key": "bad"}).status_code, 422)
+        detail = state.workspaces.asset_detail(asset["id"])
+        self.assertEqual(detail["cover_version_id"], latest["id"])
+        self.assertEqual(len(detail["versions"]), 3)
+
     def test_reordering_versions_rejects_a_stale_order_without_changing_cover(self) -> None:
         project = state.workspaces.create_project("版本排序", "", "#123456", None)
         uploaded = self.client.post("/api/uploads", content=b"sample", headers={"X-Filename": "order.txt"})

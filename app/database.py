@@ -528,6 +528,14 @@ CREATE TABLE IF NOT EXISTS asset_versions (
     UNIQUE(asset_id, version_number)
 );
 
+CREATE TABLE IF NOT EXISTS asset_version_submissions (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    request_key TEXT NOT NULL,
+    payload_hash BLOB NOT NULL,
+    version_id INTEGER NOT NULL UNIQUE REFERENCES asset_versions(id) ON DELETE CASCADE,
+    PRIMARY KEY (asset_id, request_key)
+);
+
 CREATE TABLE IF NOT EXISTS file_colors (
     file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
     mtime_ns INTEGER NOT NULL,
