@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=119">
+  <link rel="stylesheet" href="/assets/styles.css?v=120">
 </head>
 <body>
   <div class="app-shell">
@@ -881,6 +881,6 @@
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
 <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=119"></script>
+  <script src="/assets/app.js?v=120"></script>
 </body>
 </html>

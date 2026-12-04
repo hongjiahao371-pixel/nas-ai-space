@@ -14,3 +14,5 @@
 可用 Node.js 执行 `node scripts/test-design-models.mjs`，复测带变换的标注位置、箭头顶点、缺块处理、公差解析和早期 DWG 的块名关联。公开参考图包括 [LibreDWG R2.6](https://github.com/LibreDWG/libredwg/blob/f5b9df0a71bbc3b8b9c3fbef86090923a8e09813/test/test-data/r2.6/dim.dwg)、[LibreDWG 2018](https://github.com/LibreDWG/libredwg/blob/f5b9df0a71bbc3b8b9c3fbef86090923a8e09813/test/test-data/example_2018.dwg) 及 [ezdxf 嵌套标注图](https://github.com/mozman/ezdxf/blob/05e31ac97b297ed9295625bf67dea70e40b7e68f/examples_dxf/dimension_in_nested_blocks.dxf)。
 
 此项完成候选版本隔离验收。图纸缺少内嵌标注几何时，网页会提示缺失。文字使用浏览器字体。图签和块属性另有[后续验收记录](ACCEPTANCE-cad-titleblocks.md)。渐变填充和任意 CAD 字体的还原仍有覆盖限制。
+
+后续候选已增加九种预设渐变。[渐变填充验收](ACCEPTANCE-cad-gradients.md)

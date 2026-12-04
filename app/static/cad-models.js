@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three/three.module.js';
+import {hatchGradientMaterial} from './cad-gradients.js?v=1';
 import {cadLayouts} from './dxf-layouts.js?v=1';
 import {projectPaperViewport} from './cad-viewports.js?v=1';
 import {makeCadLabels} from './cad-annotations.js?v=2';
@@ -7,7 +8,7 @@ import {dxfSplinePaths} from './dxf-splines.js?v=2';
 export function decodeCad(buffer,format,signal) {
   if(buffer.byteLength>40*1024*1024) throw new Error('模型交互预览限制为 40 MB，请先简化');
   return new Promise((resolve,reject)=>{
-    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=8');
+    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=9');
     let timer;
     const finish=(error,result)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);worker.terminate();error?reject(error):resolve(result)};
     const abort=()=>finish(new Error('预览已关闭'));
@@ -195,8 +196,15 @@ export function buildDxfDrawing(data, {entities:items=data.entities, frozen, pla
           geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
           if (key==='vertices') {
             geometry.setIndex(new THREE.BufferAttribute(hatch.indices,1));
-            parent.add(new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color:color(e),side:THREE.DoubleSide,
-              polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1})));
+            const options = {side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1};
+            let material;
+            if (hatch.gradient) {
+              geometry.setAttribute('uv',new THREE.BufferAttribute(hatch.uv,2));
+              material=hatchGradientMaterial(hatch.gradient,options);
+            } else {
+              material=new THREE.MeshBasicMaterial({...options,color:color(e)});
+            }
+            parent.add(new THREE.Mesh(geometry,material));
           } else if (key==='segments') {
             parent.add(new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:color(e)})));
           } else {
