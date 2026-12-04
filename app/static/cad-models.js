@@ -1,14 +1,14 @@
 import * as THREE from './vendor/three/three.module.js';
 import {hatchGradientMaterial} from './cad-gradients.js?v=1';
-import {cadLayouts} from './dxf-layouts.js?v=1';
-import {projectPaperViewport} from './cad-viewports.js?v=1';
+import {cadLayouts} from './dxf-layouts.js?v=2';
+import {projectPaperViewport} from './cad-viewports.js?v=2';
 import {makeCadLabels} from './cad-annotations.js?v=2';
 import {dxfSplinePaths} from './dxf-splines.js?v=2';
 
 export function decodeCad(buffer,format,signal) {
   if(buffer.byteLength>40*1024*1024) throw new Error('模型交互预览限制为 40 MB，请先简化');
   return new Promise((resolve,reject)=>{
-    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=9');
+    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=10');
     let timer;
     const finish=(error,result)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);worker.terminate();error?reject(error):resolve(result)};
     const abort=()=>finish(new Error('预览已关闭'));
