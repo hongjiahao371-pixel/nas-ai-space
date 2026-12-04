@@ -445,6 +445,13 @@ CREATE TABLE IF NOT EXISTS project_folders (
 
 CREATE INDEX IF NOT EXISTS idx_project_folders_parent ON project_folders(project_id, parent_id, sort_order, name);
 
+CREATE TABLE IF NOT EXISTS project_eagle_imports (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_key TEXT NOT NULL,
+    folder_id INTEGER NOT NULL UNIQUE REFERENCES project_folders(id) ON DELETE CASCADE,
+    PRIMARY KEY(project_id, source_key)
+);
+
 CREATE TABLE IF NOT EXISTS project_statuses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

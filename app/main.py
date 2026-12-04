@@ -5901,6 +5901,12 @@ async def upload_project_eaglepack(
     name = Path(unquote((x_filename or "").replace("\x00", ""))).name.strip()
     if not name.lower().endswith(".eaglepack"):
         raise HTTPException(status_code=400, detail="请选择 Eagle 导出的 .eaglepack 文件")
+    folder_name = Path(name).stem.strip()[:120] or "Eagle"
+    if state.database.fetchone(
+        "SELECT 1 FROM project_folders WHERE project_id=? AND parent_id IS ? AND name=? COLLATE NOCASE",
+        (project_id, folder_id, folder_name),
+    ):
+        raise HTTPException(status_code=409, detail="目标位置已有同名文件夹，请更换导入位置或给素材包改名")
     key = secrets.token_hex(16)
     directory = (settings.upload_root / "eagle-imports" / f"project-{project_id}" / key).resolve()
     if not directory.is_relative_to(settings.upload_root):

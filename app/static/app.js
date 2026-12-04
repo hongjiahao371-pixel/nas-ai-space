@@ -5006,6 +5006,7 @@ function openEagleImport() {
   if (!canEditProjectAssets()) return;
   closeModal($('#projectInboxModal'));
   $('#eagleImportForm').reset();
+  $('#eaglePackageName').textContent = '在目标位置创建与素材包同名的文件夹';
   fillFolderSelect('#eagleImportForm [name=folder_id]', state.projectDetails?.folders || [], state.projectFolderId || null);
   $('#eagleImportStatus').textContent = '';
   openModal($('#eagleImportModal'));
@@ -5072,6 +5073,11 @@ $('#cardParseEagle').addEventListener('click', () => {
   if (button) parseStoredEagle(button);
 });
 
+$('#eagleImportForm [name=package]').addEventListener('change', event => {
+  const file = event.target.files[0];
+  $('#eaglePackageName').textContent = file?.name || '在目标位置创建与素材包同名的文件夹';
+  $('#eagleImportStatus').textContent = '';
+});
 $('#eagleImportForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -5086,6 +5092,7 @@ $('#eagleImportForm').addEventListener('submit', async event => {
     const endpoint = `/api/projects/${projectId}/eagle-import${folderId ? `?folder_id=${encodeURIComponent(folderId)}` : ''}`;
     const task = await uploadOne(file, value => { status.textContent = `正在上传 ${Math.round(value * 100)}%`; }, endpoint);
     form.elements.package.value = '';
+    $('#eaglePackageName').textContent = '在目标位置创建与素材包同名的文件夹';
     status.textContent = `已提交导入，可在任务中心查看任务 #${task.task_id}。`;
     await loadTasks(true);
   } catch (error) { status.textContent = error.message; }
