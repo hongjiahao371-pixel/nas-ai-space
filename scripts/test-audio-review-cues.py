@@ -230,6 +230,52 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     assert sequence.findtext("timecode/frame") == "0"
     assert [(m.findtext("in"), m.findtext("out")) for m in sequence.findall("marker")] == [("37", "66")]
 
+    verify_guest_attachment_retry(request, guest, aid, clip)
+
+
+def verify_guest_attachment_retry(request, page, asset_id, clip):
+    frame = clip.with_name("review-frame.png")
+    page.locator(".public-asset-stage").first.screenshot(path=frame)
+    attempts = []
+
+    def interrupted(route):
+        name = unquote(route.request.headers["x-filename"])
+        attempts.append(name)
+        if attempts.count(name) == 1:
+            if name == frame.name:
+                # The server committed this file before the receipt was lost.
+                assert route.fetch().status == 201
+            route.abort("failed")
+        else:
+            route.continue_()
+
+    page.route("**/comments/*/attachments", interrupted)
+    form = page.locator("[data-public-comment-form]")
+    form.locator("[name=guest_name]").fill("QA")
+    message = "Image and video attachments"
+    form.locator("textarea").fill(message)
+    form.locator("input[type=file]").set_input_files([frame, clip])
+    form.locator("button.primary").click()
+    pending = page.locator("[data-review-uploads] .attachment-upload-row")
+    expect(pending).to_have_count(1)
+    expect(pending).to_contain_text(clip.name)
+    expect(page.locator(".public-comment").filter(has_text=message).locator("img.comment-attachment-image")).to_be_visible()
+    page.reload()
+    picker = page.locator("[data-pick-attachment]")
+    expect(picker).to_have_count(1)
+    picker.set_input_files(clip)
+    expect(pending).to_have_count(0)
+    thread = page.locator(".public-comment").filter(has_text=message)
+    expect(thread).to_have_count(1)
+    expect(thread.locator("img.comment-attachment-image")).to_be_visible()
+    expect(thread.locator("video.comment-attachment-video")).to_be_visible()
+    matches = [c for c in request("GET", f"/api/assets/{asset_id}")["comments"] if c["body"] == message]
+    assert len(matches) == 1
+    assert sorted(a["original_name"] for a in matches[0]["attachments"]) == sorted([frame.name, clip.name])
+    assert attempts == [frame.name, clip.name, clip.name]
+    page.unroute("**/comments/*/attachments", interrupted)
+    print("Review attachment retry: saved image receipt, interrupted video and reload recovery verified")
+
 
 def verify(c, base, lib, chrome):
     def request(method, url, **kwargs):

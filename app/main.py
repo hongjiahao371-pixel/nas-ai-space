@@ -1021,6 +1021,7 @@ def _comment_attachment_payload(
         "original_name": attachment["original_name"],
         "mime": attachment["mime"],
         "size_bytes": attachment["size_bytes"],
+        **({"upload_id": attachment["upload_id"]} if attachment.get("upload_id") else {}),
         "url": _workspace_ticket(
             str(path),
             str(attachment["mime"] or ""),
@@ -1047,6 +1048,10 @@ async def _save_comment_attachment(request: Request, comment_id: int, x_filename
     mime = mimetypes.guess_type(filename)[0] or ""
     if mime not in COMMENT_ATTACHMENT_MIMES:
         raise HTTPException(status_code=400, detail="仅支持常见图片或视频附件")
+    upload_key = request.headers.get("X-Attachment-Key")
+    if upload_key is not None and not re.fullmatch(r"[a-f0-9]{32}", upload_key):
+        raise HTTPException(status_code=400, detail="附件上传标识无效")
+    digest = hashlib.sha256() if upload_key else None
     content_length = request.headers.get("content-length")
     try:
         declared_bytes = int(content_length) if content_length else 0
@@ -1074,6 +1079,8 @@ async def _save_comment_attachment(request: Request, comment_id: int, x_filename
                     last_space_check = written
                     if shutil.disk_usage(directory).free < 256 * 1024 * 1024:
                         raise HTTPException(status_code=507, detail="NAS 可用空间不足")
+                if digest is not None:
+                    digest.update(chunk)
                 handle.write(chunk)
             handle.flush()
             os.fsync(handle.fileno())
@@ -1084,7 +1091,12 @@ async def _save_comment_attachment(request: Request, comment_id: int, x_filename
         temporary.unlink(missing_ok=True)
         raise
     try:
-        return state.workspaces.add_comment_attachment(comment_id, stored_name, filename, mime, written)
+        receipt = state.workspaces.add_comment_attachment(
+            comment_id, stored_name, filename, mime, written, upload_key, digest.hexdigest() if digest else None,
+        )
+        if receipt["name"] != stored_name:
+            destination.unlink(missing_ok=True)
+        return receipt
     except ValueError as exc:
         destination.unlink(missing_ok=True)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
