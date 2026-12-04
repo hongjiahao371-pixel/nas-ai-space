@@ -435,7 +435,9 @@ def restore_bundle(name, identifier, held, config):
     run('compose-exec', 'stop', *services)
     try:
         project = config.get('COMPOSE_PROJECT_NAME', 'nas-ai-space')
-        set_config({'NAS_AI_DATA_PATH': str(target), 'NAS_AI_QDRANT_VOLUME': project + '_restore_' + identifier})
+        # Docker creates nested bind mount points when it starts a one-shot app container.
+        # Keep its ordinary data mount on the old directory until /target is restored.
+        set_config({'NAS_AI_QDRANT_VOLUME': project + '_restore_' + identifier})
         run('compose-exec', 'up', '-d', '--no-deps', 'qdrant')
         for _ in range(30):
             probe = run('compose-exec', 'ps', '--format', 'json', 'qdrant', capture=True).stdout
@@ -445,6 +447,7 @@ def restore_bundle(name, identifier, held, config):
         run('compose-exec', 'run', '--rm', '--no-deps', '-v', str(held) + ':/source:ro',
             '-v', str(target) + ':/target', '-e', 'NAS_AI_DATA_DIR=/source', '--entrypoint', 'python',
             'app', 'scripts/restore-recovery.py', name, '--confirm', name, '--target', '/target', '--qdrant-url', 'http://qdrant:6333')
+        set_config({'NAS_AI_DATA_PATH': str(target)})
         checked_start()
     except Exception:
         (ROOT / '.env').write_bytes(original)
