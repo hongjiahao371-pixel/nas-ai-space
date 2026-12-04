@@ -1,0 +1,8 @@
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ${NAS_AI_BACKUP_PATH:?请选择备份位置}
+        target: /app/data/backups
+        bind:
+          create_host_path: false

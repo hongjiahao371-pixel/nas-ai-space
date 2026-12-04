@@ -58,6 +58,44 @@ class ReleaseInstallTests(unittest.TestCase):
         checks.write_text(manager.sha(archive) + '  nas-ai-space-v1.7.0.tar.gz\n')
         return archive, checks
 
+    def test_backup_location_merges_matching_points_and_rejects_collisions(self):
+        helper = load('copy_backup_points', 'scripts/backup-location-copy.py')
+        old, new = self.root / 'old', self.root / 'new'
+        (old / 'recovery').mkdir(parents=True)
+        for name in ('nas-ai-space-one.db', 'nas-ai-space-one.db.verified', 'recovery/recovery-one.tar', 'recovery/recovery-one.json'):
+            (old / name).write_text(name)
+        (old / 'incomplete.db.part').touch()
+        helper.copy_points(old, new)
+        helper.copy_points(old, new)
+        self.assertFalse((new / 'incomplete.db.part').exists())
+        for path in new.rglob('*'):
+            if path.is_file():
+                self.assertEqual(path.read_bytes(), (old / path.relative_to(new)).read_bytes())
+        (new / 'recovery/recovery-one.tar').write_text('other version')
+        (old / 'nas-ai-space-new.db').write_text('new')
+        with self.assertRaisesRegex(ValueError, '同名不同内容'):
+            helper.copy_points(old, new)
+        self.assertFalse((new / 'nas-ai-space-new.db').exists())
+        self.assertEqual((new / 'recovery/recovery-one.tar').read_text(), 'other version')
+
+    def test_backup_location_requires_dedicated_folder_and_handles_old_versions(self):
+        app_root = self.root / 'program'
+        disk = self.root / 'disk'
+        disk.mkdir()
+        config = {'NAS_LIBRARY_PATH': str(disk)}
+        with patch.object(manager, 'ROOT', app_root):
+            with self.assertRaisesRegex(ValueError, '独立'):
+                manager.backup_storage(disk, config)
+            folder = manager.backup_storage(disk, {})
+            self.assertEqual(folder, manager.backup_storage(disk, {}))
+            (folder / '.nas-ai-backup-store').unlink()
+            with self.assertRaisesRegex(ValueError, '其他文件夹'):
+                manager.backup_storage(disk, {})
+            with patch.object(manager, 'configuration', return_value={'NAS_AI_BACKUP_PATH':str(folder)}):
+                with self.assertRaisesRegex(ValueError, '换回默认位置'):
+                    manager.check_backup_support(['scripts/nas-ai'])
+                manager.check_backup_support(['compose.backups.yml'])
+
     def test_query_runtime_reuses_same_model_without_media_projector(self):
         command = runtime.query_command(Path('/models'))
         self.assertIn('/models/embeddinggemma-2-Q8_0.gguf', command)
