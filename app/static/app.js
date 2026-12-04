@@ -3733,7 +3733,7 @@ function renderAnnotations() {
     Number(item.version_id) === Number(state.currentVersionId)), state.annotationStrokes);
 }
 
-function commentAttachmentHtml(file) {
+function commentAttachmentHtml(file, allowOriginal) {
   if (!file?.url) return '';
   const label = esc(file.original_name || file.name);
   if ((file.mime || '').startsWith('image/')) return `<a href="${esc(file.url)}" target="_blank" rel="noopener"><img class="comment-attachment-image" src="${esc(file.url)}" alt="${label}" loading="lazy"></a>`;
@@ -3741,7 +3741,8 @@ function commentAttachmentHtml(file) {
     <video class="comment-attachment-video" aria-label="${label}" controls playsinline preload="metadata"
       data-original="${esc(file.url)}" src="${esc(file.preview_url || file.url)}"></video>
     <span class="attachment-playback-status" role="status"></span>
-    <button type="button" class="secondary" data-retry-comment-video hidden>重试预览</button></div>`;
+    <button type="button" class="secondary" data-retry-comment-video hidden>重试预览</button>
+    ${allowOriginal ? `<a class="comment-attachment-link" href="${esc(file.url)}" download="${label}">下载原附件</a>` : ''}</div>`;
   return `<a class="comment-attachment-link" href="${esc(file.url)}" target="_blank" rel="noopener">${label}</a>`;
 }
 
@@ -4111,7 +4112,7 @@ function renderReviewComments() {
   const manager = ['owner', 'manager'].includes(state.currentAsset.access_role);
   const canComment = manager || ['editor', 'reviewer'].includes(state.currentAsset.access_role);
   const itemMarkup = (item, isReply = false) => {
-    const attachments = (item.attachments || []).map(commentAttachmentHtml).join('');
+    const attachments = (item.attachments || []).map(file => commentAttachmentHtml(file, true)).join('');
     const canDelete = canComment && !item.replies?.length && (manager || (state.user?.username && item.username === state.user.username));
     const jumpLabel = commentJumpLabel(item);
     return `<article class="review-comment${isReply ? ' comment-reply' : ''}${item.resolved ? ' resolved' : ''}" data-review-comment="${item.id}">
@@ -5200,12 +5201,13 @@ function publicWatermark(share) {
 
 function publicComments(asset, versionId, share) {
   confirmUploadedFiles(asset.comments || [], attachmentScope(share));
+  const attachment = file => commentAttachmentHtml(file, share.can_download && !share.file_watermark);
   return commentThreads(asset.comments || [], versionId).map(item => {
     const replyMarkup = item.replies.map(reply => `<article class="public-comment comment-reply"><b>${esc(reviewCommentAuthor(reply))}</b>
-      <p>${esc(reply.body)}</p>${(reply.attachments || []).map(commentAttachmentHtml).join('')}${share.can_comment ? commentUploadStatus(reply.id, attachmentScope(share)) : ''}</article>`).join('');
+      <p>${esc(reply.body)}</p>${(reply.attachments || []).map(attachment).join('')}${share.can_comment ? commentUploadStatus(reply.id, attachmentScope(share)) : ''}</article>`).join('');
     return `<article class="public-comment" data-public-review="${item.id}"><b>${esc(reviewCommentAuthor(item))}</b>
       ${item.time_start != null || item.x != null ? `<button type="button" class="secondary" data-jump-public-comment="${item.id}">${esc(commentJumpLabel(item))}</button>` : ''}
-      <p>${esc(item.body)}</p>${(item.attachments || []).map(commentAttachmentHtml).join('')}${share.can_comment ? commentUploadStatus(item.id, attachmentScope(share)) : ''}
+      <p>${esc(item.body)}</p>${(item.attachments || []).map(attachment).join('')}${share.can_comment ? commentUploadStatus(item.id, attachmentScope(share)) : ''}
       ${share.can_comment ? `<button type="button" class="secondary" data-reply-public="${item.id}">回复</button>` : ''}
       ${replyMarkup ? `<div class="review-comment-replies">${replyMarkup}</div>` : ''}
     </article>`;

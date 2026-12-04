@@ -231,7 +231,7 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     assert [(m.findtext("in"), m.findtext("out")) for m in sequence.findall("marker")] == [("37", "66")]
 
     verify_guest_attachment_retry(request, guest, aid, clip)
-    verify_attachment_playback(request, guest, aid, vid, lib)
+    verify_attachment_playback(request, team, guest, pid, aid, vid, lib)
 
 
 def verify_guest_attachment_retry(request, page, asset_id, clip):
@@ -278,7 +278,7 @@ def verify_guest_attachment_retry(request, page, asset_id, clip):
     print("Review attachment retry: saved image receipt, interrupted video and reload recovery verified")
 
 
-def verify_attachment_playback(request, page, asset_id, version_id, lib):
+def verify_attachment_playback(request, team, page, project_id, asset_id, version_id, lib):
     source = lib / "camera.mov"
     subprocess.run([
         "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=192x108:r=25:d=2",
@@ -303,10 +303,17 @@ def verify_attachment_playback(request, page, asset_id, version_id, lib):
     }""")
     video.evaluate("v => {v.pause(); v.currentTime=1.2}")
     expect_position(video, 1.2)
+    expect(page.get_by_role("link", name="下载原附件")).to_have_count(0)
     original = video.get_attribute("data-original")
     assert page.request.get(urljoin(page.url, original)).body() == source.read_bytes()
     assert page.request.get(urljoin(page.url, video.get_attribute("src")), headers={"Range": "bytes=0-63"}).status == 206
-    print("Comment attachment: ProRes picture, playback, seek, range and original verified")
+    team.goto(urljoin(page.url, f"/#project?project={project_id}&asset={asset_id}"))
+    row = team.locator(f'[data-review-comment="{comment["id"]}"]')
+    with team.expect_download() as download:
+        row.get_by_role("link", name="下载原附件").click()
+    saved = download.value
+    assert saved.suggested_filename == source.name and Path(saved.path()).read_bytes() == source.read_bytes()
+    print("Comment attachment: ProRes picture, playback, seek, range and original download verified")
 
 
 def verify(c, base, lib, chrome):
