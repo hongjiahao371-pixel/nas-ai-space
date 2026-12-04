@@ -9,4 +9,4 @@ All model bytes are processed locally in a disposable browser worker. These comp
 
 Package integrity values and source revision hashes are recorded in packages.json and source-pins.json. Application-owned adapters live outside this directory. The archives contain the upstream toolchain/build instructions; no binary claim is made for unsupported geometries or arbitrary large CAD engineering projects.
 
-The HATCH reader, clipping and nesting helpers come from [dxf-viewer at 8faf151](https://github.com/vagran/dxf-viewer/tree/8faf151086e2e1d116edee3f08d300c1c29d3160). Local source in dxf-hatch/ includes the MPL-2.0 license, uses bundled Three.js and dxf-parser, and retains spline boundary weights and the gradient flag.
+The HATCH reader, clipping and nesting helpers come from [dxf-viewer at 8faf151](https://github.com/vagran/dxf-viewer/tree/8faf151086e2e1d116edee3f08d300c1c29d3160). Local source in dxf-hatch/ includes the MPL-2.0 license, uses bundled Three.js and dxf-parser, and retains spline boundary weights and reads gradient names, angles, shift values, indexed colors and true-color stops.

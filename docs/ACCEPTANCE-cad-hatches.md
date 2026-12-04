@@ -15,3 +15,5 @@
 总计对 22 份图纸在两款浏览器的三个入口检查了 132 次，包括专门验证失败提示的图纸。一次 Firefox 运行在检查点划线时像素读数为零；测试调整为重绘后读取画布实际尺寸，保留首次记录，重新完成该组全部 30 次浏览器打开。每份样图都通过原件回读和撤销后的媒体访问测试。渐变填充和缺少内嵌定义的线纹暂不支持。此项验收使用外置盘独立服务，正式 NAS 保留 v1.14.5。
 
 [LibreCAD 曲边样图](https://github.com/LibreCAD/LibreCAD/blob/master/librecad/src/lib/filters/tests/testdata/dxf/hatch_moments_spline_lens_10_5.dxf) · [11 份填充样图的固定来源](https://github.com/vagran/dxf-viewer/tree/8faf151086e2e1d116edee3f08d300c1c29d3160/test/fixtures)
+
+后续候选已增加九种预设渐变。[渐变填充验收](ACCEPTANCE-cad-gradients.md)

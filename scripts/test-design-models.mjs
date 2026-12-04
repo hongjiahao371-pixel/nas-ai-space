@@ -124,7 +124,21 @@ const lines = buildHatch({...hatch,isSolid:false,definitionLines:[definition]}).
 const rounded = [...lines].map(n => Math.round(n*1e9)/1e9);
 assert.deepEqual(rounded, [0,1,10,1, 0,5,3,5, 7,5,10,5, 0,9,10,9]);
 assert.throws(() => buildHatch({...hatch,isSolid:false,definitionLines:[{...definition,offset:{x:0,y:1e-12}}]}), /过于复杂/);
-assert.throws(() => buildHatch({...hatch,gradient:true}), /渐变/);
+const gradGroups = [[450,1],[460,Math.PI/2],[461,.5],[452,1],[462,.8],[453,2],
+  [463,0],[63,1],[421,0],[463,1],[63,3],[470,'INVCYLINDER']];
+const gradSource = ringSource.slice();
+gradSource.splice(gradSource.findIndex(([code,value])=>code===0 && value==='ENDSEC'),0,...gradGroups);
+const gradEntity = hatchParser.parseSync(gradSource.flat().join('\n')).entities[0];
+const gradMesh = buildHatch(gradEntity);
+assert.equal(meshArea(gradMesh),84);
+assert.deepEqual(gradMesh.gradient,{name:'INVCYLINDER',shift:.5,colors:[0,0x00ff00],aspect:1});
+for (let i=0;i<gradMesh.vertices.length;i+=2) {
+  assert.ok(Math.abs(gradMesh.uv[i]-gradMesh.vertices[i+1]/10)<1e-6);
+  assert.ok(Math.abs(gradMesh.uv[i+1]-(1-gradMesh.vertices[i]/10))<1e-6);
+}
+for (const invalid of [{stops:[]},{name:'CUSTOM'},{angle:Infinity},{shift:-1},{invalidStops:true}]) {
+  assert.throws(()=>buildHatch({...hatch,gradient:{...gradEntity.gradient,...invalid}}),/渐变/);
+}
 const sector = {edges:[{...arc,type:4}, {type:1,start:{x:0,y:10},end:{x:0,y:0}},
   {type:1,start:{x:0,y:0},end:{x:10,y:0}}],isExternal:true};
 assert.ok(Math.abs(meshArea(buildHatch({isSolid:true,boundaryLoops:[sector]})) - 25*Math.PI) < .065);

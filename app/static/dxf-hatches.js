@@ -144,8 +144,45 @@ function patterned(calc,definitions,vertexCount) {
   return {segments:new Float64Array(segments),dots:new Float64Array(dots)};
 }
 
+const gradientNames = new Set(['LINEAR','CYLINDER','INVCYLINDER','SPHERICAL','INVSPHERICAL',
+  'HEMISPHERICAL','INVHEMISPHERICAL','CURVED','INVCURVED']);
+
+function gradientFill(calc, gradient) {
+  if (!gradientNames.has(gradient.name)) throw new Error('图纸的渐变类型无法识别');
+  const {angle,shift,stops} = gradient;
+  if (!Number.isFinite(angle) || !Number.isFinite(shift) || shift<0 || shift>1
+      || gradient.invalidStops || gradient.count!==2 || stops?.length!==2) {
+    throw new Error('渐变方向或两端颜色记录不完整');
+  }
+  const colors = [0,1].map(position => {
+    const stop = stops.find(item => item.position===position);
+    const rgb = stop?.rgb ?? stop?.paletteColor;
+    if (!Number.isInteger(rgb) || rgb<0 || rgb>0xffffff) throw new Error('渐变缺少有效的端点颜色');
+    return rgb;
+  });
+  const mesh = solid(calc), xy = mesh.vertices;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const projected = (i) => {
+    const x = xy[i]-xy[0], y = xy[i+1]-xy[1];
+    return [cos*x+sin*y, -sin*x+cos*y];
+  };
+  let left=Infinity, right=-Infinity, bottom=Infinity, top=-Infinity;
+  for (let i=0;i<xy.length;i+=2) {
+    const [u,v] = projected(i);
+    left=Math.min(left,u); right=Math.max(right,u); bottom=Math.min(bottom,v); top=Math.max(top,v);
+  }
+  const width=right-left, height=top-bottom;
+  if (!(width>0 && height>0) || !Number.isFinite(width/height)) throw invalid();
+  const uv = new Float32Array(xy.length);
+  for (let i=0;i<xy.length;i+=2) {
+    const [u,v] = projected(i);
+    uv[i]=(u-left)/width; uv[i+1]=(v-bottom)/height;
+  }
+  // Coordinates belong to the whole HATCH, before block transforms or paper viewport clipping.
+  return {...mesh,uv,gradient:{name:gradient.name,shift,colors,aspect:width/height}};
+}
+
 export function buildHatch(entity) {
-  if (entity.gradient) throw new Error('渐变填充暂未支持');
   const style = entity.hatchStyle ?? 0;
   let paths = (entity.boundaryLoops||[]).filter(loop => !loop.isTextbox);
   if (style===1 || style===2) {
@@ -164,5 +201,6 @@ export function buildHatch(entity) {
     rings.push(ring);
   }
   const calc = new HatchCalculator(rings,style);
+  if (entity.gradient) return gradientFill(calc,entity.gradient);
   return entity.isSolid ? solid(calc) : patterned(calc,entity.definitionLines,vertexCount);
 }

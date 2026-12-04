@@ -21,6 +21,7 @@ function readHatch(scanner, curr) {
     let numBoundaryLoops = 0
     let numDefinitionLines = 0
     let numSeedPoints = 0
+    let stop = null
 
     curr = scanner.next()
     while (curr !== "EOF") {
@@ -105,7 +106,37 @@ function readHatch(scanner, curr) {
             break
 
         case 450:
-            entity.gradient = curr.value === 1
+            if (curr.value === 1) entity.gradient = {name: "LINEAR", angle: 0, shift: 0, stops: []}
+            break
+
+        case 460:
+            if (entity.gradient) entity.gradient.angle = curr.value
+            break
+        case 461:
+            if (entity.gradient) entity.gradient.shift = curr.value
+            break
+        case 453:
+            if (entity.gradient) entity.gradient.count = curr.value
+            break
+        case 470:
+            if (entity.gradient) entity.gradient.name = curr.value
+            break
+        case 463:
+            if (entity.gradient) {
+                stop = {position: curr.value}
+                if (entity.gradient.stops.length < 2) entity.gradient.stops.push(stop)
+                else entity.gradient.invalidStops = true
+            }
+            break
+        case 63:
+            if (stop && Number.isInteger(curr.value) && curr.value >= 1 && curr.value <= 255) {
+                const palette = {}
+                DxfParser.checkCommonEntityProperties(palette, {code: 62, value: curr.value}, scanner)
+                stop.paletteColor = palette.color
+            }
+            break
+        case 421:
+            if (stop) stop.rgb = curr.value
             break
 
         case 78: // Number of pattern definition lines

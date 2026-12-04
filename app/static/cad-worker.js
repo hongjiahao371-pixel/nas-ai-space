@@ -1,8 +1,8 @@
 /* One disposable worker per CAD file. No source data leaves this origin. */
 async function readDrawing(text,legacyModule) {
   importScripts('./vendor/cad/dxf-parser/dxf-parser.js?v=6');
-  const {default:HatchHandler} = await import('./vendor/cad/dxf-hatch/hatch.js');
-  const {buildHatch} = await import('./dxf-hatches.js?v=2');
+  const {default:HatchHandler} = await import('./vendor/cad/dxf-hatch/hatch.js?v=2');
+  const {buildHatch} = await import('./dxf-hatches.js?v=3');
   const {registerBlockAttributes} = await import('./dxf-attributes.js?v=1');
   const {registerCadLayouts} = await import('./dxf-layouts.js?v=1');
   const parser = new DxfParser();
@@ -30,7 +30,9 @@ async function readDrawing(text,legacyModule) {
           vertexCount += ((geometry.vertices?.length||0)+(geometry.segments?.length||0)+(geometry.dots?.length||0))/2;
           if (vertexCount>2000000) throw new Error('DXF 填充超过 200 万顶点，请先简化');
           entity.hatchGeometry = geometry;
-          for (const array of Object.values(geometry)) transfer.push(array.buffer);
+          for (const array of Object.values(geometry)) {
+            if (ArrayBuffer.isView(array)) transfer.push(array.buffer);
+          }
         }
       }
       delete entity.boundaryLoops;
