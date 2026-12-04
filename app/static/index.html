@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=122">
+  <link rel="stylesheet" href="/assets/styles.css?v=123">
 </head>
 <body>
   <div class="app-shell">
@@ -775,7 +775,16 @@
     <form id="shareForm">
       <label>分享名称<input name="name" required maxlength="120" placeholder="客户第一轮审阅"></label>
       <label>分享范围<select name="scope"><option value="project">整个项目</option><option value="asset">单个素材</option><option value="selection">已选素材</option><option value="folder">项目文件夹（含子文件夹）</option><option value="folders">多个文件夹与已选素材</option><option value="smart">团队智能文件夹</option></select></label>
-      <label data-share-scope="asset" hidden>选择素材<select name="asset_id"></select></label>
+      <fieldset data-share-scope="asset" class="share-brand-fields" hidden>
+        <legend>选择素材</legend>
+        <label>搜索项目素材<input type="search" id="shareAssetSearch" placeholder="输入素材名称或文件名"></label>
+        <label>交付素材<select name="asset_id"><option value="">请选择</option></select></label>
+        <small id="shareAssetChoice" hidden></small>
+        <div class="share-asset-pages"><span id="shareAssetPageStatus" role="status"></span>
+          <button type="button" class="secondary" id="shareAssetPrevious" hidden>上一页</button>
+          <button type="button" class="secondary" id="shareAssetNext" hidden>下一页</button>
+          <button type="button" class="secondary" id="shareAssetRetry" hidden>重新读取</button></div>
+      </fieldset>
       <label data-share-scope="folder" hidden>选择项目文件夹<select name="folder_id"></select></label>
       <fieldset data-share-scope="folders" class="share-brand-fields" hidden>
         <legend>选择分享文件夹</legend>
@@ -887,6 +896,6 @@
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
 <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=122"></script>
+  <script src="/assets/app.js?v=123"></script>
 </body>
 </html>

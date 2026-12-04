@@ -38,6 +38,7 @@ jobs:
           python -m pip install 'playwright>=1.50,<2'
           python scripts/test-audio-review-cues.py --chromium "$(command -v google-chrome)"
           python scripts/test-project-filters.py --chromium "$(command -v google-chrome)"
+          python scripts/test-delivery-picker.py --chromium "$(command -v google-chrome)"
           python scripts/test-project-colors.py --chromium "$(command -v google-chrome)"
           python scripts/test-review-tags.py --chromium "$(command -v google-chrome)"
           python scripts/test-card-workflow.py --chromium "$(command -v google-chrome)"

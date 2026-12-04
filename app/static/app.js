@@ -251,6 +251,11 @@ function openModal(modal) {
 
 function closeModal(modal) {
   if (!modal?.classList.contains('open')) return;
+  if (modal.id === 'shareModal') {
+    clearTimeout(shareAssetTimer);
+    shareAssetRequest++;
+    shareVersionRequest++;
+  }
   if (modal.id === 'integrationKeyModal') $('#integrationKeyValue').value = '';
   // 各弹窗的关闭清理：暂停并移除可能仍在播放的媒体
   if (modal.id === 'fileModal') {
@@ -5027,7 +5032,7 @@ async function loadLookPickerResults(query = '') {
   } catch (error) { toast(error.message, true); }
 }
 
-function renderShareFolderChoices(folders, currentFolderId) {
+function getShareFolderPaths(folders) {
   const byId = new Map(folders.map(folder => [folder.id, folder]));
   const choices = folders.map(folder => {
     const names = [];
@@ -5036,11 +5041,91 @@ function renderShareFolderChoices(folders, currentFolderId) {
       seen.add(parent.id);
       names.push(parent.name);
     }
-    return { id: folder.id, path: names.reverse().join(' / ') };
+    return [folder.id, names.reverse().join(' / ')];
   });
-  choices.sort((a, b) => a.path.localeCompare(b.path, 'zh-CN'));
-  $('#shareFolderChoices').innerHTML = choices.map(({ id, path }) =>
+  return new Map(choices);
+}
+
+function renderShareFolderChoices(paths, currentFolderId) {
+  const choices = [...paths].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'));
+  $('#shareFolderChoices').innerHTML = choices.map(([id, path]) =>
     `<label class="check-row"><input type="checkbox" name="folder_ids" value="${id}" ${id === currentFolderId ? 'checked' : ''}><span>${esc(path)}</span></label>`).join('');
+}
+
+const SHARE_ASSET_PAGE_SIZE = 50;
+let shareAssetRequest = 0;
+let shareVersionRequest = 0;
+let shareAssetTimer;
+let shareAssetOffset = 0;
+let shareAssetFolderPaths = new Map();
+
+function shareAssetLabel(asset) {
+  const parts = [asset.title];
+  if (asset.file_name && asset.file_name !== asset.title) parts.push(asset.file_name);
+  const folder = shareAssetFolderPaths.get(asset.folder_id);
+  if (folder) parts.push(folder);
+  return parts.join(' · ');
+}
+
+function showShareAssetChoice() {
+  const select = $('#shareForm').elements.asset_id;
+  const option = select.selectedOptions[0];
+  const outside = option?.parentElement.tagName === 'OPTGROUP';
+  const note = $('#shareAssetChoice');
+  note.classList.toggle('outside-results', outside);
+  note.hidden = !select.value;
+  note.textContent = select.value ? `${outside ? '保留已选素材' : '当前交付'} · ${option.text}` : '';
+}
+
+async function loadShareAssetPage(offset = 0) {
+  clearTimeout(shareAssetTimer);
+  const request = ++shareAssetRequest;
+  const projectId = state.currentProjectId;
+  const fields = $('#shareForm').elements;
+  if (!projectId || fields.scope.value !== 'asset') return;
+  const status = $('#shareAssetPageStatus');
+  const previous = $('#shareAssetPrevious');
+  const next = $('#shareAssetNext');
+  const retry = $('#shareAssetRetry');
+  const query = $('#shareAssetSearch').value.trim();
+  const select = fields.asset_id;
+  const chosen = select.value ? new Option(select.selectedOptions[0].text, select.value, false, true) : null;
+  const placeholder = () => new Option('请选择', '');
+  select.replaceChildren(placeholder(), ...(chosen ? [chosen] : []));
+  if (chosen) select.value = chosen.value;
+  showShareAssetChoice();
+  previous.hidden = next.hidden = retry.hidden = true;
+  status.textContent = '正在读取素材…';
+  shareAssetOffset = offset;
+  const params = new URLSearchParams({ q: query, limit: SHARE_ASSET_PAGE_SIZE, offset });
+  try {
+    const page = await api(`/api/projects/${projectId}/assets?${params}`);
+    if (request !== shareAssetRequest || projectId !== state.currentProjectId || fields.scope.value !== 'asset') return;
+    if (offset && offset >= page.total) {
+      return loadShareAssetPage(Math.max(0, Math.ceil(page.total / SHARE_ASSET_PAGE_SIZE) - 1) * SHARE_ASSET_PAGE_SIZE);
+    }
+    const selected = select.value;
+    const options = page.items.map(asset => new Option(shareAssetLabel(asset), String(asset.id)));
+    if (selected && !options.some(option => option.value === selected)) {
+      const group = document.createElement('optgroup');
+      group.label = '已选素材';
+      group.append(chosen);
+      select.replaceChildren(placeholder(), group, ...options);
+    } else {
+      select.replaceChildren(placeholder(), ...options);
+    }
+    select.value = selected;
+    showShareAssetChoice();
+    previous.hidden = offset === 0;
+    next.hidden = offset + page.items.length >= page.total;
+    status.textContent = page.total
+      ? `第 ${fmtCount(offset + 1)}–${fmtCount(offset + page.items.length)} 项，共 ${fmtCount(page.total)} 项`
+      : query ? '没有匹配素材' : '项目暂无素材';
+  } catch (error) {
+    if (request !== shareAssetRequest || projectId !== state.currentProjectId || fields.scope.value !== 'asset') return;
+    status.textContent = `素材读取失败：${error.message}`;
+    retry.hidden = false;
+  }
 }
 
 function updateShareOptions() {
@@ -5072,6 +5157,7 @@ function updateShareOptions() {
 }
 
 async function loadShareVersions(preferredId = '') {
+  const request = ++shareVersionRequest;
   const fields = $('#shareForm').elements;
   const assetId = fields.asset_id.value;
   const projectId = state.currentProjectId;
@@ -5081,13 +5167,13 @@ async function loadShareVersions(preferredId = '') {
   select.innerHTML = '<option value="">正在读取版本…</option>';
   try {
     const asset = await api(`/api/assets/${assetId}`);
-    if (fields.asset_id.value !== assetId || fields.version_mode.value !== 'locked' || state.currentProjectId !== projectId) return;
+    if (request !== shareVersionRequest || fields.asset_id.value !== assetId || fields.version_mode.value !== 'locked' || state.currentProjectId !== projectId) return;
     select.innerHTML = asset.versions.map(version =>
       `<option value="${version.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</option>`).join('');
     select.value = String(preferredId || asset.cover_version_id || '');
     if (select.selectedIndex < 0 && select.options.length) select.selectedIndex = 0;
   } catch (error) {
-    if (fields.asset_id.value !== assetId || fields.version_mode.value !== 'locked' || state.currentProjectId !== projectId) return;
+    if (request !== shareVersionRequest || fields.asset_id.value !== assetId || fields.version_mode.value !== 'locked' || state.currentProjectId !== projectId) return;
     select.innerHTML = '<option value="">版本读取失败</option>';
     toast(error.message, true);
   }
@@ -5099,19 +5185,24 @@ async function openShareCreator(assetId = '', scope = '') {
   const selectedAtOpen = [...state.projectSelectedAssets];
   try {
     if (!state.projectDetails) await loadProjectWorkspace(projectId, true);
-    const data = await api(`/api/projects/${projectId}/assets?limit=200`);
     if (projectId !== state.currentProjectId || !state.projectDetails || !$('#view-project').classList.contains('active')) return;
     const form = $('#shareForm');
     form.reset();
     const fields = form.elements;
     state.shareSelection = selectedAtOpen;
-    const assets = new Map([...data.items, ...state.projectAssets].map(item => [item.id, item]));
-    fields.asset_id.innerHTML = '<option value="">请选择</option>' + [...assets.values()].map(item => `<option value="${item.id}">${esc(item.title)}</option>`).join('');
-    fields.asset_id.value = assetId ? String(assetId) : '';
+    clearTimeout(shareAssetTimer);
+    shareAssetRequest++;
+    shareAssetFolderPaths = getShareFolderPaths(state.projectDetails.folders);
+    fields.asset_id.replaceChildren(new Option('请选择', ''));
+    if (assetId) {
+      const chosen = Number(state.currentAsset?.id) === Number(assetId) ? state.currentAsset
+        : state.projectAssets.find(asset => asset.id === Number(assetId));
+      fields.asset_id.add(new Option(chosen ? shareAssetLabel(chosen) : `素材 #${assetId}`, String(assetId), false, true));
+    }
     fields.folder_id.innerHTML = '<option value="">请选择</option>' + state.projectDetails.folders.map(folder =>
       `<option value="${folder.id}">${'　'.repeat(folderDepth(folder, state.projectDetails.folders))}${esc(folder.name)}</option>`).join('');
     fields.folder_id.value = state.projectFolderId || '';
-    renderShareFolderChoices(state.projectDetails.folders, state.projectFolderId);
+    renderShareFolderChoices(shareAssetFolderPaths, state.projectFolderId);
     fields.scope.querySelector('[value=folders]').disabled = !state.projectDetails.folders.length;
     $('#shareIncludeSelected').hidden = !selectedAtOpen.length;
     $('#shareIncludeSelected span').textContent = `同时分享已选的 ${fmtCount(selectedAtOpen.length)} 项素材`;
@@ -5133,6 +5224,7 @@ async function openShareCreator(assetId = '', scope = '') {
     updateShareOptions();
     $('#shareCreated').hidden = true;
     openModal($('#shareModal'));
+    if (fields.scope.value === 'asset') loadShareAssetPage();
     await loadShareVersions(Number(state.currentAsset?.id) === Number(assetId) ? state.currentVersionId : '');
   } catch (error) { toast(error.message, true); }
 }
@@ -8141,12 +8233,34 @@ $('#shareForm').addEventListener('submit', async event => {
   finally { button.disabled = false; }
 });
 
-$('#shareForm [name=scope]').addEventListener('change', updateShareOptions);
+$('#shareForm [name=scope]').addEventListener('change', () => {
+  updateShareOptions();
+  loadShareAssetPage();
+});
+$('#shareAssetSearch').addEventListener('input', () => {
+  shareAssetRequest++;
+  $('#shareAssetPrevious').hidden = $('#shareAssetNext').hidden = $('#shareAssetRetry').hidden = true;
+  $('#shareAssetPageStatus').textContent = '正在读取素材…';
+  clearTimeout(shareAssetTimer);
+  shareAssetTimer = setTimeout(() => loadShareAssetPage(), 180);
+});
+$('#shareAssetSearch').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    loadShareAssetPage();
+  }
+});
+$('#shareAssetPrevious').addEventListener('click', () => loadShareAssetPage(Math.max(0, shareAssetOffset - SHARE_ASSET_PAGE_SIZE)));
+$('#shareAssetNext').addEventListener('click', () => loadShareAssetPage(shareAssetOffset + SHARE_ASSET_PAGE_SIZE));
+$('#shareAssetRetry').addEventListener('click', () => loadShareAssetPage(shareAssetOffset));
 $('#shareForm [name=version_mode]').addEventListener('change', () => {
   updateShareOptions();
   loadShareVersions();
 });
-$('#shareForm [name=asset_id]').addEventListener('change', () => loadShareVersions());
+$('#shareForm [name=asset_id]').addEventListener('change', () => {
+  showShareAssetChoice();
+  loadShareVersions();
+});
 $('#shareForm [name=file_watermark]').addEventListener('change', updateShareOptions);
 $('#shareForm [name=watermark_resolution]').addEventListener('change', updateShareOptions);
 $('#shareForm [name=watermark_logo]').addEventListener('change', updateShareOptions);
