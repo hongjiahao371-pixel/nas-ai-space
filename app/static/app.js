@@ -4143,6 +4143,7 @@ function openReviewExport(filtered = false) {
   fields.sort.value = filtered ? $('#reviewCommentSort').value : 'time';
   $('#reviewExportContext').hidden = !filtered;
   fields.media_folder.value = '';
+  fields.timeline_origin.value = 'manual';
   updateReviewExportFields();
   $('#reviewPromptText').hidden = true;
   $('#reviewPromptText').value = '';
@@ -7929,6 +7930,15 @@ function updateReviewExportFields() {
   const fields = reviewExportForm.elements;
   const format = fields.format.value;
   $('#reviewExportTiming').hidden = !['premiere', 'edl', 'fcpxml'].includes(format);
+  const useSource = fields.timeline_origin.value === 'source';
+  $('#reviewExportManualTiming').hidden = useSource;
+  $('#reviewExportSourceTiming').hidden = !useSource;
+  const importHelp = {
+    edl: '在 Resolve 中选中目标时间线，用「从 EDL 导入时间线标记」载入意见。请核对时间线起点和帧率。多个版本会打包为 ZIP。',
+    premiere: '在 Premiere Pro 中导入 XML，打开生成的审阅时间线并关联同版原片。多个版本会打包为 ZIP。',
+    fcpxml: '在 Final Cut Pro 中导入 FCPXML 并关联同版原片。范围结束时间保存在标记备注中。使用原片起点时，图片和素材级意见从零开始。多个版本会打包为 ZIP。',
+  };
+  $('#reviewExportImportHelp').textContent = importHelp[format] || '';
   const target = state.reviewExportTarget;
   const version = target && state.currentAsset?.versions?.find(item => item.id === target.version);
   const allowFolder = version?.kind === 'video' && ['premiere', 'fcpxml'].includes(format);
@@ -7936,6 +7946,7 @@ function updateReviewExportFields() {
   fields.media_folder.disabled = !allowFolder;
 }
 reviewExportForm.elements.format.addEventListener('change', updateReviewExportFields);
+reviewExportForm.elements.timeline_origin.addEventListener('change', updateReviewExportFields);
 async function exportReview(copyPrompt = false) {
   const fields = reviewExportForm.elements;
   const project = state.reviewExportTarget?.project || state.currentProjectId;
@@ -7949,8 +7960,11 @@ async function exportReview(copyPrompt = false) {
     if (state.reviewExportTarget.version) params.set('version_id', state.reviewExportTarget.version);
   }
   if (['premiere', 'edl', 'fcpxml'].includes(format)) {
-    params.set('timeline_start', fields.timeline_start.value.trim());
-    params.set('drop_frame', String(fields.drop_frame.checked));
+    params.set('timeline_origin', fields.timeline_origin.value);
+    if (fields.timeline_origin.value === 'manual') {
+      params.set('timeline_start', fields.timeline_start.value.trim());
+      params.set('drop_frame', String(fields.drop_frame.checked));
+    }
   }
   const buttons = [$('button.primary', reviewExportForm), $('#copyReviewPrompt')];
   buttons.forEach(button => button.disabled = true);

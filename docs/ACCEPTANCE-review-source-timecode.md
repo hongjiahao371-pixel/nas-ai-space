@@ -12,4 +12,29 @@
 | 可选目录 | 留空时，下载文件与接口返回内容逐字节一致。目录只在剪辑电脑的浏览器内写入文件。切换到 EDL 时隐藏目录，两份有效标记文件与修复前逐字节一致。 |
 | 旧索引与不可用原片 | 缺少时码信息的两种 XML，以及缺少帧率的 EDL，会限时读取原片。一个文件被多个版本引用时，每次导出只补读一次。失败会提示原因。回归检查确认原索引未被改写。 |
 
-复测使用公开的 OpenTimelineIO 0.18.1、FCP7 XML 适配器 1.0.0 和真实浏览器下载。本机的 Windows 路径检查只覆盖文件内容。Premiere Pro 与 Final Cut Pro 桌面导入仍待相应软件。两份新 EDL 的 Resolve 原生标记回读仍待完成；原有 Resolve 实测见[历次进度](PROGRESS.md)。[Seek 剪辑导出流程](https://help.fnnas.com/articles/v1/seek/seek-comment-import) · [Apple 交换文件结构](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/FinalCutPro_XML/Elements/Elements.html)
+复测使用公开的 OpenTimelineIO 0.18.1、FCP7 XML 适配器 1.0.0 和真实浏览器下载。本机的 Windows 路径检查只覆盖文件内容。Premiere Pro 与 Final Cut Pro 桌面导入仍待相应软件。这两份 EDL 的桌面回读见下方「Resolve 桌面导入」。[Seek 剪辑导出流程](https://help.fnnas.com/articles/v1/seek/seek-comment-import) · [Apple 交换文件结构](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/FinalCutPro_XML/Elements/Elements.html)
+
+## 按各版本原片时间码导出
+
+在独立项目用 Chromium 和 Firefox 打开「导出审阅」，选择「按各版本原片时间码」。同一批次可以包含不同起点和丢帧模式。Resolve 使用 EDL，Premiere 使用 XML，Final Cut 使用 FCPXML。[Seek 的剪辑软件导入说明](https://help.fnnas.com/articles/v1/seek/seek-comment-import)
+
+| 检查 | 实测结果 |
+| --- | --- |
+| 单个视频 | 两款浏览器各下载 25 fps 和 29.97 丢帧的三种文件。每份均与同输入、正确手填的参考文件逐字节一致。 |
+| 项目打包 | 两款浏览器下载的项目 ZIP 各包含两份可与单次下载逐字节核对的 EDL。两条意见均从第 37 帧开始，第 66 帧为结束边界，持续 29 帧。25 fps 起点为 `01:01:00:12`，29.97 丢帧起点为 `01:01:00;09`。 |
+| 同素材不同版本 | 另一组实测把带时间码的两份 MOV 加为同一素材的 v1、v2。首版 29.97 非丢帧意见从 `02:10:00:00` 开始，第二版 59.94 丢帧意见从 `01:01:00;04` 开始，均持续两帧。项目 ZIP 和按版本下载一致，仅导出所选可见范围的意见。 |
+| 旧索引与缺失数据 | 从两份文件的独立索引移除时间码字段后，导出读取原片并得到相同 EDL，索引仍保持原样。另上传无时间码的视频，批量导出给出素材名、版本和手填提示。改为手动后，全项目三份 EDL 正常下载。 |
+| 兼容已有操作 | 默认使用手动填写。切换到原片起点时隐藏手填项，改回手动能继续使用原输入。FCPXML 保留素材级的文字意见，独立空白片段从零开始。 |
+
+## Resolve 桌面导入
+
+两份 EDL 都在外置 Data 盘上的 DaVinci Resolve 21.2.0.6 中通过「时间线 → 导入 → 从 EDL 导入时间线标记」导入。每组使用一条已放入对应 MP4、尚无标记的时间线。在 Resolve 中读取标记，并用播放头核对起点和结束边界。
+
+| 浏览器与文件 | 时间线起点 | 标记起点 | 结束边界（不含） | 标记持续 |
+| --- | --- | --- | --- | --- |
+| Chromium · F25.edl · 25 fps | `01:00:59:00` | `01:01:00:12` | `01:01:01:16` | 29 帧 |
+| Firefox · F2997DF.edl · 29.97 丢帧 | `01:00:59;00` | `01:01:00;09` | `01:01:01;08` | 29 帧 |
+
+两条时间线各新增一条蓝色标记，名称均为 `QA: Review frames 37 to 66`。保存后切换工程，再分别重开，仍可从时间线起点后的第 37 帧读到同一条标记。
+
+正式 NAS 按用户选择保留 v1.14.5。

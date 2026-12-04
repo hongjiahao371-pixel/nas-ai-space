@@ -3534,7 +3534,7 @@ def asset_review_brief(asset_id: int, principal: Auth) -> dict[str, Any]:
     return {"brief": brief, "source_count": len(sources)}
 
 
-def _fill_review_media_metadata(rows: list[dict], format: str) -> None:
+def _fill_review_media_metadata(rows: list[dict], format: str, source_timeline: bool = False) -> None:
     from app.services.extractors import _probe_media
 
     probed = {}
@@ -3542,11 +3542,11 @@ def _fill_review_media_metadata(rows: list[dict], format: str) -> None:
     for row in rows:
         if row["kind"] != "video" or (format != "fcpxml" and row["time_start"] is None):
             continue
-        # EDL addresses only the timeline. Both XML formats also describe the
-        # original media, including its independent start timecode.
+        # Only a manually positioned EDL can use the indexed frame rate alone.
         has_source_timing = row["timecode_conflict"] is not None and bool(row["duration"])
         has_audio_layout = format != "premiere" or row["audio_streams"] is not None
-        if row["frame_rate"] and (format == "edl" or (has_source_timing and has_audio_layout)):
+        manual_edl = format == "edl" and not source_timeline
+        if row["frame_rate"] and (manual_edl or (has_source_timing and has_audio_layout)):
             continue
         file_id = row["source_file_id"]
         if file_id not in probed:
@@ -3585,6 +3585,7 @@ def export_project_review(
     version_id: Optional[int] = Query(default=None, gt=0),
     timeline_start: str = Query(default="00:00:00:00", max_length=12),
     drop_frame: bool = False,
+    timeline_origin: Literal["manual", "source"] = "manual",
 ) -> Response:
     project, _ = _project_context(project_id, principal)
     clauses = ["a.project_id = ?", "rc.parent_id IS NULL"]
@@ -3643,8 +3644,9 @@ def export_project_review(
     safe_name = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(project["name"])).strip("-") or "project"
     if format in {"premiere", "edl", "fcpxml"}:
         try:
-            _fill_review_media_metadata(rows, format)
-            data, filename, mime = export_review_markers(rows, format, timeline_start, drop_frame)
+            source_timeline = timeline_origin == "source"
+            _fill_review_media_metadata(rows, format, source_timeline)
+            data, filename, mime = export_review_markers(rows, format, timeline_start, drop_frame, source_timeline=source_timeline)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return Response(data, media_type=mime, headers={
