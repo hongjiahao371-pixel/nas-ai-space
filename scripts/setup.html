@@ -4,11 +4,12 @@
 <section id="install"><h2>1. 选择你的资料</h2><p class="muted">原始文件保持原位。上传内容和AI生成的成果会单独保存。</p><div class="row"><button id="roots">可用位置</button><button id="up">上一级</button></div><div id="location">正在读取文件夹…</div><div class="folders" id="folders"></div><button id="choose">使用当前文件夹</button><label>已选资料文件夹<input id="library" placeholder="选择上方文件夹，或填写NAS上的资料目录"></label><h2>2. 选择检索方案</h2><label>使用方式<select id="mode"><option value="media">完整素材检索：照片、视频、音频＋文档（建议12GB以上）</option><option value="text">轻量文字检索：文档与素材描述（适合8GB设备）</option></select></label><p class="muted">首次需要下载容器和模型，通常10–60分钟；网络慢时会更久。下载中断可继续启动。</p><label>访问端口<input id="port" type="number" min="1024" max="65535" value="8766"></label><details><summary>下载网络（可选）</summary><p class="muted">只有无法连接模型下载站时才需要填写。使用你已有的 HTTP 代理地址，不支持带账号密码的地址。</p><label>下载代理<input id="installProxy" placeholder="http://代理地址:端口" autocomplete="off"></label></details><button class="primary" id="begin">开始安装</button></section>
 <section id="maintenance" hidden><h2>安装与维护</h2><p id="configured" class="muted"></p><div class="row"><a class="button" id="open" target="_blank" rel="noopener">打开 AI Space</a><button data-action="start">继续启动 / 重试下载</button><button data-action="update">检查并升级正式版</button><button data-action="backup">立即备份</button><button data-action="rollback">回退上次程序升级</button></div><details><summary>下载网络</summary><p class="muted">模型站连接失败时可使用已有 HTTP 代理。留空保存会恢复直连；设置只用于下载与语音模型服务，不改变 NAS 系统网络。</p><label>下载代理<input id="downloadProxy" placeholder="http://代理地址:端口" autocomplete="off"></label><button id="saveNetwork">保存并继续下载</button></details><details><summary>更换检索方案</summary><p class="muted">已有账号、资料和索引都会保留。开启完整方案需要另行下载素材模型；完成管理员设置后可切换。</p><label>检索方案<select id="changeMode"><option value="media">完整素材检索（建议12GB以上）</option><option value="text">轻量文字检索</option></select></label><button id="switchMode">保存并切换</button></details><details id="backupLocation"><summary>备份位置</summary>
 <p id="storageNotice" role="status" class="notice" hidden></p>
-<p>当前位置 <strong id="currentBackup" style="overflow-wrap:anywhere"></strong></p>
+<p>当前位置 <strong id="currentBackup" style="overflow-wrap:anywhere"></strong><br><span class="muted" id="currentBackupSpace"></span></p>
 <p class="muted">手动和定时备份都会写入所选位置的专用文件夹。换盘会短暂停止应用，复制并校验现有恢复点；原盘保留副本。</p>
 <div class="row"><button id="backupRoots">可用存储位置</button><button id="backupUp" disabled>上一级文件夹</button></div>
 <div class="folders" id="backupFolders"></div>
 <label>目标存储空间或文件夹<input id="backupFolder" placeholder="浏览上方文件夹，或填写 NAS 绝对路径"></label>
+<p id="targetBackupSpace" class="muted" role="status" hidden></p>
 <button id="saveBackupLocation" disabled>使用这个位置</button><button id="defaultBackupLocation" hidden>换回默认位置</button>
 </details><details><summary>从备份恢复</summary><p class="muted">恢复会先保存当前备份。完整素材方案会恢复数据库和两个索引；原始资料需由NAS备份保护。</p><p id="backupAccess" class="notice" role="status"></p><label>选择备份<select id="backup"></select></label><label>输入“恢复”确认<input id="confirm" autocomplete="off"></label><p id="backupNotice" role="status" class="notice"></p><button id="restore" disabled>恢复所选备份</button></details></section>
 <section><h2 id="phase">准备就绪</h2><p id="result"></p><pre id="logs" aria-live="polite">安装进度会显示在这里。</pre><p class="muted">安装成功后，打开 AI Space 创建管理员账号，再按页面提示添加文件夹、扫描和搜索。完成后可关闭终端中的安装向导。</p></section></main>
@@ -21,6 +22,40 @@ let backupParent = null;
 let backupBrowseRequest = 0;
 let backupBrowsing = false;
 let isExternal = false;
+let capacityRequest = 0;
+let capacityTimer;
+
+function formatSpace(space) {
+  if (!space || !Number.isFinite(space.free) || !Number.isFinite(space.total)) return '容量暂不可读';
+  function format(bytes) {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+    let value = bytes, unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return value.toLocaleString('zh-CN', {maximumFractionDigits: 2}) + ' ' + units[unit];
+  }
+  return '可用 ' + format(space.free) + ' / 总共 ' + format(space.total);
+}
+
+function targetSpace(message) {
+  $('targetBackupSpace').hidden = !message;
+  $('targetBackupSpace').textContent = message;
+}
+
+function readTypedCapacity() {
+  const version = ++capacityRequest;
+  clearTimeout(capacityTimer);
+  const path = $('backupFolder').value.trim();
+  targetSpace(path ? '正在读取目标容量…' : '');
+  if (!path) return;
+  capacityTimer = setTimeout(async () => {
+    try {
+      const result = await api('/backup-space?path=' + encodeURIComponent(path));
+      if (version === capacityRequest) targetSpace('目标位置 · ' + formatSpace(result.space));
+    } catch (error) {
+      if (version === capacityRequest) targetSpace(error.message);
+    }
+  }, 250);
+}
 function updateLocationButtons() {
   $('backupUp').disabled = busy || backupBrowsing || backupParent === null;
   $('backupFolder').disabled = busy || backupBrowsing;
@@ -30,21 +65,35 @@ function updateLocationButtons() {
 async function browseBackup(path='') {
   const requestNumber = ++backupBrowseRequest;
   backupBrowsing = true;
+  capacityRequest++;
+  clearTimeout(capacityTimer);
+  targetSpace('');
   updateLocationButtons();
   try {
-    const d = await api('/folders?path=' + encodeURIComponent(path));
+    const d = await api('/folders?purpose=backup&path=' + encodeURIComponent(path));
     if (requestNumber !== backupBrowseRequest) return;
     backupParent = d.parent;
     $('backupFolder').value = d.path;
+    targetSpace(d.path ? '目标位置 · ' + formatSpace(d.space) : '');
     $('backupFolders').replaceChildren();
     for (const item of d.folders) {
       const button = document.createElement('button');
       button.textContent = item.name;
+      if ('space' in item) {
+        const capacity = document.createElement('small');
+        capacity.className = 'muted';
+        capacity.style.display = 'block';
+        capacity.id = 'backupRootSpace' + $('backupFolders').childElementCount;
+        capacity.textContent = formatSpace(item.space);
+        button.setAttribute('aria-label', item.name);
+        button.setAttribute('aria-describedby', capacity.id);
+        button.append(capacity);
+      }
       button.onclick = () => browseBackup(item.path);
       $('backupFolders').append(button);
     }
   } catch (e) {
-    if (requestNumber === backupBrowseRequest) fail(e);
+    if (requestNumber === backupBrowseRequest) { fail(e); readTypedCapacity(); }
   } finally {
     if (requestNumber === backupBrowseRequest) {
       backupBrowsing = false;
@@ -54,7 +103,7 @@ async function browseBackup(path='') {
 }
 $('backupRoots').onclick = () => browseBackup();
 $('backupUp').onclick = () => browseBackup(backupParent || '');
-$('backupFolder').oninput = updateLocationButtons;
+$('backupFolder').oninput = () => { updateLocationButtons(); readTypedCapacity(); };
 $('saveBackupLocation').onclick = () => act('backup-location', {folder: $('backupFolder').value.trim()});
 $('defaultBackupLocation').onclick = () => act('backup-location', {default: true});
 async function browse(path=''){try{const d=await api('/folders?path='+encodeURIComponent(path));folder=d.path;parent=d.parent;$('location').textContent=folder||'选择资料所在位置';$('up').disabled=parent===null;$('choose').disabled=!folder;$('folders').replaceChildren();for(const item of d.folders){const b=document.createElement('button');b.textContent=item.name;b.onclick=()=>browse(item.path);$('folders').append(b);}}catch(e){fail(e);}}
@@ -84,6 +133,6 @@ $('backup').onchange = () => {
   enableRestore();
 };
 $('confirm').oninput = enableRestore;
-async function status(){try{const d=await api('/status');busy=d.busy;$('install').hidden=d.configured;$('maintenance').hidden=!d.configured;$('phase').textContent=busy?'正在处理，请保留此页面':'安装与维护进度';$('result').textContent=d.result;$('logs').textContent=d.logs.join('\n')||'等待开始';$('configured').textContent=d.mode==='media'?'完整素材检索已配置；首次启动完成后即可创建账号。':'轻量文字检索已配置。';$('open').href=location.protocol+'//'+location.hostname+':'+d.port;document.querySelectorAll('button').forEach(b=>b.disabled=busy);$('currentBackup').textContent=d.backup_path || '';isExternal=!!d.external_backup;updateLocationButtons();$('storageNotice').textContent=d.backup_notice||'';$('storageNotice').hidden=!d.backup_notice;showBackups(d.backups);$('backupAccess').textContent=d.backup_notice||'';}catch(e){fail(e);}}
+async function status(){try{const d=await api('/status');busy=d.busy;$('install').hidden=d.configured;$('maintenance').hidden=!d.configured;$('phase').textContent=busy?'正在处理，请保留此页面':'安装与维护进度';$('result').textContent=d.result;$('logs').textContent=d.logs.join('\n')||'等待开始';$('configured').textContent=d.mode==='media'?'完整素材检索已配置；首次启动完成后即可创建账号。':'轻量文字检索已配置。';$('open').href=location.protocol+'//'+location.hostname+':'+d.port;document.querySelectorAll('button').forEach(b=>b.disabled=busy);$('currentBackup').textContent=d.backup_path || '';$('currentBackupSpace').textContent=formatSpace(d.backup_space);isExternal=!!d.external_backup;updateLocationButtons();$('storageNotice').textContent=d.backup_notice||'';$('storageNotice').hidden=!d.backup_notice;showBackups(d.backups);$('backupAccess').textContent=d.backup_notice||'';}catch(e){fail(e);}}
 $('roots').onclick=()=>browse();$('up').onclick=()=>browse(parent||'');$('choose').onclick=()=>{$('library').value=folder;};$('begin').onclick=()=>act('install',{library:$('library').value,mode:$('mode').value,port:$('port').value,proxy:$('installProxy').value});$('saveNetwork').onclick=()=>act('network',{proxy:$('downloadProxy').value});$('switchMode').onclick=()=>act('mode',{mode:$('changeMode').value});$('restore').onclick=()=>act('restore',{name:$('backup').value,confirm:$('confirm').value});document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>act(b.dataset.action));status();browse();setInterval(status,2500);
 </script></html>

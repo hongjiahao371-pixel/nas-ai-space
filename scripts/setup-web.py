@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import subprocess
 import sqlite3
@@ -21,6 +22,17 @@ sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location('nas_manage', ROOT / 'scripts/manage.py')
 manage = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(manage)
+
+
+def disk_space(path, *, use_parent_if_missing=False):
+    try:
+        usage = shutil.disk_usage(path)
+    except FileNotFoundError:
+        # A new installation can still display its data volume before the first backup.
+        return disk_space(Path(path).parent) if use_parent_if_missing else None
+    except OSError:
+        return None
+    return {'free': usage.free, 'total': usage.total}
 
 
 class Wizard:
@@ -61,6 +73,15 @@ class Wizard:
         return {'path': str(path), 'parent': '' if path in self.roots else str(path.parent),
                 'folders': sorted(folders, key=lambda v: v['name'].casefold())}
 
+    def backup_folders(self, value):
+        result = self.folders(value)
+        if result['path']:
+            result['space'] = disk_space(result['path'])
+        else:
+            for item in result['folders']:
+                item['space'] = disk_space(item['path'])
+        return result
+
     def status(self):
         config = manage.configuration()
         directory_root = manage.backup_directory(config)
@@ -95,7 +116,8 @@ class Wizard:
             except (OSError, ValueError, KeyError):
                 backups = []
                 backup_notice = '当前账号无法读取备份目录，应用也未能提供列表。请检查应用是否启动以及部署账号的目录权限。'
-        return {'configured': (ROOT / '.env').is_file(), 'busy': self.busy, 'result': self.result,
+        current_space = disk_space(directory_root, use_parent_if_missing=not config.get('NAS_AI_BACKUP_PATH'))
+        return {'configured': (ROOT / '.env').is_file(), 'backup_space': current_space, 'busy': self.busy, 'result': self.result,
                 'logs': list(self.log), 'port': config.get('NAS_AI_PORT', '8766'),
                 'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': backups, 'backup_notice': backup_notice,
                 'backup_path': str(directory_root), 'external_backup': bool(config.get('NAS_AI_BACKUP_PATH'))}
@@ -205,7 +227,14 @@ def handler_for(wizard):
                 if parsed.path == '/status':
                     return self.respond(200, wizard.status())
                 if parsed.path == '/folders':
-                    return self.respond(200, wizard.folders(parse_qs(parsed.query).get('path', [''])[0]))
+                    query = parse_qs(parsed.query)
+                    browse = wizard.backup_folders if query.get('purpose') == ['backup'] else wizard.folders
+                    return self.respond(200, browse(query.get('path', [''])[0]))
+                if parsed.path == '/backup-space':
+                    path = parse_qs(parsed.query).get('path', [''])[0]
+                    if not path:
+                        raise ValueError('请选择目标位置')
+                    return self.respond(200, {'space': disk_space(wizard.folder(path))})
                 self.respond(404, {'error': '未找到'})
             except (ValueError, OSError) as error:
                 self.respond(400, {'error': str(error)})

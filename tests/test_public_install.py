@@ -1,9 +1,11 @@
+import shutil
 import argparse
 import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import tarfile
 import tempfile
 import threading
@@ -495,6 +497,19 @@ class WizardTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_backup_capacity_reports_the_selected_filesystem_and_handles_missing_paths(self):
+        space = self.wizard.backup_folders(str(self.library))['space']
+        self.assertEqual(space['total'], shutil.disk_usage(self.library).total)
+        self.assertGreaterEqual(space['free'], 0)
+        self.assertEqual(self.wizard.backup_folders('')['folders'][0]['space']['total'], space['total'])
+        missing = self.library/'missing'
+        self.assertIsNone(wizard_module.disk_space(missing))
+        self.assertEqual(wizard_module.disk_space(missing, use_parent_if_missing=True)['total'], space['total'])
+        with patch.object(wizard_module.shutil, 'disk_usage', side_effect=PermissionError()):
+            self.assertIsNone(wizard_module.disk_space(self.library, use_parent_if_missing=True))
+        with patch.object(wizard_module.shutil, 'disk_usage', return_value=SimpleNamespace(free=0, total=1200)):
+            self.assertEqual(wizard_module.disk_space(self.library), {'free': 0, 'total': 1200})
 
     def test_folder_browser_hides_files_hidden_dirs_and_external_symlinks(self):
         (self.library / '旅行').mkdir(); (self.library / '.private').mkdir()
