@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,8 @@ from app.services.extractors import (
 from app.services.faces import analyze_people
 from app.services.hardware import detect_hardware, memory_runtime
 from app.services import project_colors
+from app.services.backup_schedule import BackupSchedule
+from app.services.recovery import create_database_backup, database_points
 from app.services.ingest import collect_project_inbox
 from app.services.local_ai import LocalAIClient
 from app.services.albums import analyze_events, analyze_places
@@ -52,6 +54,8 @@ class TaskManager:
         self.light_workers: list[asyncio.Task] = []
         self.scheduler: asyncio.Task | None = None
         self.maintenance: asyncio.Task | None = None
+        self.backup_scheduler: asyncio.Task | None = None
+        self.backup_changed = asyncio.Event()
         self.scan_locks: dict[int, asyncio.Lock] = {}
         self.stopping = False
         self.quiescing = False
@@ -101,21 +105,15 @@ class TaskManager:
         self.workers = [asyncio.create_task(self._worker(index, self.queue), name=f"task-worker-{index}") for index in range(count)]
         self.light_workers = [asyncio.create_task(self._worker(0, self.light_queue), name="task-light-worker")]
         self.scheduler = asyncio.create_task(self._auto_index_loop(), name="auto-index-scheduler")
+        self.backup_scheduler = asyncio.create_task(self._backup_loop(), name="backup-scheduler")
         self.maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance-scheduler")
 
     async def stop(self) -> None:
         self.stopping = True
-        if self.scheduler:
-            self.scheduler.cancel()
-        if self.maintenance:
-            self.maintenance.cancel()
-        for worker in [*self.workers, *self.light_workers]:
-            worker.cancel()
         tasks = [*self.workers, *self.light_workers]
-        if self.scheduler:
-            tasks.append(self.scheduler)
-        if self.maintenance:
-            tasks.append(self.maintenance)
+        tasks.extend(task for task in (self.scheduler, self.maintenance, self.backup_scheduler) if task is not None)
+        for task in tasks:
+            task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def submit(
@@ -1030,6 +1028,92 @@ class TaskManager:
     def maintenance_status(self) -> dict[str, Any]:
         return dict(self.maintenance_state)
 
+    def backup_schedule(self) -> BackupSchedule:
+        return BackupSchedule.model_validate(self.database.get_setting('backup_schedule', {}))
+
+    def backup_schedule_status(self):
+        plan = self.backup_schedule()
+        upcoming = plan.next_after(datetime.now(timezone.utc))
+        return {'plan': plan.model_dump(), 'next_at': upcoming.isoformat() if upcoming else None,
+                'installation_enabled': self.settings.automatic_backup_enabled,
+                'installation_interval_hours': self.settings.automatic_backup_interval_hours,
+                'last_run': self.database.get_setting('backup_schedule_last_run', {}),
+                'error': self.maintenance_state.get('backup_error', '')}
+
+    def _due_backups(self, slot):
+        interval = self.settings.automatic_backup_interval_hours * 3600
+        points = database_points(self.settings.data_dir / 'backups')
+        bundles = self.recovery.list() if self.settings.multimodal_enabled else []
+        if slot is None:
+            db_due = not points or time.time() - points[0]['mtime'] >= interval
+            media_due = not bundles or bundles[0]['age_seconds'] >= interval
+        else:
+            key = slot.isoformat()
+            done = self.database.get_setting('backup_schedule_last_run', {})
+            def covered(kind, items):
+                if done.get(kind, {}).get('slot') == key:
+                    return True
+                # An already-published snapshot also covers a process exit before progress was recorded.
+                return any(slot.timestamp() <= p['mtime'] < slot.timestamp() + 60 for p in items)
+            db_due = not covered('database', points)
+            media_due = not covered('recovery', bundles)
+        return db_due, self.settings.multimodal_enabled and media_due
+
+    def _record_backup(self, kind, point, slot):
+        done = self.database.get_setting('backup_schedule_last_run', {})
+        done[kind] = {'name': point['name'], 'slot': slot.isoformat() if slot else None,
+                      'created_at': utc_now()}
+        self.database.set_setting('backup_schedule_last_run', done)
+        self.maintenance_state['last_backup' if kind == 'database' else 'last_recovery'] = point['name']
+
+    async def _run_automatic_backup(self, plan):
+        if plan.mode == 'off' or plan.mode == 'installation' and not self.settings.automatic_backup_enabled:
+            return
+        slot = plan.slot_at(datetime.now(timezone.utc))
+        if plan.mode == 'calendar' and slot is None:
+            return
+        if not any(await asyncio.to_thread(self._due_backups, slot)):
+            return
+        async with self.quiesce():
+            if self.backup_schedule() != plan:
+                return
+            if slot:
+                ready = datetime.now(timezone.utc).astimezone(slot.tzinfo)
+                if (ready.date() != slot.date() or ready.fold or
+                        plan.repeat_minutes and ready.strftime('%H:%M') > plan.end):
+                    return
+            db_due, media_due = await asyncio.to_thread(self._due_backups, slot)
+            if db_due:
+                point = await asyncio.to_thread(create_database_backup, self.database, self.settings)
+                self._record_backup('database', point, slot)
+                self.database.audit('backup.automatic', 'system', target_type='backup',
+                                    target_id=point['name'], detail={'bytes': point['bytes']})
+            if media_due:
+                result = await asyncio.to_thread(self.recovery.create)
+                self._record_backup('recovery', result, slot)
+                self.external_notifications.enqueue('backup:'+result['name'], 'backup.completed',
+                    '完整索引备份已完成', '元数据及双索引恢复包已校验')
+            self.maintenance_state['backup_error'] = ''
+
+    async def _backup_loop(self):
+        plan = self.backup_schedule()
+        delay = 0 if plan.mode == 'calendar' else 60
+        while not self.stopping:
+            if delay:
+                try:
+                    await asyncio.wait_for(self.backup_changed.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
+            self.backup_changed.clear()
+            try:
+                plan = self.backup_schedule()
+                await self._run_automatic_backup(plan)
+                delay = 60 - time.time() % 60 + 0.05 if plan.mode == 'calendar' else 3600
+            except Exception as exc:
+                self.maintenance_state['backup_error'] = f'{type(exc).__name__}: {exc}'[:1000]
+                logger.exception('Automatic backup failed')
+                delay = 15 if plan.mode == 'calendar' else 3600
+
     async def _maintenance_loop(self) -> None:
         await asyncio.sleep(60)
         while not self.stopping:
@@ -1040,28 +1124,6 @@ class TaskManager:
                     self.settings.task_retention_days,
                 )
                 self.maintenance_state["last_pruned"] = pruned
-                if self.settings.automatic_backup_enabled:
-                    from app.services.recovery import create_database_backup, database_points
-                    backups = await asyncio.to_thread(database_points, self.settings.data_dir / 'backups')
-                    latest_age = time.time() - backups[0]['mtime'] if backups else float('inf')
-                    if latest_age >= self.settings.automatic_backup_interval_hours * 3600:
-                        backup = await asyncio.to_thread(create_database_backup, self.database, self.settings)
-                        self.database.audit('backup.automatic', 'system', target_type='backup',
-                                            target_id=backup['name'], detail={'bytes': backup['bytes']})
-                        self.maintenance_state['last_backup'] = backup['name']
-                if self.settings.automatic_backup_enabled and self.settings.multimodal_enabled:
-                    bundles=self.recovery.list()
-                    interval=self.settings.automatic_backup_interval_hours*3600
-                    if not bundles or bundles[0]['age_seconds']>=interval:
-                        result=None
-                        async with self.quiesce():
-                            # Another manual/automatic capture may finish while this caller waits.
-                            current=self.recovery.list()
-                            if not current or current[0]['age_seconds']>=interval:
-                                result=await asyncio.to_thread(self.recovery.create)
-                        if result:
-                            self.maintenance_state['last_recovery']=result['name']
-                            self.external_notifications.enqueue('backup:'+result['name'],'backup.completed','完整索引备份已完成','元数据及双索引恢复包已校验')
                 if self.settings.multimodal_enabled:
                     mm=self.recovery.multimodal.status()
                     if mm.get('total_media') and not mm.get('pending_files'):

@@ -2049,6 +2049,90 @@ function openUserModal(user = null) {
   openModal($('#userModal'));
 }
 
+const backupPlanForm = $('#backupScheduleForm');
+let backupPlan = null;
+let backupPlanEdited = false;
+let backupPlanSaving = false;
+let backupPlanRevision = 0;
+
+function updateBackupPlanFields() {
+  const fields = backupPlanForm.elements;
+  const calendar = fields.mode.value === 'calendar';
+  const repeat = calendar && fields.frequency.value === 'repeat';
+  $('#backupCalendarFields').hidden = !calendar;
+  for (const input of $('#backupCalendarFields').querySelectorAll('input, select')) input.disabled = !calendar;
+  for (const label of $$('#backupScheduleForm [data-backup-repeat]')) {
+    label.hidden = !repeat;
+    label.querySelector('input').disabled = !repeat;
+  }
+}
+
+function renderBackupPlan(data) {
+  const plan = data.plan;
+  let description = '已关闭';
+  if (plan.mode === 'installation') description = data.installation_enabled
+    ? '沿用部署设置，每 ' + data.installation_interval_hours + ' 小时备份' : '沿用部署设置，已关闭';
+  if (plan.mode === 'calendar' && data.next_at) {
+    const when = new Date(data.next_at).toLocaleString('zh-CN', {
+      timeZone: plan.timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false});
+    description = '下次 ' + when + '（' + plan.timezone + '）';
+  }
+  $('#backupScheduleSummary').textContent = description + (data.error ? ' · ' + data.error : '');
+  if (!backupPlanEdited && JSON.stringify(plan) !== JSON.stringify(backupPlan)) {
+    const fields = backupPlanForm.elements;
+    fields.mode.value = plan.mode;
+    fields.start.value = plan.start;
+    fields.end.value = plan.end;
+    fields.timezone.value = plan.timezone;
+    fields.frequency.value = plan.repeat_minutes ? 'repeat' : 'once';
+    fields.interval.value = plan.repeat_minutes || 60;
+    for (const day of fields.weekday) day.checked = plan.weekdays.includes(Number(day.value));
+    updateBackupPlanFields();
+  }
+  backupPlan = plan;
+  $('#backupScheduleFields').disabled = false;
+}
+
+backupPlanForm.addEventListener('input', () => {
+  backupPlanEdited = true;
+  $('#backupScheduleMessage').textContent = '有未保存的更改';
+  updateBackupPlanFields();
+});
+
+backupPlanForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!backupPlan) return;
+  const fields = backupPlanForm.elements;
+  const plan = {...backupPlan, mode: fields.mode.value};
+  const message = $('#backupScheduleMessage');
+  if (plan.mode === 'calendar') {
+    plan.weekdays = [...fields.weekday].filter(day => day.checked).map(day => Number(day.value));
+    plan.start = fields.start.value;
+    plan.end = fields.end.value;
+    plan.timezone = fields.timezone.value.trim();
+    plan.repeat_minutes = fields.frequency.value === 'repeat' ? Number(fields.interval.value) : 0;
+    if (!plan.weekdays.length) { message.textContent = '请至少选择一个执行日'; return; }
+    if (plan.repeat_minutes && plan.end < plan.start) { message.textContent = '当天结束时间应晚于或等于首次备份时间'; return; }
+    try { new Intl.DateTimeFormat('zh-CN', {timeZone: plan.timezone}); }
+    catch { message.textContent = '请输入有效时区，例如 Asia/Shanghai'; return; }
+  }
+  backupPlanSaving = true;
+  backupPlanRevision++;
+  $('#backupScheduleFields').disabled = true;
+  try {
+    const saved = await api('/api/operations/backups/schedule', {method: 'PUT', body: JSON.stringify(plan)});
+    backupPlanEdited = false;
+    backupPlan = null;
+    renderBackupPlan(saved);
+    message.textContent = '计划已保存';
+  } catch (error) { message.textContent = error.message; }
+  finally {
+    backupPlanRevision++;
+    backupPlanSaving = false;
+    $('#backupScheduleFields').disabled = false;
+  }
+});
+
 $('#backupExportPoint').addEventListener('change', event => {
   event.target.dataset.expired = 'false';
   $('#downloadSelectedBackup').disabled = !event.target.value;
@@ -2057,12 +2141,14 @@ $('#backupExportPoint').addEventListener('change', event => {
 async function loadOperations() {
   loadRecovery();
   if (!isAdmin()) return;
+  const scheduleRequest = ++backupPlanRevision;
   try {
     const [data, audit, snapshots] = await Promise.all([
       api('/api/operations/status'),
       api('/api/audit?limit=100'),
       api('/api/operations/vector-snapshots'),
     ]);
+    if (!backupPlanSaving && scheduleRequest === backupPlanRevision) renderBackupPlan(data.backups.schedule);
     const incremental = data.backups.format === 'incremental';
     const formatButton = $('#toggleBackupFormat');
     formatButton.dataset.next = incremental ? 'full' : 'incremental';

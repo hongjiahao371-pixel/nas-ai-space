@@ -37,6 +37,7 @@ from app.config import settings
 from app.database import Database, configure_database
 from app.security import hash_password, session_token, token_digest, verify_password
 from app.services.backup_store import BackupStore
+from app.services.backup_schedule import BackupSchedule
 from app.services.recovery import create_database_backup, database_points
 from app.services.document_preview import document_preview, supports_document_preview
 from app.services.document_preview import LAYOUT_EXTENSIONS
@@ -1598,6 +1599,14 @@ def _production_readiness() -> dict[str, Any]:
         "本地模型端点可用" if local_ai.get("reachable") else "一个或多个本地模型端点不可达",
         True,
     )
+    now = datetime.now(timezone.utc)
+    recent_cutoff = now.timestamp() - max(48, settings.automatic_backup_interval_hours * 2) * 3600
+    plan = state.tasks.backup_schedule()
+    if plan.mode == 'calendar':
+        # A weekly plan can legitimately have no new point in the last 48 hours.
+        expected = plan.previous_at_or_before(now - timedelta(hours=1))
+        if expected:
+            recent_cutoff = min((now - timedelta(hours=48)).timestamp(), expected.timestamp())
     bundled_vector = False
     if settings.multimodal_enabled:
         mm=state.search.multimodal.status()
@@ -1609,7 +1618,7 @@ def _production_readiness() -> dict[str, Any]:
         add('multimodal_worker','ok' if mm.get('worker_alive') else 'warning',f"已索引 {mm['indexed_files']}/{mm['total_media']} · {mm.get('worker_status','等待服务')}")
         add('multimodal_errors','warning' if mm.get('errors') else 'ok',f"{mm.get('errors',0)} 个素材失败，{mm.get('terminal_errors',0)} 个需要人工检查")
         bundles=state.tasks.recovery.list()
-        fresh=bool(bundles and bundles[0].get('verified') and bundles[0]['age_seconds']<=max(48,settings.automatic_backup_interval_hours*2)*3600)
+        fresh=bool(bundles and bundles[0].get('verified') and now.timestamp() - bundles[0]['age_seconds'] >= recent_cutoff)
         bundled_vector = fresh and settings.qdrant_collection in bundles[0].get('captured_collections', [])
         add('recovery_backup','ok' if fresh else 'warning',bundles[0]['name'] if fresh else '缺少新鲜、已校验的双索引恢复包')
     token_ok = len(settings.api_token) >= 32
@@ -1645,16 +1654,16 @@ def _production_readiness() -> dict[str, Any]:
     )
     backup_directory = settings.data_dir / "backups"
     backups = database_points(backup_directory)
-    backup_age = time.time() - backups[0]["mtime"] if backups else None
-    backup_ok = backup_age is not None and backup_age <= max(48, settings.automatic_backup_interval_hours * 2) * 3600
+    backup_ok = bool(backups and backups[0]["mtime"] >= recent_cutoff)
     add(
         "backup",
         "ok" if backup_ok else "warning",
-        backups[0]["name"] if backup_ok else "缺少 48 小时内的 SQLite 备份",
+        backups[0]["name"] if backup_ok else "缺少近期数据库备份",
     )
     vector_snapshots = state.vectors.list_snapshots()
     recent_snapshot = bool(vector_snapshots and
-        time.time() - datetime.fromisoformat(vector_snapshots[0]['created_at']).timestamp() <= 48 * 3600)
+        datetime.fromisoformat(vector_snapshots[0]['created_at']).timestamp() >= (
+            recent_cutoff if plan.mode == 'calendar' else now.timestamp() - 48 * 3600))
     vector_detail = "缺少近期向量备份"
     if recent_snapshot:
         vector_detail = vector_snapshots[0]["name"]
@@ -1972,6 +1981,7 @@ def update_user(user_id: int, payload: UserUpdate, principal: Auth) -> dict[str,
 
 @app.get("/api/system")
 def system(principal: Auth) -> dict[str, Any]:
+    schedule = state.tasks.backup_schedule()
     result = {
         "hardware": detect_hardware().as_dict(),
         "metrics": runtime_metrics(),
@@ -2001,7 +2011,9 @@ def system(principal: Auth) -> dict[str, Any]:
                 "retry_base_seconds": settings.index_retry_base_seconds,
             },
             "maintenance": {
-                "automatic_backup_enabled": settings.automatic_backup_enabled,
+                "automatic_backup_mode": schedule.mode,
+                "automatic_backup_enabled": (settings.automatic_backup_enabled if schedule.mode == "installation"
+                                             else schedule.mode == "calendar"),
                 "automatic_backup_interval_hours": settings.automatic_backup_interval_hours,
                 "automatic_backup_retention": settings.automatic_backup_retention,
                 "task_retention_days": settings.task_retention_days,
@@ -6501,6 +6513,7 @@ def operations_status(principal: Auth) -> dict[str, Any]:
             "latest_bytes": backup_files[0]["bytes"] if backup_files else 0,
             "format": "incremental" if state.database.get_setting("incremental_backups", False) is True else "full",
             "points": backup_files,
+            "schedule": state.tasks.backup_schedule_status(),
         },
         "storage": {"total": disk.total, "used": disk.used, "free": disk.free},
         "tasks": task_stats,
@@ -6614,6 +6627,22 @@ def list_backup_choices(principal: Auth) -> dict[str, list[str]]:
     directory = settings.data_dir / "backups"
     return {'database': [p['name'] for p in database_points(directory)],
             'recovery': [p['name'] for p in state.tasks.recovery.list()]}
+
+
+@app.get('/api/operations/backups/schedule')
+def read_backup_schedule(principal: Auth):
+    _require_admin(principal)
+    return state.tasks.backup_schedule_status()
+
+
+@app.put('/api/operations/backups/schedule')
+async def change_backup_schedule(plan: BackupSchedule, principal: Auth):
+    _require_admin(principal)
+    if plan != state.tasks.backup_schedule():
+        state.database.set_setting('backup_schedule', plan.model_dump())
+        state.tasks.backup_changed.set()
+        _audit(principal, 'backup.schedule', 'backup', plan.mode, plan.model_dump())
+    return state.tasks.backup_schedule_status()
 
 
 @app.put('/api/operations/backups/format/{mode}')
