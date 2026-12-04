@@ -6,13 +6,15 @@ import fcntl
 import hashlib
 import io
 import json
+import math
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Iterator, Literal
+from zipfile import ZipFile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -43,7 +45,7 @@ class WatermarkCopy:
 
     @property
     def mime(self) -> str:
-        if self.kind == "pdf":
+        if self.kind in {"pdf", "native_pdf"}:
             return "application/pdf"
         return "video/mp4" if self.kind == "video" else "image/jpeg"
 
@@ -54,13 +56,15 @@ def watermark_copy(database: Database, settings: Settings, share: dict, version:
         return None
     source = Path(file["path"])
     kind = "image" if source.suffix.lower() in DESIGN_EXTENSIONS else version["kind"]
-    if source.suffix.lower() in LAYOUT_EXTENSIONS:
+    if source.suffix.lower() == ".pdf":
+        kind = "native_pdf" if share["can_download"] else "pdf_pages"
+    elif source.suffix.lower() in LAYOUT_EXTENSIONS:
         try:
             source = office_pdf_path(settings, source)
         except OSError:
             return None
         kind = "pdf"
-    if kind not in {"image", "video", "pdf"}:
+    if kind not in {"image", "video", "pdf", "native_pdf", "pdf_pages"}:
         return None
     if kind == "video" and version.get("proxy_path") and Path(version["proxy_path"]).is_file():
         source = Path(version["proxy_path"])
@@ -80,10 +84,12 @@ def watermark_copy(database: Database, settings: Settings, share: dict, version:
     scale = options.get("watermark_scale", 55)
     resolution = options.get("watermark_resolution", "auto") if kind == "video" else "auto"
     recipe = [3, str(source), stat.st_mtime_ns, stat.st_size, text, logo, position, scale]
+    if kind in {"native_pdf", "pdf_pages"}:
+        recipe.extend(("flattened-pdf-v1", kind))
     if resolution != "auto":
         recipe.append(resolution)
     key = hashlib.sha256(json.dumps(recipe, ensure_ascii=False).encode()).hexdigest()
-    suffix = {"video": ".mp4", "pdf": ".pdf", "image": ".jpg"}[kind]
+    suffix = {"video": ".mp4", "pdf": ".pdf", "native_pdf": ".pdf", "pdf_pages": ".zip", "image": ".jpg"}[kind]
     path = settings.cache_dir / "share-watermarks" / str(share["id"]) / str(version["id"]) / (key + suffix)
     return WatermarkCopy(source, path, kind, text, key, logo, position, scale, resolution)
 
@@ -200,17 +206,104 @@ def _video_frame_size(stream: dict, resolution: WatermarkResolution) -> tuple[in
     return even(width), even(height)
 
 
-def render_watermark(copy: WatermarkCopy) -> None:
+def _marked_pdf_pages(copy: WatermarkCopy, work: Path, cancelled: Callable[[], bool]) -> Iterator[tuple[int, Path, float, float]]:
+    from pypdf import PdfReader
+    from app.services.design_documents import _run as run_design_renderer
+
+    def source_id():
+        stat = copy.source.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    revision = source_id()
+    raster = work / "raster.png"
+    with copy.source.open("rb") as stream:
+        reader = PdfReader(stream)
+        if reader.is_encrypted:
+            raise ValueError("PDF 已加密，请提供解除密码保护的交付副本")
+        if not reader.pages:
+            raise ValueError("PDF 中没有可预览的页面")
+        for number, page in enumerate(reader.pages, 1):
+            if cancelled():
+                raise InterruptedError("已取消 PDF 水印任务")
+            if shutil.disk_usage(work).free < 256 * 1024 * 1024:
+                raise OSError("存储空间不足，无法生成带水印的 PDF")
+            media, crop = page.mediabox, page.cropbox
+            width = float(min(media.right, crop.right) - max(media.left, crop.left)) * page.user_unit
+            height = float(min(media.top, crop.top) - max(media.bottom, crop.bottom)) * page.user_unit
+            if not all(math.isfinite(side) and side > 0 for side in (width, height)):
+                raise ValueError("PDF 页面的可见范围无效")
+            if page.rotation % 180 == 90:
+                width, height = height, width
+            pixels = max(1, math.ceil(min(3200, max(width, height) * 2)))
+            run_design_renderer(["pdftoppm", "-f", str(number), "-l", str(number), "-singlefile",
+                                 "-cropbox", "-scale-to", str(pixels), "-png", str(copy.source),
+                                 str(raster.with_suffix(""))], work, cancelled)
+            with Image.open(raster) as frame:
+                image = frame.convert("RGBA")
+            label = _overlay(copy, *image.size)
+            image.alpha_composite(label, (_offset(copy.position[1], image.width - label.width),
+                                          _offset(copy.position[0], image.height - label.height)))
+            jpeg = work / f"page-{number}.jpg"
+            image.convert("RGB").save(jpeg, quality=94, subsampling=0)
+            yield number, jpeg, width, height
+            jpeg.unlink()
+    if cancelled():
+        raise InterruptedError("已取消 PDF 水印任务")
+    if source_id() != revision:
+        raise ValueError("生成水印时原 PDF 已更新，请重新打开分享")
+
+
+def _render_native_pdf(copy: WatermarkCopy, work: Path, output: Path, cancelled: Callable[[], bool]) -> None:
+    from reportlab.pdfgen.canvas import Canvas
+    from app.services.design_documents import _run as run_design_renderer
+
+    pages = _marked_pdf_pages(copy, work, cancelled)
+    if copy.kind == "pdf_pages":
+        with ZipFile(output, "w") as archive:
+            for number, jpeg, _, _ in pages:
+                archive.write(jpeg, f"{number}.jpg")
+        return
+
+    batches: list[Path] = []
+    canvas = None
+    for number, jpeg, width, height in pages:
+        if canvas is None:
+            batches.append(work / f"batch-{len(batches)}.pdf")
+            canvas = Canvas(str(batches[-1]), pageCompression=1, invariant=1)
+            batch_bytes = 0
+        canvas.setPageSize((width, height))
+        canvas.drawImage(str(jpeg), 0, 0, width, height)
+        canvas.showPage()
+        batch_bytes += jpeg.stat().st_size
+        # Release encoded image data periodically on small-memory NAS devices.
+        if batch_bytes >= 16 * 1024 * 1024 or number % 64 == 0:
+            canvas.save()
+            canvas = None
+    if canvas is not None:
+        canvas.save()
+    if cancelled():
+        raise InterruptedError("已取消 PDF 水印任务")
+    if len(batches) == 1:
+        batches[0].replace(output)
+    else:
+        merge_bytes = sum(part.stat().st_size for part in batches) + 16 * 1024 * 1024
+        if shutil.disk_usage(work).free < merge_bytes:
+            raise OSError("存储空间不足，无法合并带水印的 PDF")
+        run_design_renderer(["pdfunite", *map(str, batches), str(output)], work, cancelled,
+                            max_output_bytes=merge_bytes)
+
+
+def render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool] = lambda: False) -> None:
     destination = copy.destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     # The playback worker and the cloud uploader can request the same recipe at once.
     with (destination.parent / ".render.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not destination.is_file():
-            _render_watermark(copy)
+            _render_watermark(copy, cancelled)
 
 
-def _render_watermark(copy: WatermarkCopy) -> None:
+def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool]) -> None:
     destination = copy.destination
     if shutil.disk_usage(destination.parent).free < 256 * 1024 * 1024:
         raise OSError("存储空间不足，无法生成带水印的副本")
@@ -223,6 +316,8 @@ def _render_watermark(copy: WatermarkCopy) -> None:
             image.alpha_composite(label, (_offset(copy.position[1], image.width - label.width),
                                           _offset(copy.position[0], image.height - label.height)))
             image.convert("RGB").save(output, quality=88)
+        elif copy.kind in {"native_pdf", "pdf_pages"}:
+            _render_native_pdf(copy, work, output, cancelled)
         elif copy.kind == "pdf":
             from pypdf import PdfReader, PdfWriter
             from reportlab.pdfgen.canvas import Canvas
@@ -277,7 +372,8 @@ def _render_watermark(copy: WatermarkCopy) -> None:
         output.replace(destination)
 
 
-def prepare_share_watermark(database: Database, settings: Settings, share_id: int, version_id: int, key: str) -> None:
+def prepare_share_watermark(database: Database, settings: Settings, share_id: int, version_id: int, key: str,
+                            cancelled: Callable[[], bool] = lambda: False) -> None:
     workspaces = WorkspaceService(database)
     share = workspaces.share(share_id)
     version = workspaces.version(version_id)
@@ -288,4 +384,4 @@ def prepare_share_watermark(database: Database, settings: Settings, share_id: in
         return
     copy = watermark_copy(database, settings, share, version)
     if copy and copy.key == key and not copy.destination.is_file():
-        render_watermark(copy)
+        render_watermark(copy, cancelled)

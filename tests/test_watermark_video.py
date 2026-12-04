@@ -38,7 +38,8 @@ class WatermarkVideoTests(unittest.TestCase):
                     tasks = [workers.submit(prepare) for _ in range(2)]
                     for task in tasks:
                         task.result(timeout=60)
-                render.assert_called_once_with(copy)
+                render.assert_called_once()
+                self.assertEqual(render.call_args.args[0], copy)
             self.assertFalse(low_bitrate_path(output, "720p").exists())
             for file in [output, low_bitrate_path(output, "480p")]:
                 with self.subTest(file=file.name):
