@@ -152,8 +152,10 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     fid = request("POST", "/api/uploads", headers={"X-Filename": clip.name}, content=clip.read_bytes())["file"]["id"]
     asset = request("POST", f"/api/projects/{pid}/assets", json={"file_id": fid, "title": "Time range"})
     aid, vid = asset["id"], asset["cover_version_id"]
+    other = request("POST", f"/api/assets/{aid}/versions", json={"file_id": fid, "label": "Alternate cut"})["id"]
+    request("PATCH", f"/api/asset-versions/{vid}", json={"make_current": True})
     share = request("POST", f"/api/projects/{pid}/shares", json={
-        "asset_id": aid, "version_id": vid, "name": "Frame review", "can_comment": True, "can_download": False,
+        "asset_id": aid, "can_view_versions": True, "name": "Frame review", "can_comment": True, "can_download": False,
     })
     guest.goto(base + "/share/" + share["token"])
     form = guest.locator("[data-public-comment-form]")
@@ -173,6 +175,18 @@ def verify_video_feedback(request, base, lib, pid, team, guest):
     expect(form.locator("[name=time_end]")).to_have_value("2.202")
     form.locator("[name=guest_name]").fill("Frame reviewer")
     form.locator("[name=body]").fill("Track this area during this interval")
+    guest.locator(f"[data-public-version='{other}']").click()
+    expect(stroke).to_have_count(0)
+    expect(guest.locator(".comment-pin.pending")).to_have_count(0)
+    expect(form.locator("[name=body]")).to_be_empty()
+    expect(form.locator("[name=time_start]")).to_be_empty()
+    guest.locator(f"[data-public-version='{vid}']").click()
+    expect_position(video, end)
+    expect(stroke).to_have_count(1)
+    expect(guest.locator(".comment-pin.pending")).to_have_count(1)
+    expect(form.locator("[name=body]")).to_have_value("Track this area during this interval")
+    expect(form.locator("[name=time_start]")).to_have_value("1.235")
+    expect(form.locator("[name=time_end]")).to_have_value("2.202")
     form.get_by_role("button", name="发布意见").click()
     comment = guest.locator("[data-public-review]").filter(has_text="Track this area")
     jump = comment.locator("[data-jump-public-comment]")

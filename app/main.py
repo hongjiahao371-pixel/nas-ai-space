@@ -1330,6 +1330,8 @@ def _public_asset_payload(
             "SELECT name FROM project_statuses WHERE project_id = ? AND key = ?", (share["project_id"], asset["status"]),
         )
         public["status_label"] = status["name"] if status else asset["status"]
+    if len(allowed_versions) > 1 and asset["cover_version_id"] in allowed_versions:
+        public["current_version_id"] = asset["cover_version_id"]
     return public | {"versions": public_versions, "comments": comments}
 
 

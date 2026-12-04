@@ -1,3 +1,7 @@
+## 2026-12-04 客户链接切换交付版本
+
+允许查看全部版本的客户链接会先打开团队指定的当前版。切换时，说明跟随画面，未发布的意见、附件和视频标记留在各自的版本。Chromium、Firefox 与独立 v1.14.5 项目的升级回退已实际验证。[逐项记录](ACCEPTANCE-customer-versions.md)
+
 ## 2026-12-04 Resolve 的同帧审阅意见
 
 修复了多人在同一帧留言时导入 Resolve 后缺少意见的问题。两种帧率下已读回七条意见，并验证客户可见范围和长评论。[网页与 Resolve 验收](ACCEPTANCE-review-collisions.md)

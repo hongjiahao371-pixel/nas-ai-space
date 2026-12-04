@@ -5227,19 +5227,21 @@ function renderPublicPins(card) {
   const stage = $('.public-asset-stage', card);
   const comments = (asset.comments || []).filter(item => item.version_id == null || item.version_id === state.publicVersionIds[asset.id]);
   renderCommentPins(stage, commentThreads(asset.comments || [], state.publicVersionIds[asset.id]), draft);
-  renderDrawingLayer(stage, comments, stage.draftDrawing || []);
+  renderDrawingLayer(stage, comments, form?.draftDrawing || []);
 }
 
-function resetPublicCommentContext(card) {
-  const form = $('[data-public-comment-form]', card);
+function resetPublicCommentContext(card, form = $('[data-public-comment-form]', card)) {
   if (!form) return;
   delete form.dataset.replyTo;
   delete form.dataset.anchorX;
   delete form.dataset.anchorY;
-  const stage = $('.public-asset-stage', card);
-  stage.classList.remove('placing-pin');
-  stage.draftDrawing = []; stage.activeStroke = null;
-  $('[data-public-drawing]', stage)?.classList.remove('drawing');
+  form.draftDrawing = [];
+  if (card.contains(form)) {
+    const stage = $('.public-asset-stage', card);
+    stage.classList.remove('placing-pin');
+    stage.activeStroke = null;
+    $('[data-public-drawing]', stage)?.classList.remove('drawing');
+  }
   $('[data-public-draw]', form)?.setAttribute('aria-pressed', 'false');
   $('[data-public-anchor]', form).setAttribute('aria-pressed', 'false');
   $('[data-public-cancel-context]', form).hidden = true;
@@ -5249,6 +5251,65 @@ function resetPublicCommentContext(card) {
     field.value = '';
   }
   for (const button of $$('[data-public-current-time], [data-public-end-time]', form)) button.disabled = false;
+}
+
+function publicCommentForm(assetId, version) {
+  return `<form class="public-comment-form" data-public-comment-form="${assetId}" data-public-form-version="${version?.id || ''}"><input name="guest_name" required maxlength="80" placeholder="你的名字">
+    <textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea>
+    <div class="public-comment-tools">
+      <button type="button" class="secondary" data-public-current-time${['audio','video'].includes(version?.kind) ? '' : ' hidden'}>设为开始时间</button>
+      <button type="button" class="secondary" data-public-end-time${['audio','video'].includes(version?.kind) ? '' : ' hidden'}>设为结束时间</button>
+      <button type="button" class="secondary" data-public-anchor aria-pressed="false"${publicFrameToolsVisible(version) ? '' : ' hidden'}>标记画面位置</button>
+      <button type="button" class="secondary" data-public-draw aria-pressed="false"${publicFrameToolsVisible(version) ? '' : ' hidden'}>画笔批注</button>
+      <button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div>
+    <div class="public-cue-fields" data-public-cue-fields${['audio','video'].includes(version?.kind) ? '' : ' hidden'}><label>开始（秒）<input name="time_start" type="number" min="0" step="0.001"></label><label>结束（秒，可选）<input name="time_end" type="number" min="0" step="0.001"></label></div>
+    <label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label>
+    <button class="primary">发布意见</button>
+  </form>`;
+}
+
+// Keep the form node itself so the browser retains its selected local files.
+function switchPublicCommentForm(card, assetId, version) {
+  const form = $('[data-public-comment-form]', card);
+  if (!form || Number(form.dataset.publicFormVersion) === version.id) return;
+  const drafts = card.versionForms ||= new Map();
+  rememberPublicForm(card, form, drafts);
+  const previous = drafts.get(version.id);
+  if (previous) {
+    drafts.delete(version.id);
+    form.replaceWith(previous);
+  } else {
+    form.insertAdjacentHTML('afterend', publicCommentForm(assetId, version));
+    form.nextElementSibling.elements.guest_name.value = form.elements.guest_name.value;
+    form.remove();
+  }
+}
+
+function rememberPublicForm(card, form, drafts) {
+  const media = $('.public-asset-stage video, .public-asset-stage audio', card);
+  if (media?.readyState >= 1) form.playbackTime = media.currentTime;
+  drafts.set(Number(form.dataset.publicFormVersion), form);
+}
+
+function restorePublicDraftTools(card) {
+  const form = $('[data-public-comment-form]', card);
+  const stage = $('.public-asset-stage', card);
+  stage.classList.toggle('placing-pin', form?.querySelector('[data-public-anchor]')?.getAttribute('aria-pressed') === 'true');
+  $('[data-public-drawing]', stage).classList.toggle('drawing', form?.querySelector('[data-public-draw]')?.getAttribute('aria-pressed') === 'true');
+  if (form?.playbackTime) seekReviewTime($('video, audio', stage), form.playbackTime);
+}
+
+function publicDisplayVersion(asset) {
+  return asset.versions.find(v => v.id === state.publicVersionIds[asset.id])
+    || asset.versions.find(v => v.id === asset.current_version_id) || asset.versions[0];
+}
+
+function publicVersionDescription(asset, version) {
+  return `<p>${esc(asset.description || version?.caption || '')}</p>${eipPreviewNote(version?.file_name)}`;
+}
+
+function publicVersionButtons(asset, current) {
+  return asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}" aria-pressed="${version.id === current?.id}">V${version.version_number} · ${esc(version.label || version.file_name)}${asset.versions.length > 1 && version.id === asset.current_version_id ? ' · 当前' : ''}</button>`).join('');
 }
 
 function publicStageContent(version, share) {
@@ -5261,18 +5322,17 @@ function publicFrameToolsVisible(version) {
 
 function updatePublicVersion(card, asset, version, share) {
   if(publicModelDispose){publicModelDispose();publicModelDispose=null;}
-  const versionChanged = state.publicVersionIds[asset.id] !== Number(version.id);
+  switchPublicCommentForm(card, asset.id, version);
   state.publicVersionIds[asset.id] = Number(version.id);
   const stage = $('.public-asset-stage', card);
-  const drawing = !versionChanged && $('[data-public-drawing]', stage)?.classList.contains('drawing');
   stage.activeStroke = null;
   stage.innerHTML = publicStageContent(version, share);
   $('.public-comment-list', card).innerHTML = publicComments(asset, version.id, share);
   for (const button of $$('[data-public-version]', card)) {
     button.setAttribute('aria-pressed', String(Number(button.dataset.publicVersion) === Number(version.id)));
   }
-  if (versionChanged) resetPublicCommentContext(card);
-  else if (drawing) $('[data-public-drawing]', stage).classList.add('drawing');
+  restorePublicDraftTools(card);
+  $('.public-version-description', card).innerHTML = publicVersionDescription(asset, version);
   for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = !publicFrameToolsVisible(version);
   const timed = ['video', 'audio'].includes(version.kind);
   for (const control of $$('[data-public-cue-fields], [data-public-current-time], [data-public-end-time]', card)) control.hidden = !timed;
@@ -5296,7 +5356,9 @@ async function refreshPublicWatermark(button) {
     const index = state.publicShareData.assets.findIndex(item => item.id === id);
     if (index < 0 || !card.isConnected) return;
     state.publicShareData.assets[index] = asset;
-    const version = asset.versions.find(item => item.id === state.publicVersionIds[id]) || asset.versions[0];
+    const version = publicDisplayVersion(asset);
+    for (const button of $$('[data-public-version]', card)) button.remove();
+    $('.public-download', card).insertAdjacentHTML('beforebegin', publicVersionButtons(asset, version));
     if (version) updatePublicVersion(card, asset, version, data.share);
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
@@ -5316,18 +5378,45 @@ function renderPublicShare(data, append = false) {
   $('#publicShareTitle').textContent = data.share.name;
   $('#publicShareDescription').textContent = data.share.project_description || data.share.project_name;
   const markup = data.assets.map(asset => {
-    const selectedId = state.publicVersionIds[asset.id];
-    const current = asset.versions.find(version => Number(version.id) === Number(selectedId)) || asset.versions[0];
+    const current = publicDisplayVersion(asset);
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}" aria-pressed="${version.id === current?.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-current-time${['audio','video'].includes(current?.kind) ? '' : ' hidden'}>设为开始时间</button><button type="button" class="secondary" data-public-end-time${['audio','video'].includes(current?.kind) ? '' : ' hidden'}>设为结束时间</button><button type="button" class="secondary" data-public-anchor aria-pressed="false"${publicFrameToolsVisible(current) ? '' : ' hidden'}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${publicFrameToolsVisible(current) ? '' : ' hidden'}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><div class="public-cue-fields" data-public-cue-fields${['audio','video'].includes(current?.kind) ? '' : ' hidden'}><label>开始（秒）<input name="time_start" type="number" min="0" step="0.001"></label><label>结束（秒，可选）<input name="time_end" type="number" min="0" step="0.001"></label></div><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><div class="public-version-description">${publicVersionDescription(asset, current)}</div><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${publicVersionButtons(asset, current)}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? publicCommentForm(asset.id, current) : ''}</div></div>
     </article>`;
   }).join('');
-  if (append) $('#publicAssets').insertAdjacentHTML('beforeend', markup);
-  else $('#publicAssets').innerHTML = markup;
+  const container = $('#publicAssets');
+  if (append) container.insertAdjacentHTML('beforeend', markup);
+  else {
+    // A guest metadata edit reloads this list. Reattach drafts only for versions
+    // still visible and commentable in the same share.
+    const previous = new Map();
+    if (data.share.can_comment && data.share.id === state.publicShareData?.share.id) {
+      for (const card of container.querySelectorAll('[data-public-asset]')) {
+        const form = $('[data-public-comment-form]', card);
+        if (!form) continue;
+        const drafts = card.versionForms || new Map();
+        rememberPublicForm(card, form, drafts);
+        previous.set(Number(card.dataset.publicAsset), drafts);
+      }
+    }
+    container.innerHTML = markup;
+    for (const asset of data.assets) {
+      const drafts = previous.get(asset.id);
+      if (!drafts) continue;
+      const card = $(`[data-public-asset="${asset.id}"]`, container);
+      const activeForm = $('[data-public-comment-form]', card);
+      card.versionForms = new Map();
+      for (const {id} of asset.versions) {
+        const saved = drafts.get(id);
+        if (!saved) continue;
+        if (id === Number(activeForm.dataset.publicFormVersion)) activeForm.replaceWith(saved);
+        else card.versionForms.set(id, saved);
+      }
+      restorePublicDraftTools(card);
+    }
+  }
   const pagination = data.pagination || { total: data.assets.length, offset: 0, has_more: false };
-  state.publicShareNextOffset = Number(pagination.offset || 0) + data.assets.length;
   state.publicShareHasMore = Boolean(pagination.has_more);
   $('#publicLoadMore').hidden = !state.publicShareHasMore;
   state.publicShareData = append && state.publicShareData
@@ -5335,27 +5424,65 @@ function renderPublicShare(data, append = false) {
     : data;
 }
 
+let publicShareRevision = 0;
+let publicShareRefreshing = false;
+
 async function loadPublicShare(accessCode = '', offset = 0, append = false) {
+  if (append && (publicShareRefreshing || !state.publicShareData)) return;
+  const revision = append ? publicShareRevision : ++publicShareRevision;
+  if (!append) publicShareRefreshing = true;
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
-  const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ access_code: accessCode, limit: 200, offset }),
-  });
-  if (response.status === 401) {
-    $('#publicAccessForm').hidden = false;
-    if (accessCode) toast('访问码错误', true);
-    return;
+  const loaded = !append && state.publicShareData ? state.publicShareNextOffset : 0;
+  const existing = new Set(append ? state.publicShareData.assets.map(item => item.id) : []);
+  const assets = new Map();
+  let next = offset;
+  let data;
+  try {
+    do {
+      const limit = next > offset && loaded > next ? Math.min(200, loaded - next) : 200;
+      const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ access_code: accessCode, limit, offset: next }),
+      });
+      if (revision !== publicShareRevision) return;
+      if (response.status === 401) {
+        $('#publicAccessForm').hidden = false;
+        $('#publicAssets').replaceChildren();
+        $('#publicLoadMore').hidden = true;
+        state.publicShareData = null;
+        if (accessCode) toast('访问码错误', true);
+        return;
+      }
+      if (!response.ok) {
+        let detail = '分享不存在或已过期';
+        try { detail = (await response.json()).detail || detail; } catch {}
+        if (revision !== publicShareRevision) return;
+        if (state.publicShareData && (response.status >= 500 || response.status === 429)) {
+          toast('暂时无法更新分享，请稍后重试', true);
+          return;
+        }
+        state.publicShareData = null;
+        $('#publicAssets').innerHTML = `<div class="empty-state"><b>${esc(detail)}</b></div>`;
+        $('#publicLoadMore').hidden = true;
+        return;
+      }
+      data = await response.json();
+      if (revision !== publicShareRevision) return;
+      for (const item of data.assets) {
+        if (!existing.has(item.id)) assets.set(item.id, item);
+      }
+      next += data.assets.length;
+    } while (data.assets.length && data.pagination?.has_more && next < loaded);
+    state.publicAccessCode = accessCode;
+    $('#publicAccessForm').hidden = true;
+    renderPublicShare({...data, assets: [...assets.values()]}, append);
+    state.publicShareNextOffset = next;
+  } catch (error) {
+    if (revision === publicShareRevision) toast(error.message || '暂时无法读取分享', true);
+  } finally {
+    if (!append && revision === publicShareRevision) publicShareRefreshing = false;
   }
-  if (!response.ok) {
-    let detail = '分享不存在或已过期';
-    try { detail = (await response.json()).detail || detail; } catch {}
-    $('#publicAssets').innerHTML = `<div class="empty-state"><b>${esc(detail)}</b></div>`;
-    return;
-  }
-  state.publicAccessCode = accessCode;
-  $('#publicAccessForm').hidden = true;
-  renderPublicShare(await response.json(), append);
 }
 
 function bootPublicShare() {
@@ -6833,7 +6960,9 @@ document.addEventListener('click', async event => {
 function drawingContext(layer) {
   const stage = layer.parentElement;
   const internal = layer.id === 'annotationLayer';
-  return {stage, internal, drafts: internal ? state.annotationStrokes : (stage.draftDrawing ||= [])};
+  if (internal) return {stage, internal, drafts: state.annotationStrokes};
+  const form = $('[data-public-comment-form]', stage.closest('[data-public-asset]'));
+  return {stage, internal, drafts: form ? (form.draftDrawing ||= []) : []};
 }
 
 function refreshDrawingContext(layer) {
@@ -8040,7 +8169,8 @@ document.addEventListener('submit', async event => {
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
   const selection = form.elements.attachments.files;
   const files = [...selection];
-  const versionId = state.publicVersionIds[form.dataset.publicCommentForm];
+  const card = form.closest('[data-public-asset]');
+  const versionId = Number(form.dataset.publicFormVersion);
   const replyTo = form.dataset.replyTo;
   const scope = attachmentScope();
   const values = Object.fromEntries(new FormData(form));
@@ -8060,7 +8190,7 @@ document.addEventListener('submit', async event => {
       body: JSON.stringify({
         access_code: state.publicAccessCode,
         asset_id: Number(form.dataset.publicCommentForm),
-        version_id: state.publicVersionIds[form.dataset.publicCommentForm] || null,
+        version_id: versionId || null,
         guest_name: values.guest_name,
         body: values.body,
         parent_id: form.dataset.replyTo ? Number(form.dataset.replyTo) : null,
@@ -8068,19 +8198,22 @@ document.addEventListener('submit', async event => {
         time_end: end,
         x: form.dataset.anchorX == null ? null : Number(form.dataset.anchorX),
         y: form.dataset.anchorY == null ? null : Number(form.dataset.anchorY),
-        drawing: $('.public-asset-stage', form.closest('[data-public-asset]')).draftDrawing || [],
+        drawing: form.draftDrawing || [],
       }),
     });
     if (!response.ok) {
       const payload = await response.json();
+      if (response.status === 404 && payload.detail === '分享版本不存在') {
+        throw new Error('这个版本已移出分享范围。请先复制草稿，刷新页面后核对当前版本。');
+      }
       throw new Error(payload.detail || '评论发布失败');
     }
     const comment = await response.json();
     if (scope !== attachmentScope()) return;
-    const sameContext = versionId === state.publicVersionIds[form.dataset.publicCommentForm] && replyTo === form.dataset.replyTo;
-    if (form.isConnected && clearPublishedFields(form, values, selection, sameContext)) {
+    if (clearPublishedFields(form, values, selection, replyTo === form.dataset.replyTo)) {
       form.reset();
-      resetPublicCommentContext(form.closest('[data-public-asset]'));
+      form.elements.guest_name.value = values.guest_name;
+      resetPublicCommentContext(form.closest('[data-public-asset]') || card, form);
     }
     await finishCommentUploads(comment, files, scope);
   } catch (error) { toast(error.message, true); }
