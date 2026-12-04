@@ -6,13 +6,33 @@ function validPoint(p) {
 }
 
 function fitSplinePaths(entity) {
-  if (entity.closed || entity.periodic) throw new Error('仅含拟合点的闭合样条曲线暂时无法预览');
+  const closed = Boolean(entity.closed || entity.periodic);
   const raw = entity.fitPoints;
   if (raw.length < 2 || raw.length > 32768) throw new Error('样条曲线的拟合点数量不在预览范围内');
   const points = raw.map(p => {
     if (![p.x, p.y, p.z ?? 0].every(Number.isFinite)) throw new Error('样条曲线的拟合点坐标无效');
     return new THREE.Vector3(p.x, p.y, p.z ?? 0);
   });
+
+  if (closed) {
+    if (points[0].equals(points.at(-1))) points.pop();
+    if (points.length < 3) throw new Error('闭合样条曲线至少需要三个拟合点');
+    points.push(points[0]);
+  }
+  const tangent = value => {
+    if (!value) return null;
+    const direction = new THREE.Vector3(value.x, value.y, value.z ?? 0);
+    if (!validPoint(direction)) throw new Error('样条曲线的端点切线无效');
+    const scale = Math.max(Math.abs(direction.x), Math.abs(direction.y), Math.abs(direction.z));
+    return scale ? direction.set(direction.x/scale, direction.y/scale, direction.z/scale).normalize() : null;
+  };
+  const start = tangent(entity.startTangent);
+  let end = tangent(entity.endTangent);
+  if (entity.periodic && start && end) {
+    if (start.dot(end) < 1 - 1e-8) throw new Error('周期样条曲线的起止切线方向冲突，请核对接缝或提供控制点');
+    end = start;
+  }
+  const periodic = closed && !start && !end;
 
   // Parameterize by chord length. Solve for second derivatives in each axis:
   // an unspecified endpoint is natural, an explicit tangent fixes its direction.
@@ -25,24 +45,30 @@ function fitSplinePaths(entity) {
     lengths.push(length);
     slopes.push(chord.divideScalar(length));
   }
+  if (closed && (entity.linear || entity.degreeOfSplineCurve === 1)) return [points];
+  if (closed && entity.degreeOfSplineCurve != null && entity.degreeOfSplineCurve !== 3) {
+    throw new Error('缺少控制点的闭合样条曲线仅支持一次和三次拟合');
+  }
+  // Solve the open tridiagonal system first. For a periodic fit, track the
+  // contribution of a shared, unknown second derivative at the seam.
+  const seam = periodic ? new Float64Array(count) : null;
   const diagonal = new Float64Array(count);
   const upper = new Float64Array(count);
   for (let i = 0; i < count; i++) {
     let lower = 0;
     const rhs = new THREE.Vector3();
     if (i === 0 || i === count - 1) {
-      const end = i !== 0;
-      const value = end ? entity.endTangent : entity.startTangent;
-      const tangent = value && new THREE.Vector3(value.x, value.y, value.z ?? 0);
-      if (tangent && !validPoint(tangent)) throw new Error('样条曲线的端点切线无效');
+      const last = i !== 0;
+      const direction = last ? (end || (closed && start)) : (start || (closed && end));
       diagonal[i] = 1;
-      if (tangent?.lengthSq() > 0) {
-        const j = end ? i - 1 : 0;
-        tangent.normalize();
-        lower = end ? lengths[j] : 0;
-        upper[i] = end ? 0 : lengths[j];
+      if (periodic) {
+        seam[i] = 1;
+      } else if (direction) {
+        const j = last ? i - 1 : 0;
+        lower = last ? lengths[j] : 0;
+        upper[i] = last ? 0 : lengths[j];
         diagonal[i] = 2 * lengths[j];
-        rhs.subVectors(tangent, slopes[j]).multiplyScalar(end ? 6 : -6);
+        rhs.subVectors(direction, slopes[j]).multiplyScalar(last ? 6 : -6);
       }
     } else {
       lower = lengths[i-1];
@@ -54,12 +80,24 @@ function fitSplinePaths(entity) {
       const ratio = lower / diagonal[i-1];
       diagonal[i] -= ratio * upper[i-1];
       rhs.addScaledVector(second[i-1], -ratio);
+      if (seam) seam[i] -= ratio * seam[i-1];
     }
     second.push(rhs);
   }
   for (let i = count - 1; i >= 0; i--) {
     if (i + 1 < count) second[i].addScaledVector(second[i+1], -upper[i]);
     second[i].divideScalar(diagonal[i]);
+    if (seam) seam[i] = (seam[i] - upper[i] * (seam[i+1] ?? 0)) / diagonal[i];
+  }
+
+  if (seam) {
+    const lastSpan = lengths.length - 1, first = lengths[0], last = lengths[lastSpan];
+    // Match first derivatives of the arriving and departing cubic. Both ends
+    // already have the same position and the same unknown second derivative.
+    const curvature = new THREE.Vector3().subVectors(slopes[0], slopes[lastSpan]).multiplyScalar(6)
+      .addScaledVector(second[1], -first).addScaledVector(second[lastSpan], -last)
+      .divideScalar(2*(first+last) + first*seam[1] + last*seam[lastSpan]);
+    for (let i = 0; i < count; i++) second[i].addScaledVector(curvature, seam[i]);
   }
 
   const path = [points[0]];

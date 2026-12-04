@@ -1,5 +1,8 @@
 # CAD 图纸曲线与视图验收
 
+后续候选已补上仅含拟合点的闭合曲线，具体适用范围见[闭合曲线验收](ACCEPTANCE-cad-closed-fit.md)。
+
+
 2026-12-04。Seek 的格式清单列有 DXF 和 DWG。本次复测 NAS AI Space 的曲线绘制，使用两份 dxf-parser 公开样图、两份 LibreDWG 公开样图，以及专门构造的可测量图纸。正式 NAS 保留 v1.14.5，结果来自隔离候选应用。[Seek 格式清单](https://help.fnnas.com/articles/v1/seek/seek-format) · [Autodesk SPLINE 组码](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-E1F884F8-AA90-4864-A215-3182D47A9C74.htm)
 
 | 项目 | 操作与结果 |

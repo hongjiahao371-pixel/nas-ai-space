@@ -1,5 +1,5 @@
 import {Vector2, Matrix3, ShapeUtils} from './vendor/three/three.core.js';
-import {dxfSplinePaths} from './dxf-splines.js?v=1';
+import {dxfSplinePaths} from './dxf-splines.js?v=2';
 import {HatchCalculator} from './vendor/cad/dxf-hatch/HatchCalculator.js';
 
 const tau = 2 * Math.PI;

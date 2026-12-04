@@ -60,7 +60,33 @@ const fitPoints = [{x:0,y:0}, {x:1,y:1}, {x:2,y:0}];
 const natural = dxfSplinePaths({fitPoints})[0];
 assert.deepEqual(natural[12].toArray(), [.5,.6875,0]);
 assert.deepEqual(natural[24].toArray(), [1,1,0]);
-assert.throws(() => dxfSplinePaths({fitPoints, closed:true}), /闭合/);
+// A closed chord-length fit must interpolate the seam as a cubic span too.
+const triangle = [{x:0,y:0}, {x:1,y:2}, {x:3,y:0}];
+const loop = dxfSplinePaths({fitPoints:triangle, closed:true})[0];
+assert.equal(loop.length, 73);
+assert.deepEqual(loop[0].toArray(), loop.at(-1).toArray());
+assert.ok(loop[12].distanceTo(new THREE.Vector3(.06985144246311689,1.186244004326567,0)) < 1e-12);
+assert.ok(loop[60].distanceTo(new THREE.Vector3(1.55676763583382,-.6360823856691044,0)) < 1e-12);
+assert.deepEqual(dxfSplinePaths({fitPoints:[...triangle,triangle[0]], periodic:true})[0], loop);
+const square = [{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
+const squareLoop = dxfSplinePaths({fitPoints:square, periodic:true})[0];
+assert.ok(squareLoop[12].distanceTo(new THREE.Vector3(.5,-.1875,0)) < 1e-12);
+const tangent = {x:1,y:-1};
+assert.deepEqual(dxfSplinePaths({fitPoints:square, periodic:true, startTangent:tangent})[0],
+  dxfSplinePaths({fitPoints:square, closed:true, startTangent:tangent, endTangent:tangent})[0]);
+const clamped = dxfSplinePaths({fitPoints:square, closed:true, startTangent:{x:0,y:1}})[0];
+for (const y of [1e-250,1e250]) {
+  assert.deepEqual(dxfSplinePaths({fitPoints:square, periodic:true, startTangent:{x:0,y}})[0], clamped);
+}
+const edgeDirection = (p0,p1,p2,p3) => p0.clone().multiplyScalar(-11).addScaledVector(p1,18)
+  .addScaledVector(p2,-9).addScaledVector(p3,2).normalize();
+assert.ok(edgeDirection(...clamped.slice(0,4)).y > .999999);
+assert.ok(edgeDirection(...clamped.slice(-4).reverse()).y < -.999999);
+assert.deepEqual(dxfSplinePaths({fitPoints:square, closed:true, degreeOfSplineCurve:1})[0].map(p=>p.toArray()),
+  [...square,square[0]].map(p=>[p.x,p.y,0]));
+assert.throws(() => dxfSplinePaths({fitPoints:square, periodic:true, startTangent:{x:0,y:1}, endTangent:{x:0,y:-1}}), /接缝/);
+assert.throws(() => dxfSplinePaths({fitPoints:square.slice(0,2), closed:true}), /三个拟合点/);
+assert.throws(() => dxfSplinePaths({fitPoints:[...square,square[0],square[0]], closed:true}), /重合/);
 assert.throws(() => dxfSplinePaths({fitPoints:[fitPoints[0], fitPoints[0]]}), /重合/);
 console.log('DXF weighted circles, unit weights, knot breaks and fit points: PASS');
 
