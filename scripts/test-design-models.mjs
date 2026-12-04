@@ -4,7 +4,9 @@ import {createRequire} from 'node:module';
 import {registerBlockAttributes} from '../app/static/dxf-attributes.js';
 import {dimensionTextRows} from '../app/static/cad-annotations.js';
 import {restoreDimensionBlocks} from '../app/static/legacy-dwg-blocks.js';
-import {buildDxfDrawing} from '../app/static/cad-models.js';
+import {registerCadLayouts} from '../app/static/dxf-layouts.js';
+import {projectPaperViewport,viewportProjection} from '../app/static/cad-viewports.js';
+import {buildCadDocument,buildDxfDrawing} from '../app/static/cad-models.js';
 import HatchHandler from '../app/static/vendor/cad/dxf-hatch/hatch.js';
 import {buildHatch} from '../app/static/dxf-hatches.js';
 import {dxfSplinePaths} from '../app/static/dxf-splines.js';
@@ -172,6 +174,74 @@ gridDrawing.traverse(node=>{
 });
 assert.deepEqual(gridStarts,[[3,5],[3,17],[-4,5],[-4,17]]);
 console.log('CAD title blocks: distinct insert attributes, R2018 flags, multiline values, record boundaries and grid positions: PASS');
+
+// Layouts can store paper entities in BLOCKS or ENTITIES; pre-R13 drawings
+// may provide only a paper-space flag. Preserve the scanner's next record.
+const layoutParser=new DxfParser();registerCadLayouts(layoutParser);
+const legacySource=[
+  [0,'SECTION'],[2,'ENTITIES'],
+  [0,'LINE'],[10,0],[20,0],[11,2],[21,2],
+  [0,'VIEWPORT'],[67,1],[69,5],[10,3], // damaged center (missing Y)
+  [0,'LINE'],[67,1],[10,-2],[20,0],[11,4],[21,0],[0,'ENDSEC'],
+  [0,'SECTION'],[2,'OBJECTS'],[0,'LAYOUT'],[100,'AcDbLayout'],[1,'\\U+56FE-1'],[71,2],[330,'AB'],[0,'ENDSEC'],[0,'EOF'],
+];
+const legacyPaper=layoutParser.parseSync(legacySource.flat().join('\n'));
+assert.deepEqual(legacyPaper.layouts,[{name:'图-1',owner:'AB',tabOrder:2}]);
+const legacyDocument=buildCadDocument(legacyPaper).cadDocument;
+assert.deepEqual(legacyDocument.choices.map(page=>page.name),['模型空间','布局 1']);
+const legacySheet=legacyDocument.open('sheet-paper');
+assert.deepEqual(legacySheet.userData.previewWarnings,['图纸视口的坐标不完整']);
+assert.equal(legacySheet.children.length,1);
+
+const testView={type:'VIEWPORT',handle:'1A',center:{x:0,y:0},width:6,height:6,viewHeight:6,id:2,layer:'FRAME'};
+const geometryLine=(a,b,layer)=>({type:'LINE',vertices:[{x:a[0],y:a[1]},{x:b[0],y:b[1]}],layer});
+const paperExample={
+  header:{$TILEMODE:0}, layouts:[{owner:'B0',name:'Front',tabOrder:1},{owner:'C0',name:'Second',tabOrder:2}],
+  blocks:{first:{name:'*Paper_Space',ownerHandle:'B0'},second:{name:'*Paper_Space4',ownerHandle:'C0',entities:[geometryLine([0,1],[1,1])]}},
+  tables:{layer:{layers:{BLUE:{handle:'25',color:0x0000ff},FRAME:{handle:'26',visible:false}}}},
+  entities:[geometryLine([-9,1],[9,1]),geometryLine([-2,-1],[2,-1],'BLUE'),
+    {...testView,ownerHandle:'B0',frozenLayerHandles:['25']},
+    {...testView,handle:'1B',ownerHandle:'B0',center:{x:10,y:0}},
+    {...testView,handle:'1C',ownerHandle:'B0',flags:0x20000}],
+};
+const firstPage=buildCadDocument(paperExample);
+assert.equal(firstPage.cadDocument.id,'sheet-B0');
+assert.deepEqual(firstPage.cadDocument.choices.map(p=>p.name),['模型空间','Front','Second']);
+assert.equal(firstPage.cadDocument.open('sheet-C0').children.length,1);
+assert.equal(firstPage.getObjectByName('VIEWPORT 1A').children.length,1);
+assert.equal(firstPage.getObjectByName('VIEWPORT 1B').children.length,2);
+assert.equal(firstPage.getObjectByName('VIEWPORT 1C'),undefined);
+const clippedLine=firstPage.getObjectByName('VIEWPORT 1A').children[0];
+assert.deepEqual([...clippedLine.geometry.attributes.position.array],[-3,1,0,3,1,0]);
+
+const modelItems=[geometryLine([-5,1],[5,1]),{type:'POINT',position:{x:0,y:1}},{type:'POINT',position:{x:2,y:1}}];
+const clippedSource=buildDxfDrawing({entities:modelItems});
+// The textured quad covers the whole mask. Both its UVs and its visible area
+// must survive triangulation, including the gap between the arms.
+const face=new THREE.PlaneGeometry(10,10);
+clippedSource.add(new THREE.Mesh(face,new THREE.MeshBasicMaterial()));
+const concaveMask=[[-3,-3],[3,-3],[3,3],[1,3],[1,0],[-1,0],[-1,3],[-3,3]].map(([x,y])=>new THREE.Vector2(x,y));
+for(const mask of [concaveMask,[...concaveMask].reverse()]){
+  const cut=projectPaperViewport(clippedSource,testView,mask,{vertices:0,work:0});
+  assert.deepEqual([...cut.children[0].geometry.attributes.position.array],[-3,1,0,-1,1,0,1,1,0,3,1,0]);
+  assert.deepEqual(cut.children.filter(o=>o.isPoints).map(o=>o.geometry.attributes.position.getX(0)),[2]);
+  const {position,uv}=cut.children.find(o=>o.isMesh).geometry.attributes;
+  let area=0;
+  for(let i=0;i<position.count;i++){
+    assert.ok(Math.abs(uv.getX(i)-(position.getX(i)+5)/10)<1e-6);
+    assert.ok(Math.abs(uv.getY(i)-(position.getY(i)+5)/10)<1e-6);
+    if(i%3===0){
+      const p=[i,i+1,i+2].map(j=>new THREE.Vector2(position.getX(j),position.getY(j)));
+      area+=Math.abs(THREE.ShapeUtils.area(p));
+    }
+  }
+  assert.ok(Math.abs(area-30)<1e-6);
+}
+const angled=viewportProjection({...testView,direction:{x:1,y:1,z:1}});
+const axis=new THREE.Vector3(1,0,0).applyMatrix4(angled);
+assert.ok(Math.abs(axis.x+1/Math.sqrt(2))<1e-10 && Math.abs(axis.y+1/Math.sqrt(6))<1e-10);
+assert.throws(()=>viewportProjection({...testView,flags:1}),/透视/);
+console.log('CAD layouts: paper ownership, Unicode names, damaged views, per-view layer overrides, clipped lines, points, UVs and oblique projection: PASS');
 
 const mixedObj = parseObj([
   'v\t0 0 0 1 0 0', 'v 1 0 0', 'v 1 1 0 0 1 0', 'v 0 1 0',

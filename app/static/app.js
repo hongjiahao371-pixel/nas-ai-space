@@ -4839,12 +4839,12 @@ let publicModelDispose = null;
 let fileModelDispose = null;
 async function modelPreviewLoader(name) {
   if (/\.obj$/i.test(name)) return (await import('/assets/model-viewer.js?v=5')).mountModelViewer;
-  return (await import('/assets/gltf-viewer.js?v=12')).mountGltfViewer;
+  return (await import('/assets/gltf-viewer.js?v=13')).mountGltfViewer;
 }
 
 function modelPreviewMarkup() {
   const help = matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '拖动旋转 · 滚轮缩放 · 右键或 Shift 拖动平移';
-  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><button class="secondary" type="button" data-model-reset hidden>复位视图</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
+  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden><label hidden>图纸<select data-cad-layout aria-label="图纸布局"></select></label><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><button class="secondary" type="button" data-model-reset hidden>复位视图</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
 }
 async function openPublicModel(button) {
   const card = button.closest('[data-public-asset]'), asset=currentPublicAsset(card);

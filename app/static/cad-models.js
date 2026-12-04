@@ -1,11 +1,13 @@
 import * as THREE from './vendor/three/three.module.js';
+import {cadLayouts} from './dxf-layouts.js?v=1';
+import {projectPaperViewport} from './cad-viewports.js?v=1';
 import {makeCadLabels} from './cad-annotations.js?v=2';
 import {dxfSplinePaths} from './dxf-splines.js?v=1';
 
 export function decodeCad(buffer,format,signal) {
   if(buffer.byteLength>40*1024*1024) throw new Error('模型交互预览限制为 40 MB，请先简化');
   return new Promise((resolve,reject)=>{
-    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=6');
+    const worker=format==='blend'?new Worker('/assets/blend-worker.js?v=1',{type:'module'}):new Worker('/assets/cad-worker.js?v=7');
     let timer;
     const finish=(error,result)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);worker.terminate();error?reject(error):resolve(result)};
     const abort=()=>finish(new Error('预览已关闭'));
@@ -20,7 +22,7 @@ export function decodeCad(buffer,format,signal) {
 
 export async function parseCad(buffer,format,signal) {
   const result=await decodeCad(buffer,format,signal);
-  if(result.dxf)return buildDxfDrawing(result.dxf);
+  if(result.dxf)return buildCadDocument(result.dxf);
   const group=new THREE.Group();
   if(format==='blend')group.userData.previewWarnings=['BLEND 基础网格预览；不执行脚本、修改器、动画和外部链接'];
   for(const item of result.meshes){
@@ -41,7 +43,7 @@ export async function parseCad(buffer,format,signal) {
   return group;
 }
 
-export function buildDxfDrawing(data) {
+export function buildDxfDrawing(data, {entities:items=data.entities, frozen, planarText=false, allowEmpty=false}={}) {
   const group=new THREE.Group(),warnings=new Set();let total=0,entities=0,labels=0;
   const cadLabel=makeCadLabels();
   const legacyTxtStyles=new Set(data.legacyTxtStyles||[]);
@@ -75,12 +77,24 @@ export function buildDxfDrawing(data) {
     const h=Math.max(.0001,e.textHeight||e.height||1);sprite.scale.set(h*canvas.width/48,h*canvas.height/48,1);sprite.center.set(0,1);
     sprite.position.copy(vec(e.startPoint||e.position));parent.add(sprite);
   };
+  function orientLabel(label,text) {
+    if(text.type==='MTEXT'){
+      // MTEXT insertion and direction are already world coordinates.
+      const basis=ocs(text);
+      const normal=new THREE.Vector3().setFromMatrixColumn(basis,2);
+      const x=text.directionVector?vec(text.directionVector).projectOnPlane(normal):new THREE.Vector3();
+      if(x.lengthSq()>0){
+        x.normalize();basis.makeBasis(x,new THREE.Vector3().crossVectors(normal,x),normal);
+        label.quaternion.setFromRotationMatrix(basis);
+      }else label.quaternion.premultiply(new THREE.Quaternion().setFromRotationMatrix(basis));
+    }else label.applyMatrix4(ocs(text));
+  }
   const add=(items,parent,chain=[],context={})=>{
     for(const original of items||[]){
       if(++entities>100000)throw new Error('DXF 图元过多');
       const layerName=String(original.layer||'0').toUpperCase();
       const layer=layers.get(layerName==='0' && context.layer ? context.layer : layerName);
-      if(original.visible===false || layer?.visible===false || layer?.frozen)continue;
+      if(original.visible===false || layer?.visible===false || layer?.frozen || frozen?.has(layer?.handle))continue;
       if(context.dimension && original.type==='POINT' && layerName==='DEFPOINTS')continue;
       const explicit=original.colorIndex===0 && original.color===0 ? undefined : original.color;
       const inherited=original.colorIndex===0 ? context.color : undefined;
@@ -150,23 +164,18 @@ export function buildDxfDrawing(data) {
           const legacy=legacyTxtStyles.has(String(text.styleName||e.styleName||'STANDARD').toUpperCase());
           const label=cadLabel(text,color(e),legacy,!!multiline);
           if(!label) continue;
-          if(multiline){
-            // MTEXT insertion and direction are already world coordinates.
-            const basis=ocs(text);
-            const normal=new THREE.Vector3().setFromMatrixColumn(basis,2);
-            const x=text.directionVector?vec(text.directionVector).projectOnPlane(normal):new THREE.Vector3();
-            if(x.lengthSq()>0){
-              x.normalize();basis.makeBasis(x,new THREE.Vector3().crossVectors(normal,x),normal);
-              label.quaternion.setFromRotationMatrix(basis);
-            }else label.quaternion.premultiply(new THREE.Quaternion().setFromRotationMatrix(basis));
-          }else label.applyMatrix4(ocs(e));
+          orientLabel(label,text);
           parent.add(label);
         }catch(error){warnings.add(error.message);}
         continue;
       }
       if(['TEXT','MTEXT'].includes(e.type)){
-        if(context.dimension) {
-          try {const label=cadLabel(e,color(e),legacyTxtStyles.has(String(e.styleName||'STANDARD').toUpperCase()));if(label)parent.add(label);}
+        if(context.dimension || planarText) {
+          try {
+            const legacy=legacyTxtStyles.has(String(e.styleName||'STANDARD').toUpperCase());
+            const label=cadLabel(e,color(e),legacy,planarText && e.type==='MTEXT');
+            if(label){if(planarText && !context.dimension) orientLabel(label,e);parent.add(label);}
+          }
           catch(error){warnings.add(error.message);}
         }else text(e,parent);
         continue;
@@ -255,15 +264,82 @@ export function buildDxfDrawing(data) {
       if(points.length)line(points,e,parent,closed);
     }
   };
-  add(data.entities,group);
-  // Additional paper layouts are stored in separate, unreferenced blocks.
-  const otherSheets=[...blocks.entries()].filter(([name,block])=>
-    /^[*$]PAPER_SPACE.+$/.test(name) && block.entities?.length);
-  if (otherSheets.length) warnings.add(`另有 ${otherSheets.length} 个图纸布局未展开`);
-  if (warnings.size) {
+  add(items,group);
+  if (warnings.size && !allowEmpty) {
     let hasGeometry = false;
     group.traverse(object => { if (object.geometry) hasGeometry = true; });
     if (!hasGeometry) throw new Error([...warnings].join('；'));
   }
   group.userData.previewWarnings=[...warnings];return group;
+}
+
+function viewportOutline(data,sheet,view) {
+  if(!(view.flags&0x10000)) return null;
+  const edge=sheet.entities.find(e=>e.handle===view.clipBoundary);
+  if(!edge || !['LWPOLYLINE','POLYLINE','CIRCLE','ELLIPSE','SPLINE'].includes(edge.type))
+    throw new Error('暂未支持此视口的裁剪边界');
+  // A clipping boundary can be on a hidden layer and still mask the viewport.
+  const contour=buildDxfDrawing({...data,tables:{},blocks:{}},{entities:[{...edge,visible:true}],allowEmpty:true});
+  let points=[];
+  contour.traverse(node=>{
+    if(!node.isLine) return;
+    const pos=node.geometry.getAttribute('position');
+    if(points.length || pos.count>2048) throw new Error('视口的裁剪轮廓过于复杂');
+    for(let i=0;i<pos.count;i++){
+      const p=new THREE.Vector2(pos.getX(i),pos.getY(i));
+      if(!points.length || points.at(-1).distanceToSquared(p)>1e-18) points.push(p);
+    }
+    if(!node.isLineLoop && points.length && points[0].distanceToSquared(points.at(-1))>1e-14)
+      throw new Error('视口裁剪轮廓未闭合');
+  });
+  if(points.length && points[0].distanceToSquared(points.at(-1))<=1e-14) points.pop();
+  if(points.length<3) throw new Error('视口缺少有效的裁剪轮廓');
+  return points;
+}
+
+export function buildCadDocument(data) {
+  const [model,...paper]=cadLayouts(data);
+  const sheets=paper.filter(s=>s.entities.some(e=>e.type!=='VIEWPORT' || e!==s.mainViewport));
+  if(!sheets.length) return buildDxfDrawing(data,{entities:model.entities.filter(e=>e.type!=='VIEWPORT')});
+  const pages=model.entities.length?[model,...sheets]:sheets;
+  const choices=pages.map(({id,name})=>({id,name}));
+  function open(id) {
+    const sheet=pages.find(s=>s.id===id);
+    if(!sheet) throw new Error('找不到图纸布局');
+    const drawing=buildDxfDrawing(data,{entities:sheet.entities.filter(e=>e.type!=='VIEWPORT'),planarText:sheet!==model,allowEmpty:true});
+    const warnings=new Set(drawing.userData.previewWarnings);
+    if(sheet!==model){
+      const budget={vertices:0,work:0};
+      let source, previousLayers;
+      for(const view of sheet.entities.filter(e=>e.type==='VIEWPORT' && e!==sheet.mainViewport)){
+        if(view.warning){warnings.add(view.warning);continue;}
+        // The frame belongs to its paper layer; viewport content uses its own layer overrides.
+        if(!(view.flags&0x10000) && view.center && view.width>0 && view.height>0){
+          const vertices=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,y])=>({
+            x:view.center.x+x*view.width/2,y:view.center.y+y*view.height/2,
+          }));
+          const frame=buildDxfDrawing(data,{entities:[{...view,type:'LWPOLYLINE',shape:true,vertices}],allowEmpty:true});
+          if(frame.children.length) drawing.add(frame);
+        }
+        if(view.flags&0x20000) continue;
+        try{
+          const outline=viewportOutline(data,sheet,view);
+          const handles=[...new Set(view.frozenLayerHandles||[])].sort(), key=handles.join(',');
+          if(previousLayers!==key){
+            source=buildDxfDrawing(data,{entities:model.entities,planarText:true,frozen:new Set(handles),allowEmpty:true});
+            previousLayers=key;
+          }
+          for(const warning of source.userData.previewWarnings) warnings.add(warning);
+          const projection=projectPaperViewport(source,view,outline,budget);
+          if(projection.children.length) drawing.add(projection);
+        }catch(error){warnings.add(error.message);}
+      }
+    }
+    if(!drawing.children.length) warnings.add('此布局没有可显示的图元');
+    drawing.userData.previewWarnings=[...warnings];
+    drawing.cadDocument={choices,id,open};
+    return drawing;
+  }
+  const active=sheets.find(s=>s.active)||sheets[0];
+  return open(data.header?.$TILEMODE===0 || !model.entities.length?active.id:model.id);
 }
