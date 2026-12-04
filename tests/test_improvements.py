@@ -288,5 +288,5 @@ class BackupCoordinationTests(unittest.TestCase):
    if seconds==.2:appeared=True;manager.running_workers=0
    if seconds==3600:raise asyncio.CancelledError()
   with patch('app.services.tasks.asyncio.sleep',sleep):
-   with self.assertRaises(asyncio.CancelledError):asyncio.run(manager._maintenance_loop())
+   asyncio.run(manager._run_automatic_backup(manager.backup_schedule()))
   manager.recovery.create.assert_not_called();self.assertFalse(manager.quiescing)

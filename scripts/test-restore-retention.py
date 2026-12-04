@@ -1,4 +1,5 @@
 """Run both installer restore paths on an isolated Docker project with retention set to one."""
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import os
@@ -238,28 +239,42 @@ print('Safety backup retains both projects; selected backup rotated and staging 
         if external:
             # An actual scheduler cycle writes to the selected disk after its interval expires.
             old = request(base, '/api/operations/backups', token=key)
-            with env.open('a') as f:
-                f.write('QA_SCHEDULED=true\n')
             if incremental:
-                import sqlite3
-                with sqlite3.connect(store / 'incremental.sqlite3') as db:
-                    db.execute('UPDATE points SET created=1')
-            for kind, names in ({} if incremental else old).items():
-                for name_to_age in names:
-                    path = store / ('recovery' if kind == 'recovery' else '') / name_to_age
-                    os.utime(path, (1, 1))
-            run('compose-exec', 'up', '-d', '--no-deps', 'app')
+                slot = (datetime.now(timezone.utc) + timedelta(minutes=1)).replace(second=0, microsecond=0)
+                if slot.timestamp() - time.time() < 10:
+                    slot += timedelta(minutes=1)
+                schedule = {'mode': 'calendar', 'weekdays': [slot.isoweekday()], 'timezone': 'UTC',
+                            'start': slot.strftime('%H:%M'), 'end': slot.strftime('%H:%M'), 'repeat_minutes': 0}
+                saved = request(base, '/api/operations/backups/schedule', schedule, method='PUT', token=key)
+                assert saved['plan'] == schedule and not saved['installation_enabled']
+                assert datetime.fromisoformat(saved['next_at']) == slot
+            else:
+                with env.open('a') as f:
+                    f.write('QA_SCHEDULED=true\n')
+                for kind, names in old.items():
+                    for name_to_age in names:
+                        path = store / ('recovery' if kind == 'recovery' else '') / name_to_age
+                        os.utime(path, (1, 1))
+                run('compose-exec', 'up', '-d', '--no-deps', 'app')
             for _ in range(125):
                 try:
                     new = request(base, '/api/operations/backups', token=key)
                     kinds = ['database', 'recovery'] if collections else ['database']
                     if all(set(new[k]) - set(old[k]) for k in kinds):
-                        break
+                        if not incremental:
+                            break
+                        last = request(base, '/api/operations/backups/schedule', token=key)['last_run']
+                        if all(last.get(k, {}).get('slot') == slot.isoformat() for k in kinds):
+                            break
                 except OSError:
                     pass
                 time.sleep(1)
             else:
                 raise AssertionError('Scheduled backup did not create a new point on the chosen disk')
+            if incremental:
+                last = request(base, '/api/operations/backups/schedule', token=key)['last_run']
+                for kind in kinds:
+                    assert last[kind]['slot'] == slot.isoformat() and last[kind]['name'] in new[kind]
             for kind in kinds:
                 relative_dir = Path('recovery') if kind == 'recovery' else Path()
                 filename, = set(new[kind]) - set(old[kind])
@@ -286,7 +301,7 @@ print('Safety backup retains both projects; selected backup rotated and staging 
                 current_data, = (project / '.nas-ai-restores').glob('*/data')
             verify_paths(store, current_data/'backups', Path('recovery',safety_name) if collections else Path(safety_name))
             assert [p['name'] for p in request(base,'/api/projects',token=user)] == ['交付初稿']
-        print(json.dumps({'mode':mode,'backup_disk':'changed and returned' if external else 'default','scheduled_on_new_disk':external,'incremental':incremental,'restored_projects':len(projects),'verified_vector_collections':len(collections),
+        print(json.dumps({'mode':mode,'backup_disk':'changed and returned' if external else 'default','scheduled_on_new_disk':external,'incremental':incremental,'calendar_fired':incremental,'restored_projects':len(projects),'verified_vector_collections':len(collections),
                           'media_policy_restored':bool(collections),'retention':1,'safety_copy':'verified'},ensure_ascii=False),flush=True)
     finally:
         subprocess.run(['bash',str(control),'compose-exec','down','-v','--remove-orphans'],cwd=project,check=False)

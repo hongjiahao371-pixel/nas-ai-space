@@ -1739,6 +1739,21 @@ button.applied-project-tag::after { content: ' ×'; color: var(--muted); }
 .backup-controls { flex-wrap: wrap; margin: 12px 0 8px; }
 .backup-controls label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; }
 .backup-panel #recoveryList { margin-top: 12px; }
+#view-operations :is(button, input, select, summary) { scroll-margin-block: 80px 16px; }
+.backup-schedule { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
+.backup-schedule summary { cursor: pointer; }
+.backup-schedule summary .hint { margin-inline-start: 10px; }
+#backupScheduleFields { min-width: 0; border: 0; margin: 14px 0 0; padding: 0; }
+.backup-schedule .schedule-field { display: inline-flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.backup-times, .backup-weekdays, .schedule-save { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; }
+.backup-weekdays { border: 0; padding: 0; margin: 12px 0; min-width: 0; font-size: 13px; }
+.backup-weekdays legend { padding: 0 0 4px; }
+.backup-weekdays label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.backup-weekdays input { width: 15px; height: 15px; margin: 0; }
+.backup-times input, .backup-schedule select { max-width: 100%; width: fit-content; min-height: 32px; }
+.backup-times input[name=interval] { width: 90px; }
+.backup-schedule [hidden] { display: none; }
+.schedule-save { margin-top: 12px; align-items: center; }
 .repair-actions .repair-limit { min-width: 86px; }
 
 /* ===== 阶段六（控件一致性）：统一控件规格 =====
