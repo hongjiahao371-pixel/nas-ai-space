@@ -88,6 +88,10 @@ class ReleaseInstallTests(unittest.TestCase):
                 manager.backup_storage(disk, config)
             folder = manager.backup_storage(disk, {})
             self.assertEqual(folder, manager.backup_storage(disk, {}))
+            self.assertEqual(folder, manager.backup_storage(folder, {}))
+            (folder / 'recovery').mkdir()
+            with self.assertRaisesRegex(ValueError, '专用目录之外'):
+                manager.backup_storage(folder / 'recovery', {})
             (folder / '.nas-ai-backup-store').unlink()
             with self.assertRaisesRegex(ValueError, '其他文件夹'):
                 manager.backup_storage(disk, {})

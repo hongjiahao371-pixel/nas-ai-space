@@ -308,7 +308,12 @@ def backup_storage(parent, config):
         raise ValueError('请选择已挂载的存储空间或已有文件夹')
     parent = parent.resolve()
     identity = hashlib.sha256(config.get('COMPOSE_PROJECT_NAME', str(ROOT)).encode()).hexdigest()[:16]
-    target = parent / ('nas-ai-space-backups-' + identity)
+    directory_name = 'nas-ai-space-backups-' + identity
+    existing_store = next((p for p in (parent, *parent.parents)
+                           if p.name.startswith('nas-ai-space-backups-') and (p / '.nas-ai-backup-store').is_file()), None)
+    if existing_store and (existing_store != parent or existing_store.name != directory_name):
+        raise ValueError('请在备份专用目录之外选择存储位置，或直接选择本安装的备份目录')
+    target = parent if parent.name == directory_name else parent / directory_name
     protected = [ROOT, ROOT / config.get('NAS_AI_DATA_PATH', 'data')]
     for key, default in [('NAS_LIBRARY_PATH', 'library'), ('NAS_UPLOAD_PATH', 'uploads'), ('NAS_RECYCLE_PATH', 'recycle')]:
         protected.append(ROOT / config.get(key, default))
