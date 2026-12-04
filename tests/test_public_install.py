@@ -422,7 +422,8 @@ start_command
             with self.assertRaises(RuntimeError): manager.restore(argparse.Namespace(name='recovery-test.tar', yes=True))
         self.assertEqual((self.root / '.env').read_bytes(), original)
         self.assertEqual((data / 'private').read_text(), 'original')
-        self.assertEqual(calls[-1], ('start',))
+        self.assertEqual(calls[-2], ('start',))
+        self.assertIn('failure', calls[-1])
 
     def test_failed_mode_switch_preserves_config_and_restarts_previous_stack(self):
         (self.root / '.env').write_text('NAS_AI_SEARCH_MODE=text\n')

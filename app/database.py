@@ -2790,6 +2790,11 @@ class Database:
             row["detail"] = json.loads(row.pop("detail_json") or "{}")
         return rows
 
+    @staticmethod
+    def backup_filename() -> str:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        return f"nas-ai-space-{stamp}-{os.urandom(4).hex()}.db"
+
     def backup(self, destination: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:

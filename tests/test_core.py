@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -259,22 +260,31 @@ class ReleasePackagingTests(unittest.TestCase):
             backups.mkdir(parents=True)
             fake_bin.mkdir()
             shutil.copy2(repository / "scripts" / "nas-ai", scripts / "nas-ai")
+            shutil.copy2(repository / "scripts/restore-input.py", scripts / "restore-input.py")
             (root / ".nas-ai-profile").write_text("cpu\n", encoding="utf-8")
             (root / ".env").write_text(
                 "NAS_AI_PORT=18767\nNAS_AI_API_TOKEN=" + "a" * 64 + "\n",
                 encoding="utf-8",
             )
-            (data / "nas-ai-space.db").write_bytes(b"current-database")
+
             backup_name = "nas-ai-space-20260827-120000.db"
-            (backups / backup_name).write_bytes(b"restored-database")
+            for path, value in ((data / "nas-ai-space.db", "current"), (backups / backup_name, "selected")):
+                with sqlite3.connect(path) as conn:
+                    conn.execute("CREATE TABLE fixture(value TEXT)")
+                    conn.execute("INSERT INTO fixture VALUES (?)", (value,))
             docker_log = Path(directory) / "docker.log"
             docker = fake_bin / "docker"
             docker.write_text(
-                "#!/usr/bin/env bash\n"
-                f"printf '%s\\n' \"$*\" >> {docker_log}\n"
-                f"case \" $* \" in *\" --entrypoint python app - \"*) "
-                f"backup_name=\"${{@: -2:1}}\"; cp \"{backups}/$backup_name\" \"{data}/nas-ai-space.db\" ;; esac\n"
-                "exit 0\n",
+                f"#!{sys.executable}\n"
+                "import os, sys\nfrom pathlib import Path\n"
+                f"with open({str(docker_log)!r}, 'a') as log: print(' '.join(sys.argv[1:]), file=log)\n"
+                "if '--entrypoint' in sys.argv and 'python' in sys.argv:\n"
+                "    args=sys.argv[sys.argv.index('python')+2:]\n"
+                f"    args=[v.replace('/app/data', {str(data)!r}) for v in args]\n"
+                f"    sys.path.insert(0, {str(repository)!r})\n"
+                "    if args[0]=='-c': source=args[1]; sys.argv=['-c',*args[2:]]\n"
+                f"    else: source=sys.stdin.read().replace('/app/data', {str(data)!r}); sys.argv=args\n"
+                "    exec(source, {'__name__':'__main__'})\n",
                 encoding="utf-8",
             )
             docker.chmod(0o755)
@@ -291,7 +301,9 @@ class ReleasePackagingTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual((data / "nas-ai-space.db").read_bytes(), b"restored-database")
+            with sqlite3.connect(data / "nas-ai-space.db") as conn:
+                self.assertEqual(conn.execute("SELECT value FROM fixture").fetchone()[0], "selected")
+            self.assertFalse(list(backups.glob(".restore-input-*")))
             subprocess.run(
                 ["bash", str(scripts / "nas-ai"), "uninstall"],
                 cwd=root,

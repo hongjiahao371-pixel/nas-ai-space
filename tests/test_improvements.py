@@ -136,6 +136,16 @@ class ImprovementsTests(unittest.TestCase):
    response=Mock(status_code=200);response.json.return_value={'result':{'points_count':1,'config':{'params':{'vectors':{'size':DIMENSION if index else 1024,'distance':'Cosine'}}}}}
    store._http.return_value.get.return_value=response;store.create_snapshot.return_value={'name':'fake.snapshot'};stores.append(store)
   service.vectors=stores[1];return RecoveryService(self.db,self.cfg,stores[0],service)
+ def test_full_recovery_keeps_existing_indexes_without_a_model_endpoint(self):
+  self.cfg=replace(self.cfg,multimodal_base_url='')
+  recovery=self.make_recovery()
+  self.assertFalse(recovery.multimodal.enabled)
+  saved=recovery.create()
+  self.assertTrue(saved['multimodal'])
+  self.assertEqual(set(saved['collections']),{self.cfg.qdrant_collection,self.cfg.multimodal_collection})
+  with tarfile.open(recovery._bundle(saved['name'])) as archive:
+   self.assertIn('multimodal.db',archive.getnames())
+   self.assertIn('vectors-1.snapshot',archive.getnames())
  def test_recovery_rejects_modified_bytes(self):
   recovery=self.make_recovery();name=recovery.create()['name'];path=recovery._bundle(name)
   with tarfile.open(path) as archive:entries=[(m,archive.extractfile(m).read()) for m in archive.getmembers()]
