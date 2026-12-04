@@ -4,7 +4,7 @@ async function readDrawing(text,legacyModule) {
   const {default:HatchHandler} = await import('./vendor/cad/dxf-hatch/hatch.js?v=2');
   const {buildHatch} = await import('./dxf-hatches.js?v=3');
   const {registerBlockAttributes} = await import('./dxf-attributes.js?v=1');
-  const {registerCadLayouts} = await import('./dxf-layouts.js?v=1');
+  const {registerCadLayouts} = await import('./dxf-layouts.js?v=2');
   const parser = new DxfParser();
   registerCadLayouts(parser);
   registerBlockAttributes(parser);

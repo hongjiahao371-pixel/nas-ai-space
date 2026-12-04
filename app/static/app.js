@@ -5240,7 +5240,7 @@ let publicModelDispose = null;
 let fileModelDispose = null;
 async function modelPreviewLoader(name) {
   if (/\.obj$/i.test(name)) return (await import('/assets/model-viewer.js?v=5')).mountModelViewer;
-  return (await import('/assets/gltf-viewer.js?v=15')).mountGltfViewer;
+  return (await import('/assets/gltf-viewer.js?v=16')).mountGltfViewer;
 }
 
 function modelPreviewMarkup() {

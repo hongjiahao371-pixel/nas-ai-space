@@ -24,8 +24,12 @@ export function viewportProjection(v) {
 // Clip in paper coordinates after projection. Trimming only the endpoints to
 // the sheet rectangle would turn a segment entirely outside it into a border.
 export function clipPaperLine(a,b,rect) {
+  return clipLineToAxes(a,b,[['x',rect.min.x,rect.max.x],['y',rect.min.y,rect.max.y]]);
+}
+
+function clipLineToAxes(a,b,axes) {
   let first=0,last=1;
-  for (const [axis,min,max] of [['x',rect.min.x,rect.max.x],['y',rect.min.y,rect.max.y]]) {
+  for (const [axis,min,max] of axes) {
     const delta=b[axis]-a[axis];
     if (!delta) {
       if (a[axis]<min || a[axis]>max) return null;
@@ -74,30 +78,48 @@ function clipInterval(start,end,part) {
   return [low,high];
 }
 
-function clipTriangle(polygon,part) {
-  for(let i=0;i<part.length && polygon.length;i++){
-    const a=part[i],b=part[(i+1)%part.length],next=[];
-    let previous=polygon.at(-1),old=sided(a,b,previous.p);
-    for(const current of polygon){
-      const value=sided(a,b,current.p);
-      if((value<0)!==(old<0)){
-        const t=old/(old-value);
-        next.push({p:previous.p.clone().lerp(current.p,t),uv:previous.uv?.clone().lerp(current.uv,t)});
-      }
-      if(value>=0) next.push(current);
-      previous=current;old=value;
+function clipPolygon(polygon, distance) {
+  if (!polygon.length) return polygon;
+  const next=[];
+  let previous=polygon.at(-1),old=distance(previous.p);
+  for (const current of polygon) {
+    const value=distance(current.p);
+    if ((value<0)!==(old<0)) {
+      const t=old/(old-value);
+      next.push({p:previous.p.clone().lerp(current.p,t),uv:previous.uv?.clone().lerp(current.uv,t)});
     }
-    polygon=next;
+    if (value>=0) next.push(current);
+    previous=current;old=value;
   }
-  return polygon;
+  return next;
+}
+
+function depthRange(view) {
+  // DXF stores signed distances from the model target towards the camera.
+  // viewportProjection applies the paper scale to all three display axes.
+  const scale=view.height/view.viewHeight;
+  const front=(view.frontClip ?? 0)*scale, back=(view.backClip ?? 0)*scale;
+  const hasFront=Boolean(view.flags&2), hasBack=Boolean(view.flags&4);
+  if ((hasFront && !Number.isFinite(front)) || (hasBack && !Number.isFinite(back))
+      || (hasFront && hasBack && back>front)) throw new Error('视口的前后裁剪面距离无效');
+  return {front:hasFront?front:Infinity,back:hasBack?back:-Infinity};
 }
 
 // Emit only the visible part of the model in sheet coordinates. Baking the
 // clip also keeps hidden geometry out of the sheet's fit-to-view bounds.
 export function projectPaperViewport(source,view,outline,budget) {
   const projection=viewportProjection(view);
-  if(view.flags&6) throw new Error('带前后深度裁剪的视口暂未投影');
+  const {front,back}=depthRange(view);
   const region=clipRegion(view,outline),result=new THREE.Group();
+  const depthAxes=view.flags&6 ? [['z',back,front]] : [];
+  const axes=[['x',region.rect.min.x,region.rect.max.x],['y',region.rect.min.y,region.rect.max.y],...depthAxes];
+  const depthPlanes=[];
+  if (Number.isFinite(front)) depthPlanes.push(p=>front-p.z);
+  if (Number.isFinite(back)) depthPlanes.push(p=>p.z-back);
+  const outlines=region.parts.map(part=>part.map((a,i)=>{
+    const b=part[(i+1)%part.length];
+    return p=>sided(a,b,p);
+  }));
   result.name='VIEWPORT '+(view.handle||'');
   const materialCache=new Map();
   source.updateMatrixWorld(true);
@@ -105,7 +127,7 @@ export function projectPaperViewport(source,view,outline,budget) {
     if(!node.geometry) return;
     const pos=node.geometry.getAttribute('position'),uv=node.geometry.getAttribute('uv'),index=node.geometry.index;
     const edges=region.parts.reduce((sum,p)=>sum+p.length,0);
-    budget.work+=(node.geometry.index?.count??pos.count)*(region.rectangular?1:edges);
+    budget.work+=(node.geometry.index?.count??pos.count)*((region.rectangular?1:edges)+depthPlanes.length);
     if(budget.work>30000000) throw new Error('图纸视口图元过于密集');
     const matrix=new THREE.Matrix4().multiplyMatrices(projection,node.matrixWorld);
     const points=Array.from({length:pos.count},(_,i)=>new THREE.Vector3().fromBufferAttribute(pos,i).applyMatrix4(matrix));
@@ -121,9 +143,14 @@ export function projectPaperViewport(source,view,outline,budget) {
     if(node.isLine){
       const segment=(a,b)=>{
         if(region.rectangular){
-          const clipped=clipPaperLine(a,b,region.rect);
+          const clipped=clipLineToAxes(a,b,axes);
           if(clipped){emit(clipped[0]);emit(clipped[1]);}
           return;
+        }
+        if (depthAxes.length) {
+          const clipped=clipLineToAxes(a,b,depthAxes);
+          if (!clipped) return;
+          [a,b]=clipped;
         }
         const ranges=region.parts.map(part=>clipInterval(a,b,part)).filter(Boolean).sort((p,q)=>p[0]-q[0]);
         for(let i=0;i<ranges.length;i++){
@@ -135,12 +162,14 @@ export function projectPaperViewport(source,view,outline,budget) {
       for(let i=1;i<count;i+=node.isLineSegments?2:1) segment(points[at(i-1)],points[at(i)]);
       if(node.isLineLoop && count>1) segment(points[at(count-1)],points[at(0)]);
     }else if(node.isPoints){
-      for(const point of points) if(region.parts.some(part=>part.every((a,i)=>sided(a,part[(i+1)%part.length],point)>=0))) emit(point);
+      for(const point of points) if(point.z>=back && point.z<=front && outlines.some(planes=>planes.every(distance=>distance(point)>=0))) emit(point);
     }else if(node.isMesh){
       for(let i=0;i+2<count;i+=3){
         const triangle=[at(i),at(i+1),at(i+2)].map(j=>({p:points[j],uv:uv?new THREE.Vector2().fromBufferAttribute(uv,j):null}));
-        for(const part of region.parts){
-          const clipped=clipTriangle(triangle,part);
+        const slice=depthPlanes.reduce(clipPolygon,triangle);
+        if (slice.length<3) continue;
+        for(const planes of outlines){
+          const clipped=planes.reduce(clipPolygon,slice);
           for(let j=1;j+1<clipped.length;j++) for(const v of [clipped[0],clipped[j],clipped[j+1]]) emit(v.p,v.uv);
         }
       }

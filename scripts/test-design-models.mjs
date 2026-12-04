@@ -283,6 +283,28 @@ assert.ok(Math.abs(axis.x+1/Math.sqrt(2))<1e-10 && Math.abs(axis.y+1/Math.sqrt(6
 assert.throws(()=>viewportProjection({...testView,flags:1}),/透视/);
 console.log('CAD layouts: paper ownership, Unicode names, damaged views, per-view layer overrides, clipped lines, points, UVs and oblique projection: PASS');
 
+// Keep the in-plane portion of a tilted textured face and a crossing 3D line.
+const sliceInput=new THREE.Group();
+const slopeMesh=new THREE.PlaneGeometry(4,4);
+const slopePos=slopeMesh.attributes.position;
+for (let i=0;i<slopePos.count;i++) slopePos.setZ(i,slopePos.getY(i));
+sliceInput.add(new THREE.Mesh(slopeMesh,new THREE.MeshBasicMaterial()));
+const segment3d=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-2,0,-2),new THREE.Vector3(2,0,2)]);
+sliceInput.add(new THREE.Line(segment3d,new THREE.LineBasicMaterial()));
+sliceInput.position.set(20,30,5);
+const slab={...testView,target:{x:20,y:30,z:5},width:12,height:12,viewHeight:6,flags:6,backClip:-1,frontClip:.5};
+const clippedDepth=projectPaperViewport(sliceInput,slab,null,{vertices:0,work:0});
+assert.deepEqual([...clippedDepth.children[1].geometry.attributes.position.array],[-2,0,0,1,0,0]);
+const sliceAttributes=clippedDepth.children[0].geometry.attributes;
+let bottom=Infinity,top=-Infinity;
+for (let i=0;i<sliceAttributes.position.count;i++) {
+  const py=sliceAttributes.position.getY(i);bottom=Math.min(bottom,py);top=Math.max(top,py);
+  assert.ok(Math.abs(sliceAttributes.uv.getY(i)-(py/2+2)/4)<1e-6);
+}
+assert.deepEqual([bottom,top],[-2,1]);
+assert.throws(()=>projectPaperViewport(sliceInput,{...slab,backClip:1},null,{vertices:0,work:0}),/裁剪面距离/);
+console.log('CAD depth clipping: target offset, paper scale, line intersections and interpolated UVs: PASS');
+
 const mixedObj = parseObj([
   'v\t0 0 0 1 0 0', 'v 1 0 0', 'v 1 1 0 0 1 0', 'v 0 1 0',
   'vn 0 0 1', 'l -4 -3 -2 # one open path', 'l 4 1', 'p 2', 'f 1//1 2//1 3//1',
