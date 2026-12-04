@@ -224,6 +224,12 @@ def _premiere(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     return b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(root, encoding="utf-8")
 
 
+def _edl_note_lines(text: str) -> list[str]:
+    # Resolve truncates physical lines near 8 KiB. 1,600 Unicode characters
+    # fit even with four-byte UTF-8, and the importer joins the lines as notes.
+    return [text[i:i + 1600] for i in range(0, len(text), 1600)]
+
+
 def _edl(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
     first = rows[0]
     fps, base, ntsc = _rate(first["frame_rate"])
@@ -233,14 +239,30 @@ def _edl(rows: list[dict], timecode: str, drop_frame: bool) -> bytes:
         _reviewed_video_frames(rows, fps)
     title = " ".join(first["title"].split())
     lines = [f"TITLE: {title} V{first['version_number']}", f"FCM: {'DROP FRAME' if dropped else 'NON-DROP FRAME'}", ""]
-    for number, row in enumerate(rows, 1):
+    # Resolve imports only one timeline marker at each starting frame.
+    by_frame: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    for row in rows:
         frame = round(float(row["time_start"]) * fps)
-        duration = max(1, round(float(row["time_end"] or row["time_start"]) * fps) - frame)
+        end_frame = frame if row["time_end"] is None else round(float(row["time_end"]) * fps)
+        text = " ".join(f"{row['author']}: {row['body']}".replace("|", "｜").split())
+        by_frame[frame].append((max(0, end_frame - frame), text))
+
+    for number, (frame, comments) in enumerate(by_frame.items(), 1):
+        duration = max(1, max(length for length, _ in comments))
         begin = _timecode(start + frame, base, dropped)
         end = _timecode(start + frame + duration, base, dropped)
-        content = " ".join(f"{row['author']}: {row['body']}".replace("|", "｜").split())
-        lines += [f"{number:03d}  001      V     C        {begin} {end} {begin} {end}",
-                  f" |C:ResolveColorBlue |M:{content} |D:{duration}", ""]
+        lines.append(f"{number:03d}  001      V     C        {begin} {end} {begin} {end}")
+        if len(comments) > 1:
+            name = f"同帧审阅（{len(comments)} 条）"
+            for length, text in comments:
+                timing = f"{begin} → {_timecode(start + frame + length, base, dropped)}" if length else f"{begin} 单帧"
+                lines.extend(_edl_note_lines(f"【{timing}】{text}"))
+        else:
+            name = comments[0][1]
+            if len(name) > 120:
+                lines.extend(_edl_note_lines(name))
+                name = name[:119] + "…"
+        lines += [f" |C:ResolveColorBlue |M:{name} |D:{duration}", ""]
     return ("\r\n".join(lines) + "\r\n").encode("utf-8")
 
 

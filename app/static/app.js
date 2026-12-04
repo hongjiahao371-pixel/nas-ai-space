@@ -7934,7 +7934,7 @@ function updateReviewExportFields() {
   $('#reviewExportManualTiming').hidden = useSource;
   $('#reviewExportSourceTiming').hidden = !useSource;
   const importHelp = {
-    edl: '在 Resolve 中选中目标时间线，用「从 EDL 导入时间线标记」载入意见。请核对时间线起点和帧率。多个版本会打包为 ZIP。',
+    edl: '在 Resolve 中选中目标时间线，用「从 EDL 导入时间线标记」载入意见。请核对时间线起点和帧率。同一帧有多条意见时，打开标记备注可查看每个人的意见和范围。多个版本会打包为 ZIP。',
     premiere: '在 Premiere Pro 中导入 XML，打开生成的审阅时间线并关联同版原片。多个版本会打包为 ZIP。',
     fcpxml: '在 Final Cut Pro 中导入 FCPXML 并关联同版原片。范围结束时间保存在标记备注中。使用原片起点时，图片和素材级意见从零开始。多个版本会打包为 ZIP。',
   };

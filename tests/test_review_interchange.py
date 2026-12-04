@@ -109,6 +109,40 @@ class ReviewInterchangeTests(unittest.TestCase):
                 for token in (*tokens, "|D:29"):
                     self.assertIn(token, content)
 
+    def test_edl_keeps_each_comment_with_its_range_when_start_frames_coincide(self):
+        rate = Fraction(30000, 1001)
+        def comment(first, last, author, body):
+            return self.row() | dict(frame_rate=float(rate), source_timecode="01:00:59;00",
+                                     time_start=float(first / rate), time_end=None if last is None else float(last / rate),
+                                     author=author, body=body)
+        rows = [comment(65, 70, "剪辑", "部分重叠"), comment(37, 66, "甲", "跨分钟"),
+                comment(38, 48, "乙", "内层"), comment(37.1, None, "丙", "选色 | 取样"),
+                comment(37, 50, "丁", "稍短"), comment(70, None, "戊", "相邻")]
+        data, _, _ = export_review_markers(rows, "edl", "", False, source_timeline=True)
+        entries = data.decode().strip().split("\r\n\r\n")[1:]
+        self.assertEqual(len(entries), 4)
+        group = entries[1]
+        self.assertIn("01:01:00;09 01:01:01;08", group)
+        self.assertIn("【01:01:00;09 → 01:01:01;08】甲: 跨分钟", group)
+        self.assertIn("【01:01:00;09 单帧】丙: 选色 ｜ 取样", group)
+        self.assertIn("【01:01:00;09 → 01:01:00;22】丁: 稍短", group)
+        self.assertTrue(group.endswith("|M:同帧审阅（3 条） |D:29"))
+        for entry, title in zip((entries[0], entries[2], entries[3]), ("部分重叠", "内层", "相邻"), strict=True):
+            self.assertIn(title, entry)
+            self.assertEqual(len(entry.splitlines()), 2)
+
+    def test_edl_wraps_long_notes_without_losing_characters(self):
+        text = "镜🎬" * 1900 + "结尾"
+        first = self.row() | dict(author="客户", body=text, time_start=1, time_end=None)
+        second = first | dict(author="团队", body="另一条意见")
+        for rows in ([first], [first, second]):
+            with self.subTest(count=len(rows)):
+                data, _, _ = export_review_markers(rows, "edl", "00:00:00:00", False)
+                lines = data.decode().splitlines()
+                self.assertTrue(all(len(line.encode()) < 8192 for line in lines))
+                self.assertIn(text, "".join(lines[4:-2]))
+                self.assertEqual(sum("|C:ResolveColorBlue" in line for line in lines), 1)
+
     def test_fcpxml_source_timeline_keeps_asset_level_notes(self):
         clip = self.row()
         note = clip | dict(version_id=None, kind=None, source_timecode=None, time_start=None, time_end=None, body="几帧之外的意见")
