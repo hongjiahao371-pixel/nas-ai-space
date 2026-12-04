@@ -79,6 +79,11 @@ jobs:
         run: python3 scripts/test-container-runtime.py
       - name: Exercise default Qwen models on CPU
         run: python3 scripts/test-ollama-runtime.py
+      - name: Restore the selected backup after rotation
+        shell: bash
+        run: |
+          mkdir -p restore-evidence
+          python3 scripts/test-restore-retention.py | tee restore-evidence/result.log
       - name: Upload runtime evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -87,6 +92,7 @@ jobs:
           path: |
             runtime-evidence/
             ollama-runtime-evidence/
+            restore-evidence/
             preview-runtime-evidence/
             design-runtime-evidence/
             gpr-runtime-evidence/

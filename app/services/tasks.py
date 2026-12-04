@@ -1051,7 +1051,7 @@ class TaskManager:
                     latest_age = time.time() - backups[0].stat().st_mtime if backups else float("inf")
                     interval = self.settings.automatic_backup_interval_hours * 3600
                     if latest_age >= interval:
-                        filename = f"nas-ai-space-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
+                        filename = Database.backup_filename()
                         destination = backup_directory / filename
                         await asyncio.to_thread(self.database.backup, destination)
                         backups = sorted(

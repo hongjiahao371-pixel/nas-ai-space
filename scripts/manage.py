@@ -88,13 +88,13 @@ def run(*args, capture=False):
                           text=True, stdout=subprocess.PIPE if capture else None)
 
 
-def request(path, method='GET'):
+def request(path, method='GET', *, timeout=900):
     config = configuration()
     req = urllib.request.Request('http://127.0.0.1:' + config.get('NAS_AI_PORT', '8766') + path,
                                  headers={'Authorization': 'Bearer ' + config.get('NAS_AI_API_TOKEN', '')},
                                  method=method)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=900) as response:
+    with opener.open(req, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -298,15 +298,30 @@ def restore(args):
     name = args.name
     if Path(name).name != name or not re.fullmatch(r'recovery-[A-Za-z0-9-]+\.tar', name):
         raise ValueError('完整素材方案请选择 recovery- 开头的完整恢复包（.tar）')
-    if not (source / 'backups/recovery' / name).is_file():
-        raise ValueError('恢复包不存在')
     if not args.yes and input('输入 RESTORE ' + name + ' 确认恢复：') != 'RESTORE ' + name:
         raise ValueError('已取消恢复')
+    identifier = uuid.uuid4().hex[:12]
+    held = source / 'backups' / ('.restore-input-' + identifier)
+    helper = Path(__file__).with_name('restore-input.py').read_text()
+
+    def hold_input(action):
+        run('compose-exec', 'run', '--rm', '--no-deps', '-v', str(source) + ':/original',
+            '--entrypoint', 'python', 'app', '-c', helper, action, '/original', identifier, name)
+
+    hold_input('hold')
+    try:
+        restore_bundle(name, identifier, held, config)
+    except BaseException:
+        hold_input('failure')
+        raise
+    hold_input('success')
+
+
+def restore_bundle(name, identifier, held, config):
     # Verify before changing mounts or stopping services.
     check = 'from app.config import settings; from app.database import Database; from app.services.recovery import RecoveryService; import sys; print(RecoveryService(Database(settings.database_path),settings).verify(sys.argv[1])["verified"])'
-    run('compose-exec', 'run', '--rm', '--no-deps', '--entrypoint', 'python', 'app', '-c', check, name)
+    run('compose-exec', 'run', '--rm', '--no-deps', '--entrypoint', 'python', '-e', 'NAS_AI_DATA_DIR=/app/data/backups/.restore-input-' + identifier, 'app', '-c', check, name)
     request('/api/operations/backups', 'POST')
-    identifier = uuid.uuid4().hex[:12]
     recovery = ROOT / '.nas-ai-restores' / identifier
     target = recovery / 'data'
     target.mkdir(parents=True, mode=0o700)
@@ -325,7 +340,7 @@ def restore(args):
             if 'healthy' in probe and 'unhealthy' not in probe:
                 break
             time.sleep(2)
-        run('compose-exec', 'run', '--rm', '--no-deps', '-v', str(source) + ':/source:ro',
+        run('compose-exec', 'run', '--rm', '--no-deps', '-v', str(held) + ':/source:ro',
             '-v', str(target) + ':/target', '-e', 'NAS_AI_DATA_DIR=/source', '--entrypoint', 'python',
             'app', 'scripts/restore-recovery.py', name, '--confirm', name, '--target', '/target', '--qdrant-url', 'http://qdrant:6333')
         checked_start()

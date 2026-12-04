@@ -21,3 +21,12 @@ Recovery sets exclude original media, uploads (including artifact/comment attach
 ## Optional external notifications
 
 Configure `NAS_AI_NOTIFICATION_WEBHOOK_URL` in the private deployment environment with a trusted JSON webhook receiver. With no receiver configured, nothing is sent. Deliveries use `event`, `title`, `body`, `created_at`, `source` and an `Idempotency-Key` header. Task completion/failure, full-index completion and backups have durable retries with bounded attempts. Repeated unchanged scan completions are excluded. The generic JSON contract requires an adapter for services with proprietary message formats. The destination is never included in API status/error output.
+
+
+## 从向导选择恢复点
+
+打开安装与维护向导的「从备份恢复」，选择备份，输入“恢复”，然后点「恢复所选备份」。向导显示当前检索方案可还原的所有恢复点。列表刷新时会记住选择；所选文件已被轮换清理时，会提示重新选择并清除确认文字。
+
+候选版在保存当前状态之前，先为所选备份建立独立引用，即使保留数量设为一份也能恢复较早状态。支持硬链接的文件系统共用原文件，不支持时会复制一份，需要相应可用空间。恢复失败且原备份已被清理时，会将所选文件放回备份目录；如果原名已被另一份备份占用，则以带 `-retry-` 的名称供重试。普通备份保留规则在后续轮换时继续生效。
+
+轻量数据库和完整索引恢复包均支持这一流程。原件和上传目录仍需单独做 NAS 备份。[Seek 备份范围](https://help.fnnas.com/articles/v1/seek/seek-backup)

@@ -61,12 +61,28 @@ class Wizard:
     def status(self):
         config = manage.configuration()
         data = ROOT / config.get('NAS_AI_DATA_PATH', 'data')
-        backups = sorted((data / 'backups/recovery').glob('recovery-*.tar'), reverse=True)
+        backup_notice = ''
+        backups = []
+        catalogs = [(data / 'backups/recovery', 'recovery-*.tar')]
         if config.get('NAS_AI_SEARCH_MODE') != 'media':
-            backups += sorted((data / 'backups').glob('nas-ai-space-*.db'), reverse=True)
+            catalogs.append((data / 'backups', 'nas-ai-space-*.db'))
+        try:
+            for directory, pattern in catalogs:
+                try:
+                    backups.extend(sorted((p.name for p in directory.iterdir() if p.match(pattern)
+                                           and not p.is_symlink() and p.is_file()), reverse=True))
+                except FileNotFoundError:
+                    continue
+        except PermissionError:
+            try:
+                catalog = manage.request('/api/operations/backups', timeout=2)
+                backups = catalog['recovery'] + (catalog['database'] if len(catalogs) == 2 else [])
+            except (OSError, ValueError, KeyError):
+                backups = []
+                backup_notice = '当前账号无法读取备份目录，应用也未能提供列表。请检查应用是否启动以及部署账号的目录权限。'
         return {'configured': (ROOT / '.env').is_file(), 'busy': self.busy, 'result': self.result,
                 'logs': list(self.log), 'port': config.get('NAS_AI_PORT', '8766'),
-                'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': [p.name for p in backups[:20]]}
+                'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': backups, 'backup_notice': backup_notice}
 
     def start(self, payload):
         if not isinstance(payload, dict):

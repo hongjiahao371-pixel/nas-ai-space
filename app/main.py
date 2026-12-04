@@ -6565,11 +6565,22 @@ async def repair_index_consistency(principal: Auth) -> dict[str, Any]:
     return {"task_id": task_id, "deleted_stale": len(stale), "rebuild": len(rebuild)}
 
 
+@app.get("/api/operations/backups")
+def list_backup_choices(principal: Auth) -> dict[str, list[str]]:
+    _require_admin(principal)
+    directory = settings.data_dir / "backups"
+    return {
+        kind: sorted((p.name for p in folder.glob(pattern) if not p.is_symlink() and p.is_file()), reverse=True)
+        for kind, folder, pattern in (("database", directory, "nas-ai-space-*.db"),
+                                      ("recovery", directory / "recovery", "recovery-*.tar"))
+    }
+
+
 @app.post("/api/operations/backups", status_code=201)
 async def create_backup(principal: Auth) -> dict[str, Any]:
     _require_admin(principal)
     backup_directory = settings.data_dir / "backups"
-    filename = f"nas-ai-space-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
+    filename = Database.backup_filename()
     destination = backup_directory / filename
     async with state.tasks.quiesce():
         await asyncio.to_thread(state.database.backup,destination)
