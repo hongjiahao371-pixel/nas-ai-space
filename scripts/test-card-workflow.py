@@ -71,6 +71,62 @@ def verify_paged_review_drafts(api, base, browser, project):
     page.close()
 
 
+def verify_file_drop(page, viewer, api, asset_id):
+    card = f"#projectAssets [data-asset='{asset_id}']"
+    before = api("GET", f"/api/assets/{asset_id}")["versions"]
+
+    def drop(tab, path):
+        target = tab.locator(card)
+        target.scroll_into_view_if_needed()
+        box = target.bounding_box()
+        session = tab.context.new_cdp_session(tab)
+        try:
+            for phase in ("dragEnter", "dragOver", "drop"):
+                session.send("Input.dispatchDragEvent", {
+                    "type": phase, "x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2,
+                    "data": {"items": [], "files": [str(path)], "dragOperationsMask": 1},
+                })
+        finally:
+            session.detach()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "本机修订 #2.txt"
+        source.write_text("second cut", encoding="utf-8")
+        drop(viewer, source)
+        expect(viewer.locator("#versionModal")).to_be_hidden()
+        expect(viewer.locator(card)).to_be_visible()
+        modal = page.locator("#versionModal")
+        drop(page, source)
+        expect(modal.get_by_role("heading")).to_contain_text("海边日出")
+        assert modal.locator("[name=local_file]").evaluate("input => input.files[0].name") == source.name
+        expect(modal.locator("#versionPickerResults")).to_be_hidden()
+        modal.locator("[data-close]").click()
+        assert len(api("GET", f"/api/assets/{asset_id}")["versions"]) == len(before)
+        drop(page, source)
+        modal.locator("[name=label]").fill("复核")
+        received = []
+
+        def lose_first_receipt(route):
+            response = route.fetch()
+            assert response.status == 201
+            received.append(response.json()["id"])
+            if len(received) == 1:
+                route.abort("failed")
+            else:
+                route.fulfill(response=response)
+
+        page.route(f"**/api/assets/{asset_id}/versions", lose_first_receipt)
+        submit = modal.get_by_role("button", name="添加版本", exact=True)
+        submit.click()
+        expect(modal.locator("[name=file_id]")).not_to_have_value("")
+        expect(submit).to_be_enabled()
+        submit.click()
+        expect(modal).to_be_hidden()
+        versions = api("GET", f"/api/assets/{asset_id}")["versions"]
+        assert len(versions) == len(before) + 1 and received == [versions[0]["id"]] * 2
+        assert versions[0]["label"] == "复核" and versions[0]["file_name"] == source.name
+
+
 def verify(client, base, chromium, output):
     api, owner, reader, project, target, other, folder = fixture(client)
     board = f"/api/projects/{project}/assets"
@@ -197,6 +253,7 @@ def verify(client, base, chromium, output):
             guest.close()
         assert api("GET", f"/api/assets/{other}")["rating"] == 0
         verify_paged_review_drafts(api, base, browser, project)
+        verify_file_drop(open_board(owner), open_board(reader), api, target)
         browser.close()
     print("Card workflow: 0–5 scores, custom/cleared status, comment count, selection, layout, viewer and customer verified.")
 

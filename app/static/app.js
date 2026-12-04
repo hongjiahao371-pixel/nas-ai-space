@@ -3894,9 +3894,13 @@ function repaintUploads(id) {
   for (const box of $$('[data-review-uploads="' + id + '"]')) box.innerHTML = uploadRows(id, attachmentScope());
 }
 
+function submissionKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+}
+
 function queueCommentFiles(comment, files, scope) {
   const queued = files.map(file => {
-    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+    const key = submissionKey();
     const item = {key, file, name:file.name, size:file.size, commentId:comment.id, assetId:comment.asset_id, scope};
     pendingAttachments.set(key, item);
     return item;
@@ -4859,17 +4863,24 @@ function renderAssetPickerResults(items) {
   loadResultThumbnails($('#assetPickerResults'));
 }
 
+let versionPickerRequest = 0;
+
 async function loadVersionPickerResults(query = '') {
+  const request = ++versionPickerRequest;
+  const results = $('#versionPickerResults');
+  results.setAttribute('aria-busy', 'true');
   try {
     const data = query
       ? await api(`/api/search?q=${encodeURIComponent(query)}&limit=60&semantic=false`)
       : await api('/api/files?limit=60&sort=newest');
+    if (request !== versionPickerRequest) return;
     const items = data.results || data.items || [];
-    $('#versionPickerResults').innerHTML = items.length
+    results.innerHTML = items.length
       ? items.map(item => `<article class="asset-picker-row">${assetCardPreview(item)}<div><b>${esc(item.name)}</b><small>${esc(item.relative_path || item.path || '')} · ${fmtBytes(item.size)}</small></div><button class="secondary" type="button" data-version-file="${item.id}" data-version-name="${esc(item.name)}">选择</button></article>`).join('')
       : '<div class="empty-state compact"><b>没有匹配文件</b></div>';
-    loadResultThumbnails($('#versionPickerResults'));
-  } catch (error) { toast(error.message, true); }
+    loadResultThumbnails(results);
+  } catch (error) { if (request === versionPickerRequest) toast(error.message, true); }
+  finally { if (request === versionPickerRequest) results.removeAttribute('aria-busy'); }
 }
 
 async function loadLookPickerResults(query = '') {
@@ -5006,16 +5017,30 @@ async function parseStoredEagle(button) {
   finally { button.disabled = false; }
 }
 
-function openVersionForm(assetId) {
+function openVersionForm(assetId, droppedFile = null) {
+  const asset = state.projectAssets.find(item => item.id === Number(assetId))
+    || (state.currentAsset?.id === Number(assetId) ? state.currentAsset : null);
+  $('#versionModalTitle').textContent = asset ? `为「${asset.title}」添加新版本` : '添加新版本';
   const form = $('#versionForm');
   form.reset();
   form.dataset.assetId = assetId;
+  delete form.dataset.versionRequest;
   form.dataset.openCount = String(Number(form.dataset.openCount || 0) + 1);
-  form.querySelector('[type=submit]').disabled = false;
+  form.querySelector('fieldset').disabled = false;
   form.elements.file_id.value = '';
-  $('#versionFileSelection').textContent = '尚未选择版本文件';
+  if (droppedFile) {
+    const transfer = new DataTransfer();
+    transfer.items.add(droppedFile);
+    form.elements.local_file.files = transfer.files;
+  }
+  $('#versionFileSelection').textContent = '';
+  $('#versionFileSelection').hidden = true;
+  $('#versionLibraryPicker').open = !droppedFile;
+  versionPickerRequest++;
+  $('#versionPickerResults').removeAttribute('aria-busy');
+  $('#versionPickerResults').replaceChildren();
   openModal($('#versionModal'));
-  return loadVersionPickerResults('');
+  if (!droppedFile) return loadVersionPickerResults('');
 }
 
 $('#projectAssets').addEventListener('contextmenu', event => {
@@ -6458,8 +6483,11 @@ document.addEventListener('click', async event => {
   }
   const versionFile = event.target.closest('[data-version-file]');
   if (versionFile) {
+    delete $('#versionForm').dataset.versionRequest;
     $('#versionForm').elements.local_file.value = '';
     $('#versionForm').elements.file_id.value = versionFile.dataset.versionFile;
+    $('#versionLibraryPicker').open = false;
+    $('#versionFileSelection').hidden = false;
     $('#versionFileSelection').innerHTML = `<b>已选择</b><span>${esc(versionFile.dataset.versionName)}</span>`;
     $$('#versionPickerResults [data-version-file]').forEach(button => {
       button.classList.toggle('primary', button === versionFile);
@@ -7485,7 +7513,23 @@ function clearProjectDrag() {
 }
 projectAssetGrid.addEventListener('dragend', clearProjectDrag);
 const assetDropRail = $('#view-project');
+function localVersionDrop(event) {
+  return event.dataTransfer?.types.includes('Files');
+}
+
+function localVersionCard(event) {
+  if (!canEditProjectAssets() || state.projectBatchBusy || state.projectAssetLoading) return null;
+  return event.target.closest('#projectAssets [data-asset]');
+}
+
 assetDropRail.addEventListener('dragover', event => {
+  if (localVersionDrop(event)) {
+    event.preventDefault();
+    const card = localVersionCard(event);
+    event.dataTransfer.dropEffect = card ? 'copy' : 'none';
+    card?.classList.add('local-version-target');
+    return;
+  }
   const target = projectAssetDropTarget(event);
   if (!target) return;
   event.preventDefault();
@@ -7493,8 +7537,8 @@ assetDropRail.addEventListener('dragover', event => {
   target.classList.add('asset-drop-target');
 });
 assetDropRail.addEventListener('dragleave', event => {
-  const target = event.target.closest('.asset-drop-target');
-  if (target && !target.contains(event.relatedTarget)) target.classList.remove('asset-drop-target');
+  const target = event.target.closest('.asset-drop-target, .local-version-target');
+  if (target && !target.contains(event.relatedTarget)) target.classList.remove('asset-drop-target', 'local-version-target');
 });
 function projectAssetDropTarget(event) {
   const drag = projectAssetDrag;
@@ -7505,6 +7549,17 @@ function projectAssetDropTarget(event) {
   return card && drag.ids.length === 1 && !drag.ids.includes(Number(card.dataset.asset)) ? card : null;
 }
 assetDropRail.addEventListener('drop', async event => {
+  if (localVersionDrop(event)) {
+    event.preventDefault();
+    $$('.local-version-target', assetDropRail).forEach(card => card.classList.remove('local-version-target'));
+    const card = localVersionCard(event);
+    if (!card) return;
+    const {files, items} = event.dataTransfer;
+    if (files.length !== 1 || Array.from(items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+      return toast('请拖入一个文件作为新版本', true);
+    }
+    return openVersionForm(card.dataset.asset, files[0]);
+  }
   const target = projectAssetDropTarget(event);
   if (!target) return;
   event.preventDefault();
@@ -7746,8 +7801,10 @@ $('#assetDetailForm').addEventListener('submit', async event => {
 $('#versionForm [name=local_file]').addEventListener('change', event => {
   const file = event.target.files[0];
   if (!file) return;
+  delete $('#versionForm').dataset.versionRequest;
   $('#versionForm').elements.file_id.value = '';
-  $('#versionFileSelection').textContent = file.name;
+  $('#versionLibraryPicker').open = false;
+  $('#versionFileSelection').hidden = true;
 });
 
 $('#versionForm').addEventListener('submit', async event => {
@@ -7755,15 +7812,18 @@ $('#versionForm').addEventListener('submit', async event => {
   const form = event.currentTarget;
   const assetId = form.dataset.assetId;
   const opened = form.dataset.openCount;
+  const requestKey = form.dataset.versionRequest ||= submissionKey();
   const sameForm = () => form.dataset.openCount === opened && $('#versionModal').classList.contains('open');
   const local = form.elements.local_file.files[0];
   const values = Object.fromEntries(new FormData(form));
   if (!values.file_id && !local) return toast('请先选择版本文件', true);
-  const submit = form.querySelector('[type=submit]');
-  if (submit.disabled) return;
-  submit.disabled = true;
+  const fields = form.querySelector('fieldset');
+  if (fields.disabled) return;
+  fields.disabled = true;
   try {
     if (local) {
+      $('#versionFileSelection').hidden = false;
+      $('#versionFileSelection').textContent = `${local.name} · 正在上传`;
       const uploaded = await uploadOne(local, fraction => {
         if (sameForm()) $('#versionFileSelection').textContent = `${local.name} · 正在上传 ${Math.round(fraction * 100)}%`;
       });
@@ -7775,7 +7835,7 @@ $('#versionForm').addEventListener('submit', async event => {
       }
     }
     const version = await api(`/api/assets/${assetId}/versions`, {
-      method:'POST', body:JSON.stringify({file_id:Number(values.file_id), label:values.label, notes:values.notes}),
+      method:'POST', body:JSON.stringify({file_id:Number(values.file_id), label:values.label, notes:values.notes, request_key:requestKey}),
     });
     toast(`V${version.version_number} 已添加`);
     if (sameForm()) {
@@ -7784,7 +7844,14 @@ $('#versionForm').addEventListener('submit', async event => {
       await openAssetReview(assetId);
     }
   } catch (error) { toast(error.message, true); }
-  finally { if (form.dataset.openCount === opened) submit.disabled = false; }
+  finally { if (form.dataset.openCount === opened) fields.disabled = false; }
+});
+
+$('#versionLibraryPicker').addEventListener('toggle', event => {
+  const results = $('#versionPickerResults');
+  if (event.currentTarget.open && !results.childElementCount && !results.hasAttribute('aria-busy')) {
+    loadVersionPickerResults($('#versionForm').elements.file_query.value.trim());
+  }
 });
 
 $('#searchVersionFiles').addEventListener('click', () => {

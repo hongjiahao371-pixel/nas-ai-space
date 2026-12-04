@@ -318,6 +318,7 @@ class CaptureKeyCreate(BaseModel):
 
 class AssetVersionCreate(BaseModel):
     file_id: int
+    request_key: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$", max_length=32)
     label: str = Field(default="", max_length=120)
     notes: str = Field(default="", max_length=2000)
 
@@ -3056,9 +3057,12 @@ def add_asset_version(
             payload.label,
             payload.notes,
             int(principal["user_id"]) if principal.get("user_id") is not None else None,
+            request_key=payload.request_key,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if version.get("replayed"):
+        return version
     _audit(
         principal,
         "asset.version.create",
