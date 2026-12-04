@@ -1,4 +1,5 @@
 """Run both installer restore paths on an isolated Docker project with retention set to one."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,9 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
+from http.server import ThreadingHTTPServer
 from urllib.request import ProxyHandler, Request, build_opener
 
 REPO = Path(__file__).resolve().parents[1]
@@ -28,6 +31,44 @@ def unused_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         return sock.getsockname()[1]
+
+
+def wizard_location(project, folder, reset):
+    from playwright.sync_api import sync_playwright
+
+    spec = importlib.util.spec_from_file_location('restore_wizard', project/'scripts/setup-web.py')
+    wizard_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wizard_module)
+    wizard = wizard_module.Wizard([folder])
+    with ThreadingHTTPServer(('127.0.0.1', 0), wizard_module.handler_for(wizard)) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(executable_path=os.environ['NAS_AI_TEST_WIZARD_CHROME'])
+                page = browser.new_page(viewport={'width': 760, 'height': 900})
+                page.goto(f'http://127.0.0.1:{server.server_port}/#{wizard.token}')
+                panel = page.locator('#backupLocation')
+                panel.locator('summary').click()
+                if reset:
+                    panel.get_by_text('换回默认位置', exact=True).click()
+                else:
+                    panel.get_by_text('可用存储位置', exact=True).click()
+                    panel.get_by_role('button', name=folder.name, exact=True).click()
+                    assert panel.locator('input').input_value() == str(folder)
+                    panel.get_by_text('使用这个位置', exact=True).click()
+                page.wait_for_function("document.querySelector('#result').textContent.length > 0", timeout=180000)
+                assert page.locator('#result').inner_text() == '操作完成', list(wizard.log)
+                assert bool(wizard.status()['external_backup']) != reset
+                assert page.locator('#currentBackup').inner_text() == wizard.status()['backup_path']
+                output = REPO/'restore-evidence'
+                output.mkdir(exist_ok=True)
+                panel.screenshot(path=str(output/f'{project.name}-{"default" if reset else "external"}.png'))
+                print('Browser completed backup location change:', project.name, 'default' if reset else 'external', flush=True)
+                browser.close()
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def exercise(project, mode, external):
@@ -121,7 +162,10 @@ def exercise(project, mode, external):
                 '--entrypoint','python','app','-c',test,str(relative))
         store = project/'custom data'/'backups'
         if external:
-            run('backup-location', str(storage))
+            if os.environ.get('NAS_AI_TEST_WIZARD_CHROME'):
+                wizard_location(project, storage, False)
+            else:
+                run('backup-location', str(storage))
             stores = list(storage.glob('nas-ai-space-backups-*'))
             assert len(stores) == 1
             store = stores[0]
@@ -186,7 +230,10 @@ print('Safety backup retains both projects; selected backup rotated and staging 
             safety = request(base, '/api/operations/backups', token=key)
             safety_name = safety['recovery'][0] if collections else safety['database'][0]
             assert safety_name != selected
-            run('backup-location', '--default')
+            if os.environ.get('NAS_AI_TEST_WIZARD_CHROME'):
+                wizard_location(project, storage, True)
+            else:
+                run('backup-location', '--default')
             after = request(base, '/api/operations/backups', token=key)
             assert safety_name in after['recovery' if collections else 'database'], after
             current_data = project / 'custom data'
