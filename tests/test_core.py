@@ -3605,6 +3605,12 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.client.post(public_url, json={}).status_code, 401)
         public = self.client.post(public_url, json={"access_code": "delivery-code"}).json()
         self.assertEqual([item["id"] for item in public["assets"][0]["versions"]], [asset["cover_version_id"]])
+        self.assertNotIn("current_version_id", public["assets"][0])
+        all_share = self.client.post(path, json={"asset_id": asset["id"], "name": "全部版本", "can_view_versions": True}).json()
+        state.workspaces.update_version(asset["cover_version_id"], {"make_current": True})
+        all_asset = self.client.post(f"/api/public/shares/{all_share['token']}", json={}).json()["assets"][0]
+        self.assertEqual([item["id"] for item in all_asset["versions"]], [next_version["id"], asset["cover_version_id"]])
+        self.assertEqual(all_asset["current_version_id"], asset["cover_version_id"])
         self.assertEqual(public["share"]["brand_name"], "品牌")
         self.assertEqual(public["share"]["brand_color"], "#345678")
         self.assertTrue(public["share"]["brand_logo"].startswith("data:image/png;base64,"))
