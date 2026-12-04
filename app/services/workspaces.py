@@ -30,6 +30,12 @@ def shared_versions(asset: dict[str, Any], share: dict[str, Any]) -> list[dict[s
     return [next((version for version in versions if version["id"] == asset["cover_version_id"]), versions[0])]
 
 
+def _share_token_digest(token: str) -> str:
+    digest = token_digest(token)
+    # Older servers only match a plain hex digest. They cannot enforce a resolution cap.
+    return "v2:" + digest if token.startswith("v2.") else digest
+
+
 def normalize_project_tags(names: list[str]) -> dict[str, str]:
     tags = {}
     for value in names:
@@ -1237,6 +1243,8 @@ class WorkspaceService:
         ):
             raise ValueError("分享素材不属于该项目")
         token = secrets.token_urlsafe(32)
+        if (options or {}).get("watermark_resolution"):
+            token = "v2." + token
         with self.database.transaction() as connection:
             pinned = (options or {}).get("version_id")
             if pinned is not None and not connection.execute(
@@ -1250,7 +1258,7 @@ class WorkspaceService:
                    created_by, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    project_id, asset_id, token_digest(token), name.strip(), access_code_hash, expires_at,
+                    project_id, asset_id, _share_token_digest(token), name.strip(), access_code_hash, expires_at,
                     int(can_download), int(can_comment), int(can_view_versions), watermark_text.strip()[:100],
                     brand_name.strip()[:100] or "NAS AI Space", user_id, utc_now(),
                 ),
@@ -1311,6 +1319,7 @@ class WorkspaceService:
                sl.brand_name, sl.enabled, sl.created_by, sl.created_at, sl.last_access_at,
                a.title AS asset_title,
                COALESCE(json_extract(so.options_json, '$.cloud_quality'), '') AS cloud_quality,
+               json_extract(so.options_json, '$.watermark_resolution') AS watermark_resolution,
                (SELECT count(*) FROM cloud_cache_links l JOIN cloud_cache_objects o USING(object_key)
                 WHERE l.share_id=sl.id AND o.ready=1 AND julianday(l.expires_at)>julianday('now')) AS cloud_ready,
                CASE WHEN sl.access_code_hash != '' THEN 1 ELSE 0 END AS access_code_required
@@ -1326,7 +1335,7 @@ class WorkspaceService:
                a.title AS asset_title FROM share_links sl JOIN projects p ON p.id = sl.project_id
                LEFT JOIN assets a ON a.id = sl.asset_id
                WHERE sl.token_hash = ? AND sl.enabled = 1""",
-            (token_digest(token),),
+            (_share_token_digest(token),),
         )
         if not row:
             return None

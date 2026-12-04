@@ -59,7 +59,7 @@ from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
 from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
-from app.services.share_watermarks import watermark_copy
+from app.services.share_watermarks import WatermarkResolution, watermark_copy
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
 from app.services.project_colors import coverage as project_color_coverage
 from app.services.project_file_filters import ProjectFileFilters
@@ -383,6 +383,7 @@ class WorkspaceBrandingUpdate(BaseModel):
     poster: Optional[str] = Field(default=None, max_length=699052)
     share_origin: str = Field(default="", max_length=512)
     internal_watermark: str = Field(default="", max_length=100)
+    watermark_resolution: WatermarkResolution | None = None
 
 
 class ShareCreate(BaseModel):
@@ -412,6 +413,7 @@ class ShareCreate(BaseModel):
     sort: Literal["updated", "name"] = "updated"
     cloud_quality: Literal["", "480p", "720p"] = ""
     file_watermark: bool = False
+    watermark_resolution: WatermarkResolution | None = None
 
 
 class PublicShareAccess(BaseModel):
@@ -1732,7 +1734,7 @@ def bootstrap_status() -> dict[str, bool]:
 
 def _workspace_branding() -> dict[str, str]:
     return {"name": "NAS AI Space", "color": "#7c8cff", "logo": "", "poster": "",
-            "share_origin": "", "internal_watermark": ""} | state.database.get_setting("workspace_branding", {})
+            "share_origin": "", "internal_watermark": "", "watermark_resolution": "auto"} | state.database.get_setting("workspace_branding", {})
 
 
 @app.get("/api/branding")
@@ -1763,6 +1765,8 @@ def update_workspace_branding(payload: WorkspaceBrandingUpdate, principal: Auth)
         raise HTTPException(status_code=400, detail="请输入品牌名称")
     branding.update(name=name, color=payload.color.lower(), share_origin=origin,
                     internal_watermark=" ".join(payload.internal_watermark.split()))
+    if payload.watermark_resolution is not None:
+        branding["watermark_resolution"] = payload.watermark_resolution
     state.database.set_setting("workspace_branding", branding)
     _audit(principal, "workspace.branding.update", "workspace", "branding",
            {"has_logo": bool(branding["logo"]), "internal_watermark": bool(branding["internal_watermark"])})
@@ -3689,7 +3693,9 @@ def export_project_review(
         )
 
 
-def _validate_share_cache_config(share: dict[str, Any]) -> None:
+def _validate_share_cache_config(share: dict[str, Any], quality: str) -> None:
+    if quality == "720p" and share["options"].get("watermark_resolution") == "480p":
+        raise HTTPException(status_code=400, detail="此链接的带水印视频上限为 480p，请选择 480p 云缓存")
     if not state.tasks.share_cloud_cache.configured:
         raise HTTPException(status_code=409, detail="管理员尚未配置对象存储")
     if share["can_view_versions"]:
@@ -3737,11 +3743,6 @@ async def create_share_link(
             raise HTTPException(status_code=400, detail="允许编辑的字段也需要勾选为客户可见")
         options["editable_fields"] = list(dict.fromkeys(payload.editable_fields))
     options.update(layout=payload.layout, sort=payload.sort)
-    if payload.cloud_quality:
-        _validate_share_cache_config({"project_id": project_id, "asset_id": payload.asset_id,
-                                      "can_view_versions": payload.can_view_versions, "options": options})
-        options["cloud_quality"] = payload.cloud_quality
-        options["cloud_revision"] = secrets.token_hex(12)
     branding = _workspace_branding()
     color = payload.brand_color if "brand_color" in payload.model_fields_set else branding["color"]
     if color != "#7c8cff":
@@ -3757,6 +3758,14 @@ async def create_share_link(
         if not payload.watermark_text.strip() and not payload.watermark_logo:
             raise HTTPException(status_code=400, detail="启用文件水印时请输入文字或选择品牌标识")
         options["file_watermark"] = True
+        resolution = payload.watermark_resolution or branding["watermark_resolution"]
+        if resolution != "auto":
+            options["watermark_resolution"] = resolution
+    if payload.cloud_quality:
+        _validate_share_cache_config({"project_id": project_id, "asset_id": payload.asset_id,
+                                      "can_view_versions": payload.can_view_versions, "options": options}, payload.cloud_quality)
+        options["cloud_quality"] = payload.cloud_quality
+        options["cloud_revision"] = secrets.token_hex(12)
     if payload.watermark_logo and not brand_logo:
         raise HTTPException(status_code=400, detail="请上传用于水印的品牌标识")
     if payload.watermark_logo or payload.watermark_position != "auto" or payload.watermark_scale != 55:
@@ -3839,7 +3848,7 @@ async def configure_share_cloud_cache(
     if payload.quality:
         if not share["enabled"] or (share["expires_at"] and datetime.fromisoformat(share["expires_at"]) <= datetime.now(timezone.utc)):
             raise HTTPException(status_code=409, detail="请使用仍在生效的链接")
-        _validate_share_cache_config(share)
+        _validate_share_cache_config(share, payload.quality)
     with state.database.transaction() as connection:
         row = connection.execute("SELECT options_json FROM share_options WHERE share_id=?", (share_id,)).fetchone()
         options = json.loads(row["options_json"]) if row else {}

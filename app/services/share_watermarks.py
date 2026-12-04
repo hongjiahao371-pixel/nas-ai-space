@@ -1,15 +1,18 @@
 """Prepare protected preview copies in the local cache."""
 from __future__ import annotations
 
-import hashlib
 import base64
+import fcntl
+import hashlib
 import io
 import json
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
+from typing import Literal
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -22,6 +25,10 @@ from app.services.office_preview import office_pdf_path
 from app.services.document_preview import LAYOUT_EXTENSIONS
 
 
+WatermarkResolution = Literal["auto", "480p", "720p", "1080p"]
+VIDEO_BOUNDS = {"480p": (854, 480), "720p": (1280, 720), "1080p": (1920, 1080)}
+
+
 @dataclass(frozen=True)
 class WatermarkCopy:
     source: Path
@@ -32,6 +39,7 @@ class WatermarkCopy:
     logo: str
     position: str
     scale: int
+    resolution: WatermarkResolution = "auto"
 
     @property
     def mime(self) -> str:
@@ -70,12 +78,14 @@ def watermark_copy(database: Database, settings: Settings, share: dict, version:
     if position == "auto":
         position = "tr" if kind == "video" else "br"
     scale = options.get("watermark_scale", 55)
-    key = hashlib.sha256(
-        json.dumps([3, str(source), stat.st_mtime_ns, stat.st_size, text, logo, position, scale], ensure_ascii=False).encode()
-    ).hexdigest()
+    resolution = options.get("watermark_resolution", "auto") if kind == "video" else "auto"
+    recipe = [3, str(source), stat.st_mtime_ns, stat.st_size, text, logo, position, scale]
+    if resolution != "auto":
+        recipe.append(resolution)
+    key = hashlib.sha256(json.dumps(recipe, ensure_ascii=False).encode()).hexdigest()
     suffix = {"video": ".mp4", "pdf": ".pdf", "image": ".jpg"}[kind]
     path = settings.cache_dir / "share-watermarks" / str(share["id"]) / str(version["id"]) / (key + suffix)
-    return WatermarkCopy(source, path, kind, text, key, logo, position, scale)
+    return WatermarkCopy(source, path, kind, text, key, logo, position, scale, resolution)
 
 
 def _font(size: int):
@@ -172,9 +182,36 @@ def _open_watermark_image(source: Path, work: Path) -> Image.Image:
         return loaded.convert("RGBA")
 
 
+def _video_frame_size(stream: dict, resolution: WatermarkResolution) -> tuple[int, int]:
+    width, height = Fraction(stream["width"]), Fraction(stream["height"])
+    sar = str(stream.get("sample_aspect_ratio", "")).split(":")
+    if len(sar) == 2 and all(part.isdigit() and int(part) > 0 for part in sar):
+        width *= Fraction(int(sar[0]), int(sar[1]))
+    rotation = next((item["rotation"] for item in stream.get("side_data_list", []) if "rotation" in item), 0)
+    if abs(int(rotation)) % 180 == 90:
+        width, height = height, width
+    long_side, short_side = VIDEO_BOUNDS[resolution]
+    max_width, max_height = (long_side, short_side) if width >= height else (short_side, long_side)
+    ratio = min(1, max_width / width, max_height / height)
+
+    def even(pixels: Fraction) -> int:
+        return max(2, min(int(pixels) // 2, round(pixels * ratio / 2)) * 2)
+
+    return even(width), even(height)
+
+
 def render_watermark(copy: WatermarkCopy) -> None:
     destination = copy.destination
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # The playback worker and the cloud uploader can request the same recipe at once.
+    with (destination.parent / ".render.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not destination.is_file():
+            _render_watermark(copy)
+
+
+def _render_watermark(copy: WatermarkCopy) -> None:
+    destination = copy.destination
     if shutil.disk_usage(destination.parent).free < 256 * 1024 * 1024:
         raise OSError("存储空间不足，无法生成带水印的副本")
     with tempfile.TemporaryDirectory(prefix=".work-", dir=destination.parent) as stage:
@@ -211,25 +248,31 @@ def render_watermark(copy: WatermarkCopy) -> None:
         else:
             probe = _run([
                 "ffprobe", "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=width,height", "-of", "json", str(copy.source),
+                "-show_entries", "stream=width,height,sample_aspect_ratio:stream_side_data=rotation", "-of", "json", str(copy.source),
             ], 30)
             stream = json.loads(probe)["streams"][0]
-            width, height = int(stream["width"]), int(stream["height"])
-            factor = min(1, 1280 / max(width, height))
+            if copy.resolution == "auto":
+                width, height = int(stream["width"]), int(stream["height"])
+                factor = min(1, 1280 / max(width, height))
+                width, height = max(2, int(width * factor)), max(2, int(height * factor))
+                scale_filter = "scale='max(2,trunc(iw*min(1,1280/max(iw,ih))/2)*2)':'max(2,trunc(ih*min(1,1280/max(iw,ih))/2)*2)'"
+            else:
+                width, height = _video_frame_size(stream, copy.resolution)
+                scale_filter = f"scale={width}:{height},setsar=1"
             label = work / "label.png"
-            _overlay(copy, max(2, int(width * factor)), max(2, int(height * factor))).save(label)
+            _overlay(copy, width, height).save(label)
             x = {"l": "8", "c": "(W-w)/2", "r": "max(0\\,W-w-8)"}[copy.position[1]]
             y = {"t": "8", "c": "(H-h)/2", "b": "max(0\\,H-h-8)"}[copy.position[0]]
             _run([
                 "ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(copy.source), "-i", str(label),
                 "-filter_complex_threads", "1", "-filter_complex",
-                "[0:v]scale='max(2,trunc(iw*min(1,1280/max(iw,ih))/2)*2)':'max(2,trunc(ih*min(1,1280/max(iw,ih))/2)*2)'[base];"
-                f"[base][1:v]overlay=x={x}:y={y}:eof_action=repeat[out]",
+                f"[0:v]{scale_filter}[base];[base][1:v]overlay=x={x}:y={y}:eof_action=repeat[out]",
                 "-map", "[out]", "-map", "0:a:0?", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
                 "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(output),
             ], 7200)
-            generate_low_bitrate_variants(output, lambda: False)
-            for quality in LOW_BITRATE_PROFILES:
+            qualities = ("480p",) if copy.resolution == "480p" else tuple(LOW_BITRATE_PROFILES)
+            generate_low_bitrate_variants(output, lambda: False, qualities=qualities, fit_portrait=copy.resolution != "auto")
+            for quality in qualities:
                 low_bitrate_path(output, quality).replace(low_bitrate_path(destination, quality))
         output.replace(destination)
 

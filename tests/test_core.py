@@ -3886,6 +3886,55 @@ class APITests(unittest.TestCase):
                 self.assertEqual(self.client.post("/api/capture/prompt", headers=capture, content=png.getvalue()).status_code, 401)
         finally:CAPTURE_PROMPT_ATTEMPTS.pop(str(user["id"]), None)
 
+    def test_watermark_resolution_per_share_and_older_clients(self) -> None:
+        from app.security import token_digest
+
+        project = state.workspaces.create_project("水印清晰度", "", "#7c8cff", None)
+        url = f"/api/projects/{project['id']}/shares"
+        brand_url = "/api/branding/workspace"
+        original = state.database.get_setting("workspace_branding", {})
+        self.addCleanup(state.database.set_setting, "workspace_branding", original)
+
+        def share_options(**kwargs):
+            data = {"name": "样片", "file_watermark": True, "watermark_text": "QA", **kwargs}
+            response = self.client.post(url, json=data)
+            self.assertEqual(response.status_code, 201, response.text)
+            link = response.json()
+            options = state.workspaces.share_options(link["id"])
+            self.assertEqual(state.workspaces.share_by_token(link["token"])["id"], link["id"])
+            legacy_lookup = state.database.fetchone("SELECT id FROM share_links WHERE token_hash=?",
+                                                    (token_digest(link["token"]),))
+            self.assertEqual(legacy_lookup is None, "watermark_resolution" in options)
+            return options
+
+        self.assertEqual(self.client.put(brand_url, json={"watermark_resolution": "480p"}).status_code, 200)
+        self.client.put(brand_url, json={"name": "旧版设置页"})
+        self.assertEqual(self.client.get(brand_url).json()["watermark_resolution"], "480p")
+        saved = share_options()
+        self.assertEqual(saved["watermark_resolution"], "480p")
+        self.assertEqual(share_options(watermark_resolution="1080p")["watermark_resolution"], "1080p")
+        self.assertNotIn("watermark_resolution", share_options(watermark_resolution="auto"))
+        self.assertNotIn("watermark_resolution", share_options(file_watermark=False))
+        self.assertEqual(self.client.post(url, json={"name": "样片", "watermark_resolution": "8k"}).status_code, 422)
+        conflict = self.client.post(url, json={"name": "样片", "file_watermark": True, "watermark_text": "QA",
+                                               "cloud_quality": "720p"})
+        self.assertEqual(conflict.status_code, 400)
+        self.assertIn("480p", conflict.json()["detail"])
+
+    def test_watermark_video_dimensions(self) -> None:
+        from app.services.share_watermarks import _video_frame_size
+        for width, height, aspect, rotation, profile, expected in [
+            (1920, 1080, "1:1", 0, "480p", (854, 480)),
+            (1920, 1080, "1:1", -90, "480p", (480, 854)),
+            (1080, 1920, "1:1", 0, "720p", (720, 1280)),
+            (720, 576, "16:15", 0, "480p", (640, 480)),
+            (1080, 1080, "1:1", 0, "720p", (720, 720)),
+            (320, 240, "N/A", 0, "1080p", (320, 240)),
+        ]:
+            with self.subTest(width=width, height=height, profile=profile, rotation=rotation):
+                self.assertEqual(_video_frame_size({"width": width, "height": height, "sample_aspect_ratio": aspect,
+                                                   "side_data_list": [{"rotation": rotation}]}, profile), expected)
+
     def test_project_watermarked_share_exposes_only_derived_file(self) -> None:
         project = state.workspaces.create_project("样片水印", "", "#7c8cff", None)
         png = io.BytesIO()
