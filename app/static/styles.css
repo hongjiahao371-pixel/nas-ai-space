@@ -1183,9 +1183,21 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .comment-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .comment-attachment-image { max-width: 120px; max-height: 90px; border: 1px solid var(--line-soft); border-radius: 6px; }
 .comment-attachment-video { max-width: 220px; max-height: 140px; border-radius: 6px; background: #000; }
+[data-review-uploads]:empty { display: none; }
+.attachment-upload-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.attachment-upload-row > span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.attachment-upload-row .secondary, .attachment-reselect { font-size: .82rem; padding: 4px 8px; }
+.attachment-reselect { position: relative; overflow: hidden; cursor: pointer; text-decoration: underline; }
+.attachment-reselect input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.attachment-reselect:focus-within { outline: 2px solid currentColor; }
 .comment-attachment-link { color: var(--accent); font-size: var(--fs-xs); }
 .attachment-picker input[type=file] { display: block; max-width: 140px; margin-top: 4px; color: var(--muted-2); font-size: var(--fs-xs); }
-#reviewCommentForm { position: sticky; bottom: -14px; margin: 0 -14px -14px; padding: 12px 14px 14px; border-top: 1px solid var(--line-soft); background: var(--inset); }
+#reviewCommentForm { margin: 0 -14px -14px; padding: 12px 14px 14px; border-top: 1px solid var(--line-soft); background: var(--inset); }
+@media (min-width: 821px) and (min-height: 650px) {
+  #review-tab-comments.active { display: flex; flex-direction: column; }
+  #reviewComments { flex: 1 1 auto; min-height: 6rem; overflow-y: auto; align-content: start; }
+  #reviewCommentForm, .review-comment-filters { flex: none; }
+}
 #reviewCommentForm textarea { width: 100%; padding: 10px; resize: vertical; border: 1px solid var(--line); border-radius: 8px; outline: 0; background: var(--field); color: var(--text); font-size: var(--fs-sm); line-height: 1.5; }
 .comment-tools { margin: 8px 0; display: grid; grid-template-columns: 1fr 1fr auto auto; align-items: end; gap: 6px; }
 .comment-tools label { color: var(--muted); font-size: var(--fs-xs); }

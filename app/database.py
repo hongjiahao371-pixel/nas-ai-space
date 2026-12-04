@@ -589,6 +589,8 @@ CREATE TABLE IF NOT EXISTS comment_attachments (
     original_name TEXT NOT NULL DEFAULT '',
     mime TEXT NOT NULL DEFAULT '',
     size_bytes INTEGER NOT NULL DEFAULT 0,
+    upload_key TEXT,
+    content_hash TEXT,
     created_at TEXT NOT NULL,
     PRIMARY KEY(comment_id, name)
 );
@@ -1022,6 +1024,8 @@ class Database:
                 row[1] for row in connection.execute("PRAGMA table_info(comment_attachments)").fetchall()
             }
             for column, statement in {
+                "upload_key": "ALTER TABLE comment_attachments ADD COLUMN upload_key TEXT",
+                "content_hash": "ALTER TABLE comment_attachments ADD COLUMN content_hash TEXT",
                 "original_name": (
                     "ALTER TABLE comment_attachments ADD COLUMN original_name TEXT NOT NULL DEFAULT ''"
                 ),
@@ -1032,6 +1036,10 @@ class Database:
             }.items():
                 if column not in attachment_columns:
                     connection.execute(statement)
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_comment_attachment_upload "
+                "ON comment_attachments(comment_id, upload_key) WHERE upload_key IS NOT NULL"
+            )
             people_columns = {row[1] for row in connection.execute("PRAGMA table_info(people)").fetchall()}
             if "hidden" not in people_columns:
                 connection.execute("ALTER TABLE people ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")

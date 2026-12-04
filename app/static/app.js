@@ -3740,9 +3740,9 @@ function commentAttachmentHtml(file) {
   return `<a class="comment-attachment-link" href="${esc(file.url)}" target="_blank" rel="noopener">${label}</a>`;
 }
 
-async function uploadCommentAttachment(url, file, shareAccessCode = '') {
-  const headers = { 'X-Filename': encodeURIComponent(file.name) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+async function uploadCommentAttachment(url, file, uploadKey, shareAccessCode = '') {
+  const headers = { 'X-Filename': encodeURIComponent(file.name), 'X-Attachment-Key': uploadKey };
+  if (!state.publicMode && state.token) headers.Authorization = `Bearer ${state.token}`;
   if (shareAccessCode) headers['X-Share-Access-Code'] = shareAccessCode;
   const csrf = document.cookie.split('; ').find(item => item.startsWith('nas_ai_csrf='))?.split('=').slice(1).join('=');
   if (csrf) headers['X-CSRF-Token'] = decodeURIComponent(csrf);
@@ -3753,6 +3753,172 @@ async function uploadCommentAttachment(url, file, shareAccessCode = '') {
     throw new Error(detail);
   }
   return response.json();
+}
+
+// Keep only file descriptors in the tab session. A reload asks the author to
+// select the local file again and reuses its original upload receipt.
+const attachmentStorage = 'nasAiReviewAttachmentRetries.v1';
+const pendingAttachments = new Map();
+try {
+  for (const item of JSON.parse(sessionStorage.getItem(attachmentStorage) || '[]')) {
+    if (/^[0-9a-f]{32}$/.test(item.key) && Number.isInteger(item.commentId)) {
+      pendingAttachments.set(item.key, {...item, file: null, error: '请重新选择此文件'});
+    }
+  }
+} catch {}
+function saveAttachmentRetries() {
+  try {
+    const items = [...pendingAttachments.values()].map(({key, name, size, commentId, assetId, scope}) =>
+      ({key, name, size, commentId, assetId, scope}));
+    if (items.length) sessionStorage.setItem(attachmentStorage, JSON.stringify(items));
+    else sessionStorage.removeItem(attachmentStorage);
+  } catch { /* Files still remain available in this page if storage is full. */ }
+}
+
+function attachmentScope(share = state.publicShareData?.share) {
+  return state.publicMode ? 'share-' + share?.id : 'member-' + (state.user?.id ?? state.user?.username ?? '');
+}
+
+function uploadRows(commentId, scope) {
+  const items = [...pendingAttachments.values()].filter(item => item.commentId === commentId && item.scope === scope);
+  return items.map(item => {
+    const name = esc(item.name);
+    const action = !item.error ? '' : item.file
+      ? `<button type="button" class="secondary" data-retry-attachment="${item.key}" aria-label="重试 ${name}">重试</button>`
+      : `<label class="attachment-reselect">选择文件<input type="file" data-pick-attachment="${item.key}" aria-label="重新选择 ${name}"></label>`;
+    return `<div class="attachment-upload-row"><span><b>${name}</b> · ${esc(item.error || item.progress || '等待上传')}</span>
+      ${action}${item.error ? `<button type="button" class="secondary" data-drop-attachment="${item.key}" aria-label="放弃补传 ${name}">放弃补传</button>` : ''}</div>`;
+  }).join('');
+}
+
+function confirmUploadedFiles(comments, scope) {
+  if (!pendingAttachments.size) return;
+  // The server may have committed a file before its response reached this tab.
+  let changed = false;
+  for (const comment of comments) {
+    for (const file of comment.attachments || []) {
+      const item = pendingAttachments.get(file.upload_id);
+      if (item && item.scope === scope && item.commentId === comment.id) {
+        pendingAttachments.delete(item.key);
+        changed = true;
+      }
+    }
+  }
+  if (changed) saveAttachmentRetries();
+}
+
+function commentUploadStatus(id, scope) {
+  return `<div data-review-uploads="${id}" aria-live="polite">${uploadRows(id, scope)}</div>`;
+}
+
+function repaintUploads(id) {
+  for (const box of $$('[data-review-uploads="' + id + '"]')) box.innerHTML = uploadRows(id, attachmentScope());
+}
+
+function queueCommentFiles(comment, files, scope) {
+  const queued = files.map(file => {
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+    const item = {key, file, name:file.name, size:file.size, commentId:comment.id, assetId:comment.asset_id, scope};
+    pendingAttachments.set(key, item);
+    return item;
+  });
+  if (queued.length) saveAttachmentRetries();
+  return queued;
+}
+
+async function sendCommentFile(item) {
+  if (!item.file || item.progress) return;
+  if (item.scope !== attachmentScope()) {
+    item.error = '请在原评论下重试';
+    return;
+  }
+  item.progress = '正在上传';
+  item.error = '';
+  repaintUploads(item.commentId);
+  const prefix = state.publicMode ? '/api/public/shares/' + location.pathname.split('/')[2] : '/api';
+  try {
+    await uploadCommentAttachment(`${prefix}/comments/${item.commentId}/attachments`, item.file, item.key,
+      state.publicMode ? state.publicAccessCode : '');
+    pendingAttachments.delete(item.key);
+    saveAttachmentRetries();
+  } catch (error) {
+    item.error = error instanceof TypeError ? '连接中断' : error.message;
+  } finally {
+    item.progress = '';
+    repaintUploads(item.commentId);
+  }
+}
+
+const commentRefreshes = new Map();
+
+function visibleCommentAsset(assetId) {
+  return state.publicMode ? state.publicShareData?.assets.find(item => item.id === assetId)
+    : state.currentAsset?.id === assetId ? state.currentAsset : null;
+}
+
+function displayCommentList(asset) {
+  if (!state.publicMode) return renderReviewComments();
+  const card = $('[data-public-asset="' + asset.id + '"]');
+  if (!card) return;
+  $('.public-comment-list', card).innerHTML = publicComments(asset, state.publicVersionIds[asset.id], state.publicShareData.share);
+  renderPublicPins(card);
+}
+
+function showSubmittedComment(comment) {
+  commentRefreshes.delete(comment.asset_id);
+  const asset = visibleCommentAsset(comment.asset_id);
+  if (!asset) return;
+  if (!asset.comments.some(item => item.id === comment.id)) asset.comments.push(comment);
+  displayCommentList(asset);
+}
+
+async function refreshReviewCommentList(assetId, scope) {
+  if (attachmentScope() !== scope) return;
+  const request = Symbol();
+  commentRefreshes.set(assetId, request);
+  try {
+    let snapshot, share;
+    if (state.publicMode) {
+      const data = await api('/api/public/shares/' + location.pathname.split('/')[2], {
+        method:'POST', body:JSON.stringify({access_code:state.publicAccessCode, asset_id:assetId}),
+      });
+      snapshot = data.assets[0];
+      share = data.share;
+    } else snapshot = await api('/api/assets/' + assetId);
+    if (commentRefreshes.get(assetId) !== request || attachmentScope() !== scope) return;
+    if (!snapshot) throw new Error('素材已移出当前审阅范围');
+    confirmUploadedFiles(snapshot.comments, scope);
+    const asset = visibleCommentAsset(assetId);
+    if (!asset) return;
+    asset.comments = snapshot.comments;
+    if (share && share.can_comment !== state.publicShareData.share.can_comment) {
+      await loadPublicShare(state.publicAccessCode);
+    } else {
+      if (!state.publicMode) asset.access_role = snapshot.access_role;
+      displayCommentList(asset);
+    }
+  } finally {
+    if (commentRefreshes.get(assetId) === request) commentRefreshes.delete(assetId);
+  }
+}
+
+async function finishCommentUploads(comment, files, scope) {
+  const queued = queueCommentFiles(comment, files, scope);
+  showSubmittedComment(comment);
+  for (const item of queued) await sendCommentFile(item);
+  if (attachmentScope() !== scope) return;
+  let listUnavailable = false;
+  try { await refreshReviewCommentList(comment.asset_id, scope); }
+  catch { listUnavailable = true; }
+  if (attachmentScope() !== scope) return;
+  const failed = queued.filter(item => pendingAttachments.has(item.key)).length;
+  if (failed && !state.publicMode && state.currentAsset?.id === comment.asset_id &&
+      state.currentVersionId === comment.version_id && !$('#reviewComments [data-review-comment="' + comment.id + '"]')) {
+    $('#reviewCommentStatus').value = 'all';
+    renderReviewComments();
+  }
+  if (failed) toast(`意见已发布，${failed} 个附件可在原意见下补传`, true);
+  else toast(listUnavailable ? '意见已发布，评论列表暂时无法刷新' : '审阅意见已发布', listUnavailable);
 }
 
 function commentThreads(comments, versionId) {
@@ -3854,6 +4020,7 @@ function setReviewReply(comment = null) {
 
 function renderReviewComments() {
   if (!state.currentAsset) return;
+  confirmUploadedFiles(state.currentAsset.comments, attachmentScope());
   const status = $('#reviewCommentStatus').value;
   const sort = $('#reviewCommentSort').value;
   const threads = commentThreads(state.currentAsset.comments, state.currentVersionId)
@@ -3872,6 +4039,7 @@ function renderReviewComments() {
     return `<article class="review-comment${isReply ? ' comment-reply' : ''}${item.resolved ? ' resolved' : ''}" data-review-comment="${item.id}">
       <div class="review-comment-head"><b>${esc(reviewCommentAuthor(item))}</b>${jumpLabel ? `<button type="button" class="secondary" data-jump-review-comment="${item.id}">${esc(jumpLabel)}</button>` : ''}</div>
       <p>${esc(item.body)}</p>${attachments ? `<div class="comment-attachments">${attachments}</div>` : ''}
+      ${canComment ? commentUploadStatus(item.id, attachmentScope()) : ''}
       <div class="review-comment-foot"><span>${item.visibility === 'external' ? '外部可见' : '团队内部'} · ${esc(fmtTime(item.created_at))}</span><span>
         ${!isReply && canComment ? `<button type="button" data-reply-review="${item.id}">回复</button>
           <button type="button" data-resolve-comment="${item.id}" data-resolved="${item.resolved ? '1' : '0'}">${item.resolved ? '重新打开' : '标记解决'}</button>` : ''}
@@ -4953,12 +5121,13 @@ function publicWatermark(share) {
 }
 
 function publicComments(asset, versionId, share) {
+  confirmUploadedFiles(asset.comments || [], attachmentScope(share));
   return commentThreads(asset.comments || [], versionId).map(item => {
     const replyMarkup = item.replies.map(reply => `<article class="public-comment comment-reply"><b>${esc(reviewCommentAuthor(reply))}</b>
-      <p>${esc(reply.body)}</p>${(reply.attachments || []).map(commentAttachmentHtml).join('')}</article>`).join('');
+      <p>${esc(reply.body)}</p>${(reply.attachments || []).map(commentAttachmentHtml).join('')}${share.can_comment ? commentUploadStatus(reply.id, attachmentScope(share)) : ''}</article>`).join('');
     return `<article class="public-comment" data-public-review="${item.id}"><b>${esc(reviewCommentAuthor(item))}</b>
       ${item.time_start != null || item.x != null ? `<button type="button" class="secondary" data-jump-public-comment="${item.id}">${esc(commentJumpLabel(item))}</button>` : ''}
-      <p>${esc(item.body)}</p>${(item.attachments || []).map(commentAttachmentHtml).join('')}
+      <p>${esc(item.body)}</p>${(item.attachments || []).map(commentAttachmentHtml).join('')}${share.can_comment ? commentUploadStatus(item.id, attachmentScope(share)) : ''}
       ${share.can_comment ? `<button type="button" class="secondary" data-reply-public="${item.id}">回复</button>` : ''}
       ${replyMarkup ? `<div class="review-comment-replies">${replyMarkup}</div>` : ''}
     </article>`;
@@ -7213,6 +7382,70 @@ $('#reviewCommentSort').addEventListener('change', renderReviewComments);
 
 $('#reviewVersionSelect').addEventListener('change', event => loadReviewVersion(Number(event.currentTarget.value)));
 
+async function retryCommentFile(item) {
+  if (!item?.error || item.scope !== attachmentScope()) return;
+  item.progress = '正在核对';
+  item.error = '';
+  repaintUploads(item.commentId);
+  try {
+    await refreshReviewCommentList(item.assetId, item.scope);
+  } catch (error) {
+    if ([401, 403, 404].includes(error.status)) {
+      item.error = error.message;
+      return;
+    }
+    // An independent retry receipt also protects a POST if the list is unavailable.
+  } finally {
+    item.progress = '';
+    repaintUploads(item.commentId);
+  }
+  if (attachmentScope() !== item.scope) return;
+  if (!pendingAttachments.has(item.key)) return toast('已确认附件在原意见中');
+  await sendCommentFile(item);
+  if (!pendingAttachments.has(item.key)) {
+    toast('附件已补传');
+    try { await refreshReviewCommentList(item.assetId, item.scope); }
+    catch (error) { toast('附件已保存，刷新评论时遇到问题：' + error.message, true); }
+  }
+}
+
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-retry-attachment], [data-drop-attachment]');
+  if (!button) return;
+  const item = pendingAttachments.get(button.dataset.retryAttachment || button.dataset.dropAttachment);
+  if (!item?.error || item.scope !== attachmentScope()) return;
+  if (button.hasAttribute('data-retry-attachment')) retryCommentFile(item);
+  else { pendingAttachments.delete(item.key); saveAttachmentRetries(); repaintUploads(item.commentId); }
+});
+
+document.addEventListener('change', event => {
+  const input = event.target.closest('[data-pick-attachment]');
+  const file = input?.files[0], item = input && pendingAttachments.get(input.dataset.pickAttachment);
+  if (!file || !item?.error || item.scope !== attachmentScope()) return;
+  if (file.name !== item.name || file.size !== item.size) {
+    input.value = '';
+    return toast('请选择原先的文件：' + item.name, true);
+  }
+  item.file = file;
+  retryCommentFile(item);
+});
+
+// The same form may already contain a new draft when the POST returns.
+function clearPublishedFields(form, values, selection, sameContext) {
+  const body = form.elements.body, input = form.elements.attachments;
+  const sameText = body.value === values.body, sameFiles = input.files === selection;
+  const reset = sameContext && sameFiles && sameText &&
+    ['time_start','time_end','guest_name'].every(name => !form.elements[name] || form.elements[name].disabled ||
+      form.elements[name].value === (values[name] || ''));
+  if (sameText) body.value = '';
+  if (sameFiles) {
+    input.value = '';
+    const name = $('.attach-name', form);
+    if (name) name.textContent = '未选择文件';
+  }
+  return reset;
+}
+
 $('#reviewCommentForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (!state.currentAsset || !state.currentVersionId) return;
@@ -7220,6 +7453,10 @@ $('#reviewCommentForm').addEventListener('submit', async event => {
   const assetId = state.currentAsset.id;
   const versionId = state.currentVersionId;
   const button = $('button.primary', form);
+  if (button.disabled) return;
+  const selection = form.elements.attachments.files;
+  const files = [...selection];
+  const scope = attachmentScope();
   const values = Object.fromEntries(new FormData(form));
   const media = reviewMedia();
   const automaticTime = media ? Number(media.currentTime.toFixed(3)) : null;
@@ -7244,29 +7481,20 @@ $('#reviewCommentForm').addEventListener('submit', async event => {
         visibility: reply?.visibility || (form.elements.external.checked ? 'external' : 'team'),
       }),
     });
-    const files = [...(form.elements.attachments?.files || [])];
-    let failed = 0;
-    for (const file of files) {
-      try { await uploadCommentAttachment(`/api/comments/${comment.id}/attachments`, file); }
-      catch { failed++; }
+    if (attachmentScope() !== scope) return;
+    const sameContext = state.currentAsset?.id === assetId && state.currentVersionId === versionId &&
+      state.reviewReply === reply && state.reviewAnchor === point;
+    if (clearPublishedFields(form, values, selection, sameContext)) {
+      setReviewReply();
+      form.reset();
+      state.reviewAnchor = null;
+      $('#clearReviewAnchor').hidden = true;
+      setReviewAnchorMode(false);
+      state.annotationStrokes = [];
+      setReviewDrawingMode(false);
     }
-    if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
-    setReviewReply();
-    form.reset();
-    // 附件选择后的文件名提示随表单一起复位
-    const attachName = form.querySelector('.attach-name');
-    if (attachName) attachName.textContent = '未选择文件';
-    state.reviewAnchor = null;
-    $('#clearReviewAnchor').hidden = true;
-    setReviewAnchorMode(false);
-    state.annotationStrokes = [];
-    setReviewDrawingMode(false);
-    const refreshed = await api(`/api/assets/${assetId}`);
-    if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
-    state.currentAsset = refreshed;
-    renderReviewComments();
-    await loadCurrentProjectReviewTasks();
-    toast(failed ? `意见已发布，有 ${failed} 个附件上传失败` : '审阅意见已发布', Boolean(failed));
+    await finishCommentUploads(comment, files, scope);
+    await loadCurrentProjectReviewTasks().catch(() => toast('意见已发布，待办列表暂时无法刷新', true));
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
 });
@@ -7716,6 +7944,11 @@ document.addEventListener('submit', async event => {
   if (!form) return;
   event.preventDefault();
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
+  const selection = form.elements.attachments.files;
+  const files = [...selection];
+  const versionId = state.publicVersionIds[form.dataset.publicCommentForm];
+  const replyTo = form.dataset.replyTo;
+  const scope = attachmentScope();
   const values = Object.fromEntries(new FormData(form));
   const start = values.time_start ? Number(values.time_start) : null;
   const end = values.time_end ? Number(values.time_end) : null;
@@ -7724,6 +7957,7 @@ document.addEventListener('submit', async event => {
     return toast(start == null ? '请先设置开始时间' : '结束时间不能早于开始时间', true);
   }
   const button = $('button.primary', form);
+  if (button.disabled) return;
   button.disabled = true;
   try {
     const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}/comments`, {
@@ -7748,17 +7982,13 @@ document.addEventListener('submit', async event => {
       throw new Error(payload.detail || '评论发布失败');
     }
     const comment = await response.json();
-    const files = [...(form.elements.attachments?.files || [])];
-    for (const file of files) {
-      await uploadCommentAttachment(
-        `/api/public/shares/${encodeURIComponent(token)}/comments/${comment.id}/attachments`,
-        file,
-        state.publicAccessCode,
-      );
+    if (scope !== attachmentScope()) return;
+    const sameContext = versionId === state.publicVersionIds[form.dataset.publicCommentForm] && replyTo === form.dataset.replyTo;
+    if (form.isConnected && clearPublishedFields(form, values, selection, sameContext)) {
+      form.reset();
+      resetPublicCommentContext(form.closest('[data-public-asset]'));
     }
-    form.reset();
-    toast('审阅意见已发布');
-    await loadPublicShare(state.publicAccessCode);
+    await finishCommentUploads(comment, files, scope);
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
 });

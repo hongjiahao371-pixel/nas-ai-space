@@ -4862,6 +4862,33 @@ class PreviewSecurityTests(unittest.TestCase):
         self.assertEqual(safe.status_code, 200)
         self.assertTrue(safe.headers["content-disposition"].startswith("inline"))
 
+    def test_attachment_retry_reuses_receipt_and_keeps_one_file(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        _, asset_id = self._shared_asset("attachment-retry")
+        comment = self.client.post(f"/api/assets/{asset_id}/comments", json={"body": "补传原图"}).json()
+        path = f"/api/comments/{comment['id']}/attachments"
+        directory = settings.data_dir / "comment-attachments"
+        before = set(directory.glob("*"))
+        headers = {"X-Filename": "review.png", "X-Attachment-Key": "a" * 32}
+        content = b"review image"
+
+        def upload():
+            response = self.client.post(path, headers=headers, content=content)
+            self.assertEqual(response.status_code, 201, response.text)
+            return response.json()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = [future.result() for future in [pool.submit(upload), pool.submit(upload)]]
+        self.assertEqual(first, second)
+        mismatch = self.client.post(path, headers=headers, content=b"other pixels")
+        self.assertEqual(mismatch.status_code, 409)
+        self.assertEqual(set(directory.glob("*")) - before, {directory / first["name"]})
+        self.assertEqual((directory / first["name"]).read_bytes(), content)
+        detail = self.client.get(f"/api/assets/{asset_id}").json()
+        self.assertEqual(len(detail["comments"]), 1)
+        self.assertEqual(len(detail["comments"][0]["attachments"]), 1)
+
     def test_comment_attachment_per_comment_limit(self) -> None:
         _, asset_id = self._shared_asset("attach-limit")
         comment = self.client.post(f"/api/assets/{asset_id}/comments", json={"body": "附件上限"})
@@ -4871,9 +4898,15 @@ class PreviewSecurityTests(unittest.TestCase):
             response = self.client.post(
                 f"/api/comments/{comment_id}/attachments",
                 content=b"\x89PNG\r\n\x1a\nfake-png",
-                headers={"X-Filename": f"proof-{index}.png"},
+                headers={"X-Filename": f"proof-{index}.png", "X-Attachment-Key": f"{index:032x}"},
             )
             self.assertEqual(response.status_code, 201)
+        retry = self.client.post(
+            f"/api/comments/{comment_id}/attachments",
+            content=b"\x89PNG\r\n\x1a\nfake-png",
+            headers={"X-Filename": "proof-0.png", "X-Attachment-Key": "0" * 32},
+        )
+        self.assertEqual(retry.status_code, 201)
         overflow = self.client.post(
             f"/api/comments/{comment_id}/attachments",
             content=b"\x89PNG\r\n\x1a\nfake-png",

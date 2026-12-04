@@ -934,7 +934,7 @@ class WorkspaceService:
             return
         placeholders = ",".join("?" for _ in comment_ids)
         rows = self.database.fetchall(
-            f"""SELECT comment_id, name, original_name, mime, size_bytes, created_at
+            f"""SELECT comment_id, name, original_name, mime, size_bytes, created_at, upload_key AS upload_id
                 FROM comment_attachments WHERE comment_id IN ({placeholders})
                 ORDER BY created_at, name""",
             comment_ids,
@@ -952,18 +952,30 @@ class WorkspaceService:
         original_name: str,
         mime: str,
         size_bytes: int,
+        upload_key: str | None = None,
+        content_hash: str | None = None,
     ) -> dict[str, Any]:
-        row = self.database.fetchone(
-            "SELECT COUNT(*) AS count FROM comment_attachments WHERE comment_id = ?",
-            (comment_id,),
-        )
-        if row and int(row["count"]) >= settings.comment_attachment_max_per_comment:
-            raise ValueError(f"单条评论最多允许 {settings.comment_attachment_max_per_comment} 个附件")
-        self.database.execute(
-            """INSERT INTO comment_attachments(comment_id, name, original_name, mime, size_bytes, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (comment_id, name, original_name[:240], mime, int(size_bytes), utc_now()),
-        )
+        with self.database.transaction() as connection:
+            if upload_key:
+                previous = connection.execute(
+                    """SELECT name, original_name, mime, size_bytes, content_hash FROM comment_attachments
+                       WHERE comment_id = ? AND upload_key = ?""", (comment_id, upload_key),
+                ).fetchone()
+                if previous:
+                    if previous["original_name"] != original_name[:240] or previous["content_hash"] != content_hash:
+                        raise ValueError("此上传记录已用于另一份附件")
+                    return {"comment_id": comment_id, "name": previous["name"], "original_name": original_name,
+                            "mime": previous["mime"], "size_bytes": previous["size_bytes"]}
+            count = connection.execute(
+                "SELECT COUNT(*) FROM comment_attachments WHERE comment_id = ?", (comment_id,),
+            ).fetchone()[0]
+            if count >= settings.comment_attachment_max_per_comment:
+                raise ValueError(f"单条评论最多允许 {settings.comment_attachment_max_per_comment} 个附件")
+            connection.execute(
+                """INSERT INTO comment_attachments(comment_id, name, original_name, mime, size_bytes,
+                                                   upload_key, content_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (comment_id, name, original_name[:240], mime, size_bytes, upload_key, content_hash, utc_now()),
+            )
         return {
             "comment_id": comment_id,
             "name": name,
