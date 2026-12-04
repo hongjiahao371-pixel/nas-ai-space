@@ -34,7 +34,7 @@ def unused_port():
 
 
 def wizard_location(project, folder, reset):
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     spec = importlib.util.spec_from_file_location('restore_wizard', project/'scripts/setup-web.py')
     wizard_module = importlib.util.module_from_spec(spec)
@@ -55,7 +55,7 @@ def wizard_location(project, folder, reset):
                 else:
                     panel.get_by_text('可用存储位置', exact=True).click()
                     panel.get_by_role('button', name=folder.name, exact=True).click()
-                    assert panel.locator('input').input_value() == str(folder)
+                    expect(panel.locator('input')).to_have_value(str(folder))
                     panel.get_by_text('使用这个位置', exact=True).click()
                 page.wait_for_function("document.querySelector('#result').textContent.length > 0", timeout=180000)
                 assert page.locator('#result').inner_text() == '操作完成', list(wizard.log)

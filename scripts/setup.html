@@ -18,15 +18,22 @@ const $=id=>document.getElementById(id);
 async function api(path,body){const response=await fetch(path,{method:body?'POST':'GET',headers:{'X-Setup-Token':token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await response.json();if(!response.ok)throw Error(data.error||'请求失败');return data;}
 function fail(e){$('error').textContent=e.message;}
 let backupParent = null;
+let backupBrowseRequest = 0;
+let backupBrowsing = false;
 let isExternal = false;
 function updateLocationButtons() {
-  $('backupUp').disabled = busy || backupParent === null;
-  $('saveBackupLocation').disabled = busy || !$('backupFolder').value.trim();
+  $('backupUp').disabled = busy || backupBrowsing || backupParent === null;
+  $('backupFolder').disabled = busy || backupBrowsing;
+  $('saveBackupLocation').disabled = busy || backupBrowsing || !$('backupFolder').value.trim();
   $('defaultBackupLocation').hidden = !isExternal;
 }
 async function browseBackup(path='') {
+  const requestNumber = ++backupBrowseRequest;
+  backupBrowsing = true;
+  updateLocationButtons();
   try {
     const d = await api('/folders?path=' + encodeURIComponent(path));
+    if (requestNumber !== backupBrowseRequest) return;
     backupParent = d.parent;
     $('backupFolder').value = d.path;
     $('backupFolders').replaceChildren();
@@ -36,8 +43,14 @@ async function browseBackup(path='') {
       button.onclick = () => browseBackup(item.path);
       $('backupFolders').append(button);
     }
-    updateLocationButtons();
-  } catch (e) { fail(e); }
+  } catch (e) {
+    if (requestNumber === backupBrowseRequest) fail(e);
+  } finally {
+    if (requestNumber === backupBrowseRequest) {
+      backupBrowsing = false;
+      updateLocationButtons();
+    }
+  }
 }
 $('backupRoots').onclick = () => browseBackup();
 $('backupUp').onclick = () => browseBackup(backupParent || '');

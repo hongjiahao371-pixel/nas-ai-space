@@ -38,6 +38,19 @@ jobs:
           tags: nas-ai-space:test
           cache-from: type=gha,scope=app-${{ matrix.arch }}
           cache-to: type=gha,scope=app-${{ matrix.arch }},mode=max
+      - name: Restore the selected backup after rotation
+        shell: bash
+        run: |
+          mkdir -p restore-evidence
+          python_bin=python3
+          if [[ "${{ matrix.arch }}" == amd64 ]]; then
+            python3 -m venv "$RUNNER_TEMP/backup-wizard-venv"
+            python_bin="$RUNNER_TEMP/backup-wizard-venv/bin/python"
+            "$python_bin" -m pip install 'playwright>=1.50,<2'
+            NAS_AI_TEST_WIZARD_CHROME=$(command -v google-chrome)
+            export NAS_AI_TEST_WIZARD_CHROME
+          fi
+          "$python_bin" scripts/test-restore-retention.py | tee restore-evidence/result.log
       - name: Validate real GoPro photos in the native application image
         run: |
           python3 scripts/test-gpr-runtime.py fetch "$RUNNER_TEMP/gpr-samples"
@@ -79,19 +92,6 @@ jobs:
         run: python3 scripts/test-container-runtime.py
       - name: Exercise default Qwen models on CPU
         run: python3 scripts/test-ollama-runtime.py
-      - name: Restore the selected backup after rotation
-        shell: bash
-        run: |
-          mkdir -p restore-evidence
-          python_bin=python3
-          if [[ "${{ matrix.arch }}" == amd64 ]]; then
-            python3 -m venv "$RUNNER_TEMP/backup-wizard-venv"
-            python_bin="$RUNNER_TEMP/backup-wizard-venv/bin/python"
-            "$python_bin" -m pip install 'playwright>=1.50,<2'
-            NAS_AI_TEST_WIZARD_CHROME=$(command -v google-chrome)
-            export NAS_AI_TEST_WIZARD_CHROME
-          fi
-          "$python_bin" scripts/test-restore-retention.py | tee restore-evidence/result.log
       - name: Upload runtime evidence
         if: always()
         uses: actions/upload-artifact@v4
