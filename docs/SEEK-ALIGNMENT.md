@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-本表最近一次补充核对为 2026-12-12。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.2 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
+本表最近一次补充核对为 2026-12-12。正式 NAS 已部署[主线 75e61c2](PROGRESS.md)，内含网页采集扩展 0.8.2。表中的候选测试记录描述部署前的验证环境。各项已测格式、设备和账号范围见下表及版本验收记录。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
@@ -45,15 +45,15 @@
 | 项目专业筛选 | 候选新增格式、大小、创建人、创建及修改日期、描述和评论七类条件，可保存为智能文件夹、按账号固定并排列常用条件 | 两款浏览器通过跨页批量操作、日期边界、团队与客户不同可见范围验收。[逐项实测](ACCEPTANCE-project-file-filters.md) |
 | Premiere 审阅时间线原声 | 候选支持保留多个音轨、独立声道、立体声配对和音画起止位置 | 两款浏览器各验收九份 MOV，按导出文件回读 17 个声道。Premiere Pro 桌面导入待验证。[逐项实测](ACCEPTANCE-review-source-audio.md) |
 | 剪辑时间码与原片关联 | 候选支持保留原片起点和片尾帧数，并可填写剪辑电脑的原片目录 | 两种帧率和两款浏览器已验收，Premiere 和 Final Cut 桌面仍待验证。[逐项实测](ACCEPTANCE-review-source-timecode.md) |
-| 同后缀视频与源码、客户文本预览 | 集成候选支持区分 TS 传输流与 TypeScript，客户可直接阅读源码和字幕 | 七份样本通过两款浏览器的三个页面；正式 NAS 使用 v1.14.5。[逐项验收](ACCEPTANCE-source-preview.md) |
-| GoPro GPR 原片照片 | 候选服务从传感器解码 HERO5/6/7/9 和 Fusion 前后镜样片，按拍摄时间及原片定位归类 | 六张照片通过 x86-64 / ARM64 默认镜像解码、Chromium / Firefox 三入口及本机隔离相册测试；未部署至正式 NAS。[逐项验收](ACCEPTANCE-gopro-gpr.md) |
-| 调色表文件本身的预览 | 独立候选服务支持 Cube、3DL、Look 与 LUT 的原始／套用色卡对比 | 11 份文件实际打开，Chromium／Firefox 的三个入口及水印撤销均验收，未上线。[记录](ACCEPTANCE-lut-cards.md) |
+| 同后缀视频与源码、客户文本预览 | 集成候选支持区分 TS 传输流与 TypeScript，客户可直接阅读源码和字幕 | 七份样本通过两款浏览器的三个页面。已随主线部署。[逐项验收](ACCEPTANCE-source-preview.md) |
+| GoPro GPR 原片照片 | 候选服务从传感器解码 HERO5/6/7/9 和 Fusion 前后镜样片，按拍摄时间及原片定位归类 | 六张照片通过 x86-64 / ARM64 默认镜像解码、Chromium / Firefox 三入口及本机隔离相册测试。已随主线部署。[逐项验收](ACCEPTANCE-gopro-gpr.md) |
+| 调色表文件本身的预览 | 独立候选服务支持 Cube、3DL、Look 与 LUT 的原始／套用色卡对比 | 11 份文件实际打开，Chromium／Firefox 的三个入口及水印撤销均验收。已随主线部署。[记录](ACCEPTANCE-lut-cards.md) |
 | 文件／文件夹／评论直达 | 新增团队链接，固定素材版本、评论与时间点；登录后恢复位置 | 复制链接、旧版本、已解决评论、回复、刷新与返回、无权限账户均实测。链接不授予权限，不携带登录令牌 |
-| 画面时间段审阅 | 客户可合并画笔、位置与毫秒起止时间，团队可直接定位 | 候选在 Chromium、Firefox 与模拟触屏验收。正式 NAS 保留 v1.14.5。[逐项结果](ACCEPTANCE-video-review-cues.md) |
+| 画面时间段审阅 | 客户可合并画笔、位置与毫秒起止时间，团队可直接定位 | 候选在 Chromium、Firefox 与模拟触屏验收。已随主线部署。[逐项结果](ACCEPTANCE-video-review-cues.md) |
 | 双版本对比 | 图片擦除对比；视频同步播放、暂停、定位、倍速、逐帧；左右版本可选 | Chromium 与 Firefox 实测；较短版本到结尾后两侧停止；右侧发声。不同帧率按相同秒数对照，不承诺两路解码帧锁定 |
 | 画笔审阅 | 团队和客户页面均可绘制、发布、重新显示 | 实测绘制过程即时显示、媒体坐标、黑边／窗口尺寸、时间点显隐；保留旧笔迹的舞台坐标解释。旧笔迹不会被自动重写 |
 | 项目引用 NAS 原件 | 候选版在扫描发现同名替换后，同时更新所有关联版本的播放预览 | WMA 与 AVI 从三个入口实际播放，核对时长、视频画面及原件。[逐项验收](ACCEPTANCE-linked-source-preview.md) |
-| OBJ 交互预览 | 候选支持点线面混合、顶点颜色、凹多边形、鼠标平移与双指缩放 | 11 个上游文件和自制样本在两款浏览器的三个入口验收。正式服务保留 v1.14.5。[逐项结果](ACCEPTANCE-obj-review.md) |
+| OBJ 交互预览 | 候选支持点线面混合、顶点颜色、凹多边形、鼠标平移与双指缩放 | 11 个上游文件和自制样本在两款浏览器的三个入口验收。已随主线部署。[逐项结果](ACCEPTANCE-obj-review.md) |
 | 专业模型与点云 | 新增 PCD、XYZ、VTK/VTP、AMF、DAE、MTL、USDA／文本 USD／USDA 内核 USDZ；扩充二进制及无三角面的 PLY | 17 组可重复生成样本实测，另测无效坐标和 USDC 错误提示。v1.10.0 已扩展至媒体库和客户交互预览；客户页同时打开一个模型 |
 | 特殊图片与字体 | 补齐字体、TIFF、JPEG 2000、图标等统一预览入口 | TTF、TTC、TIFF、JP2、ICO、ICNS、JPE、APNG 实测；TTC 显示首个字体。字体／TIFF 客户链接与撤销实测 |
 | 专业音频 | 自动准备浏览器兼容的立体声 AAC 预览，原件保持不变 | AIFF、AIF、AC3、DTS、MKA、WavPack、TTA 转码；OGA 直接播放。项目、客户外链、范围请求实测。其他已识别音频扩展名不等同于全部变体已验收 |
