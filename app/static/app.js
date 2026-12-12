@@ -513,6 +513,10 @@ function showView(view, options = {}) {
   const projectLoad = view === 'project' && state.currentProjectId ? loadProjectWorkspace(state.currentProjectId) : null;
   if (view === 'reviews') loadAllReviewTasks();
   if (view === 'deliveries') loadDeliveries();
+  else {
+    clearTimeout(deliveryExpiryTimer);
+    deliveriesRequest++;
+  }
   if (view === 'ask') { loadConversations(); refreshProductivitySelects(); }
   if (view === 'search') setTimeout(() => $('#mainSearchInput').focus(), 80);
   // 切换视图时若审阅弹窗仍开着，统一走 closeReview 停掉媒体
@@ -4016,9 +4020,10 @@ const cloudRows = 'IntersectionObserver' in window ? new IntersectionObserver(en
 };
 let cloudEditorSession = 0;
 let deliveriesRequest = 0;
+let deliveryExpiryTimer;
 
 function cloudSettingsButton(item) {
-  if (!item.enabled || !item.cloud_configured || (item.expires_at && Date.parse(item.expires_at) <= Date.now())) return '';
+  if (!item.cloud_configured) return '';
   const label = item.cloud_quality ? `${item.cloud_quality} 云缓存 · 查询中` : '配置云缓存';
   return `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}"
     data-watermark-resolution="${esc(item.watermark_resolution || '')}">${esc(label)}</button>`;
@@ -4138,30 +4143,101 @@ function observeCloudProgress(shareId, panel = null) {
   return update();
 }
 
+function deliveryDeadline(item) {
+  if (item.expired) return 0;
+  if (!item.expires_at) return Infinity;
+  // Use the server's remaining lifetime even when the client's clock is wrong.
+  const remaining = item.expires_in_ms ?? (Date.parse(item.expires_at) - Date.now());
+  return Number.isFinite(remaining) && remaining > 0 ? performance.now() + remaining : 0;
+}
+
+function renderDeliveryRow(item) {
+  const active = item.enabled && !item.expired;
+  const label = item.expired ? (item.enabled ? '已过期' : '已过期 · 已关闭') : active ? '已启用' : '已关闭';
+  const expires = item.expires_at ? `有效期至 ${esc(fmtTime(item.expires_at))}` : '长期有效';
+  const watermark = item.watermark_resolution ? ` · 带水印视频最高 ${esc(item.watermark_resolution)}` : '';
+  return `<article class="delivery-row" data-delivery-id="${item.id}">
+    <span>${icon('files')}</span>
+    <div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${esc(deliveryScopeLabel(item))} · ${expires}${watermark}</small>
+      ${item.expired ? '<small>原链接已失效。如需继续分享，请新建链接并重新确认范围。</small>' : ''}</div>
+    <div class="delivery-actions">
+      <span class="user-state ${active ? 'enabled' : item.expired ? 'expired' : ''}">${label}</span>
+      ${active && item.file_watermark ? `<button class="secondary" data-delivery-watermark="${item.id}">水印进度</button>` : ''}
+      ${active ? cloudSettingsButton(item) : ''}
+      ${item.enabled || !item.expired ? `<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button>` : ''}
+      <button class="secondary" data-open-project-delivery="${item.project_id}">新建链接</button>
+    </div></article>`;
+}
+
+function trackDeliveryExpiry(shares, request) {
+  if (request !== deliveriesRequest) return;
+  const now = performance.now();
+  let next = Infinity;
+  for (const item of shares) {
+    if (item.expired) continue;
+    if (item.deadline > now) {
+      next = Math.min(next, item.deadline);
+      continue;
+    }
+    item.expired = true;
+    const row = $(`[data-delivery-id="${item.id}"]`, $('#deliveryList'));
+    if (!row) continue;
+    const button = $('[data-edit-share-cloud]', row);
+    if (button) {
+      cloudRows.unobserve(button);
+      stopDeliveryProgress(button);
+    }
+    row.outerHTML = renderDeliveryRow(item);
+  }
+  const active = shares.filter(item => item.enabled && !item.expired);
+  const expired = shares.filter(item => item.expired).length;
+  $('#deliverySummary').innerHTML = [
+    statsCard('分享链接', fmtCount(shares.length), `${fmtCount(active.length)} 个正在生效 · ${fmtCount(expired)} 个已过期`, 'files'),
+    statsCard('允许下载', fmtCount(active.filter(item => item.can_download).length), '仅统计生效链接', 'storage'),
+    statsCard('访问码保护', fmtCount(active.filter(item => item.access_code_required).length), '仅统计生效链接', 'check'),
+    statsCard('最近访问', fmtCount(shares.filter(item => item.last_access_at).length), '仅记录访问时间，不跟踪访客', 'activity'),
+  ].join('');
+  if (Number.isFinite(next)) {
+    // Timers longer than 2^31-1 ms wrap in browsers.
+    deliveryExpiryTimer = setTimeout(() => trackDeliveryExpiry(shares, request),
+      Math.min(2147483647, Math.max(1, Math.ceil(next - performance.now()))));
+  }
+}
+
 async function loadDeliveries() {
   const request = ++deliveriesRequest;
+  clearTimeout(deliveryExpiryTimer);
   try {
-    const projects = state.projects.length ? state.projects : await loadProjects(true);
+    const projects = await api('/api/projects');
+    if (request !== deliveriesRequest) return;
     const groups = await Promise.all(projects.map(async project => {
-      const detail = await api(`/api/projects/${project.id}`);
-      return { project, shares: (detail.shares || []).map(share => ({...share, cloud_configured: detail.cloud_video_cache})) };
+      try {
+        const detail = await api(`/api/projects/${project.id}`);
+        return (detail.shares || []).map(share => ({
+          ...share, project, cloud_configured: detail.cloud_video_cache, deadline: deliveryDeadline(share),
+        }));
+      } catch (error) {
+        if ([403, 404].includes(error.status)) return [];
+        throw error;
+      }
     }));
     if (request !== deliveriesRequest) return;
-    const shares = groups.flatMap(group => group.shares.map(item => ({ ...item, project: group.project })));
-    $('#deliverySummary').innerHTML = [
-      statsCard('分享链接', fmtCount(shares.length), `${fmtCount(shares.filter(item => item.enabled).length)} 个正在生效`, 'files'),
-      statsCard('允许下载', fmtCount(shares.filter(item => item.can_download).length), '其余仅允许在线预览', 'storage'),
-      statsCard('访问码保护', fmtCount(shares.filter(item => item.access_code_required).length), '外部访问二次校验', 'check'),
-      statsCard('最近访问', fmtCount(shares.filter(item => item.last_access_at).length), '仅记录访问时间，不跟踪访客', 'activity'),
-    ].join('');
+    const shares = groups.flat();
     cloudRows.disconnect();
     $('#deliveryList').innerHTML = shares.length
-      ? shares.map(item => `<article class="delivery-row"><span>${icon('files')}</span><div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${esc(deliveryScopeLabel(item))} · ${item.expires_at ? `有效期至 ${fmtDate(item.expires_at)}` : '长期有效'}${item.watermark_resolution ? ` · 带水印视频最高 ${esc(item.watermark_resolution)}` : ''}</small></div><div class="delivery-actions"><span class="user-state ${item.enabled ? 'enabled' : ''}">${item.enabled ? '已启用' : '已关闭'}</span>${item.enabled && item.file_watermark && (!item.expires_at || Date.parse(item.expires_at) > Date.now()) ? `<button class="secondary" data-delivery-watermark="${item.id}">水印进度</button>` : ''}${cloudSettingsButton(item)}<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button><button class="secondary" data-open-project-delivery="${item.project_id}">管理</button></div></article>`).join('')
+      ? shares.map(renderDeliveryRow).join('')
       : '<div class="empty-state"><b>还没有外部分享</b><p>进入项目后创建带权限和水印的审阅链接。</p></div>';
+    trackDeliveryExpiry(shares, request);
     for (const button of $$('[data-edit-share-cloud]', $('#deliveryList'))) {
       if (button.dataset.cloudQuality) cloudRows.observe(button);
     }
-  } catch (error) { toast(error.message, true); }
+  } catch (error) {
+    if (request !== deliveriesRequest) return;
+    cloudRows.disconnect();
+    $('#deliverySummary').replaceChildren();
+    $('#deliveryList').textContent = error.message;
+    toast(error.message, true);
+  }
 }
 
 const inventory = {offset: 0, limit: 20, request: 0, timer: null};
@@ -6065,16 +6141,30 @@ $('#eagleImportForm').addEventListener('submit', async event => {
   finally { button.disabled = false; }
 });
 
+let notificationRequest = 0;
 async function loadNotifications() {
-  if (!state.user?.id) return;
+  const request = ++notificationRequest;
+  const userId = state.user?.id;
+  const current = () => request === notificationRequest && userId === state.user?.id;
+  const clear = () => {
+    $('#notificationCount').hidden = true;
+    $('#notificationCount').textContent = '';
+    $('#notificationList').replaceChildren();
+  };
+  if (!userId) return clear();
   try {
     const data = await api('/api/notifications');
+    if (!current()) return;
     $('#notificationCount').hidden = !data.unread;
     $('#notificationCount').textContent = data.unread;
     $('#notificationList').innerHTML = data.items.length
-      ? data.items.map(item => `<article class="notification-row ${item.read_at ? '' : 'unread'}" data-notification="${item.id}" data-notification-target="${esc(item.target_type)}" data-notification-target-id="${esc(item.target_id)}"><b>${esc(item.title)}</b><span>${esc(item.body)}</span><small>${esc(fmtTime(item.created_at))}</small></article>`).join('')
+      ? data.items.map(item => `<article class="notification-row ${item.read_at ? '' : 'unread'}" data-notification="${item.id}" data-notification-target="${esc(item.target_type)}" data-notification-target-id="${esc(item.target_id)}" data-notification-comment="${esc(item.comment_id || '')}"><b>${esc(item.title)}</b><span>${esc(item.body)}</span><small>${esc(fmtTime(item.created_at))}</small></article>`).join('')
       : '<div class="empty-state compact"><b>暂无协作通知</b></div>';
-  } catch {}
+  } catch {
+    if (!current()) return;
+    clear();
+    $('#notificationList').textContent = '无法读取通知，请稍后重试';
+  }
 }
 
 async function loadProjectCaptureKeys() {
@@ -7707,8 +7797,10 @@ document.addEventListener('click', async event => {
       await api(`/api/shares/${toggleDelivery.dataset.toggleDelivery}/enabled?enabled=${enabled}`, {method: 'PUT'});
       toast(enabled ? '链接已启用' : '链接已关闭');
       await loadDeliveries();
-    } catch (error) { toast(error.message, true); }
-    finally { toggleDelivery.disabled = false; }
+    } catch (error) {
+      toast(error.message, true);
+      if (error.status === 409) await loadDeliveries();
+    } finally { toggleDelivery.disabled = false; }
     return;
   }
   const editCloud = event.target.closest('[data-edit-share-cloud]');
@@ -7775,10 +7867,15 @@ document.addEventListener('click', async event => {
   const delivery = event.target.closest('[data-open-project-delivery]');
   if (delivery) {
     await openProject(delivery.dataset.openProjectDelivery);
-    return openShareCreator();
+    // A fresh link must not silently broaden a partial delivery to the whole project.
+    return openShareCreator('', 'asset');
   }
   if (event.target.closest('#notificationButton')) {
+    // Never reopen a cached list while a later refresh or account switch is pending.
+    $('#notificationList').replaceChildren();
+    const userId = state.user?.id;
     await loadNotifications();
+    if (!userId || state.user?.id !== userId) return;
     return openModal($('#notificationModal'));
   }
   if (event.target.closest('#readAllNotifications')) {
@@ -7794,7 +7891,9 @@ document.addEventListener('click', async event => {
       await api(`/api/notifications/read?notification_id=${notification.dataset.notification}`, { method: 'POST' });
       if (notification.dataset.notificationTarget === 'asset') {
         closeModal($('#notificationModal'));
-        openAssetReview(notification.dataset.notificationTargetId);
+        openAssetReview(notification.dataset.notificationTargetId, null, {
+          comment: Number(notification.dataset.notificationComment) || null,
+        });
       } else if (notification.dataset.notificationTarget === 'task') {
         closeModal($('#notificationModal'));
         showView('tasks');
@@ -9539,6 +9638,7 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !state.authReady || state.publicMode) return;
   if ($('#view-project').classList.contains('active')) refreshProjectColorStatus(true);
+  if ($('#view-deliveries').classList.contains('active')) loadDeliveries();
   loadNotifications();
   if ($('#view-home').classList.contains('active')) {
     loadDashboard(true);

@@ -70,6 +70,7 @@ from app.services.cloud_inventory import delete_idle_object, list_cloud_objects
 from app.services.project_colors import coverage as project_color_coverage
 from app.services.project_file_filters import ProjectFileFilters
 from app.services.project_tags import TagConflict, list_project_tags, manage_project_tag
+from app.services.workspaces import share_expiry_utc, share_is_active
 from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService, normalize_project_tags, shared_versions as _shared_versions
 
 
@@ -1142,13 +1143,18 @@ def _share_context(token: str, access_code: str = "") -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="分享不存在、已关闭或已过期")
     if share.get("access_code_hash") and not verify_password(access_code, str(share["access_code_hash"])):
         raise HTTPException(status_code=401, detail="访问码错误")
+    if not share_is_active(share):
+        raise HTTPException(status_code=404, detail="分享不存在、已关闭或已过期")
     # 记下来源 token，后续签发的 workspace ticket 消费时回查分享仍有效
     share["token"] = token
     return share
 
 
 async def _queue_watermarks(share: dict[str, Any], copies: list[tuple[int, str]]) -> None:
+    current = state.workspaces.share(share["id"])
     for version_id, key in copies:
+        if not share_is_active(current):
+            break
         await state.tasks.submit_unique(
             "share_watermark", {"share_id": share["id"], "version_id": version_id, "key": key},
             priority=9, user_id=share["created_by"],
@@ -3993,10 +3999,10 @@ async def _create_share_link(project_id: int, payload: ShareCreate, principal: d
     expires_at = payload.expires_at
     if expires_at:
         try:
-            parsed = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
-            if parsed.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+            parsed = share_expiry_utc(expires_at)
+            if parsed is None or parsed <= datetime.now(timezone.utc):
                 raise ValueError
-            expires_at = parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+            expires_at = parsed.isoformat()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="分享过期时间无效") from exc
     try:
@@ -4019,7 +4025,7 @@ async def _create_share_link(project_id: int, payload: ShareCreate, principal: d
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     _audit(principal, "share.create", "share", str(share["id"]), {"project_id": project_id})
     result = {**share, "url": f"/share/{token}", "token": token, "file_watermark": payload.file_watermark}
-    if payload.file_watermark:
+    if payload.file_watermark and share_is_active(share):
         try:
             result["watermark_task_id"], _ = await _submit_watermark_batch(share["id"], principal)
         except Exception:
@@ -4031,7 +4037,7 @@ async def _create_share_link(project_id: int, payload: ShareCreate, principal: d
             result["qr_image"] = share_qr_png(result["public_url"])
         except Exception:
             logger.warning("分享二维码生成失败，分享链接已创建")
-    if payload.cloud_quality:
+    if payload.cloud_quality and share_is_active(share):
         try:
             task_id, _ = await state.tasks.submit_unique(
                 "share_cloud_cache", {"share_id": share["id"], "revision": options["cloud_revision"]},
@@ -4089,11 +4095,18 @@ def update_cloud_cache_settings(payload: ShareCacheRetention, principal: Auth, b
     return state.tasks.share_cloud_cache.summary()
 
 
-def _managed_watermark_share(share_id: int, principal: dict[str, Any]) -> dict[str, Any]:
+def _managed_share(share_id: int, principal: dict[str, Any], *, require_active: bool = True) -> dict[str, Any]:
     share = state.workspaces.share(share_id)
     if not share:
         raise HTTPException(status_code=404, detail="分享不存在")
     _project_context(share["project_id"], principal, MANAGE_ROLES)
+    if require_active and not share_is_active(share):
+        raise HTTPException(status_code=409, detail="分享已关闭或已过期，请使用仍在生效的链接")
+    return share
+
+
+def _managed_watermark_share(share_id: int, principal: dict[str, Any]) -> dict[str, Any]:
+    share = _managed_share(share_id, principal)
     share["options"] = state.workspaces.share_options(share_id)
     if not active_watermark_share(share):
         raise HTTPException(status_code=409, detail="分享已关闭、已过期或未启用文件水印")
@@ -4124,10 +4137,7 @@ async def refresh_share_watermarks(share_id: int, principal: Auth) -> dict[str, 
 def share_cloud_cache_progress(
     share_id: int, principal: Auth, details: bool = False, verify: bool = False,
 ) -> dict[str, Any]:
-    share = state.workspaces.share(share_id)
-    if not share:
-        raise HTTPException(status_code=404, detail="分享不存在")
-    _project_context(share["project_id"], principal, MANAGE_ROLES)
+    _managed_share(share_id, principal)
     try:
         return state.tasks.share_cloud_cache.progress(share_id, details=details, verify=verify)
     except ValueError as exc:
@@ -4136,10 +4146,7 @@ def share_cloud_cache_progress(
 
 @app.post("/api/shares/{share_id}/cloud-cache/versions/{version_id}", status_code=202)
 async def repair_share_cloud_video(share_id: int, version_id: int, principal: Auth) -> dict[str, Any]:
-    share = state.workspaces.share(share_id)
-    if not share:
-        raise HTTPException(status_code=404, detail="分享不存在")
-    _project_context(int(share["project_id"]), principal, MANAGE_ROLES)
+    _managed_share(share_id, principal)
     options = state.workspaces.share_options(share_id)
     try:
         report = state.tasks.share_cloud_cache.progress(share_id, details=True)
@@ -4147,6 +4154,8 @@ async def repair_share_cloud_video(share_id: int, version_id: int, principal: Au
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not any(item["version_id"] == version_id for item in report["videos"]):
         raise HTTPException(status_code=404, detail="该视频已不在交付范围内")
+    if not share_is_active(state.workspaces.share(share_id)):
+        raise HTTPException(status_code=409, detail="分享已关闭或已过期")
     task_id, existing = await state.tasks.submit_unique(
         "share_cloud_cache", {"share_id": share_id, "revision": options.get("cloud_revision", ""),
                               "repair_version": version_id},
@@ -4160,18 +4169,20 @@ async def repair_share_cloud_video(share_id: int, version_id: int, principal: Au
 async def configure_share_cloud_cache(
     share_id: int, payload: ShareCloudUpdate, principal: Auth, background: BackgroundTasks,
 ) -> dict[str, Any]:
-    share = state.workspaces.share(share_id)
-    if not share:
-        raise HTTPException(status_code=404, detail="分享不存在")
-    _project_context(int(share["project_id"]), principal, MANAGE_ROLES)
+    share = _managed_share(share_id, principal, require_active=bool(payload.quality))
     share["options"] = state.workspaces.share_options(share_id)
     if payload.quality:
-        if not share["enabled"] or (share["expires_at"] and datetime.fromisoformat(share["expires_at"]) <= datetime.now(timezone.utc)):
-            raise HTTPException(status_code=409, detail="请使用仍在生效的链接")
         _validate_share_cache_config(share, payload.quality)
     with state.database.transaction() as connection:
-        row = connection.execute("SELECT options_json FROM share_options WHERE share_id=?", (share_id,)).fetchone()
-        options = json.loads(row["options_json"]) if row else {}
+        row = connection.execute(
+            """SELECT s.enabled, s.expires_at, so.options_json FROM share_links s
+               LEFT JOIN share_options so ON so.share_id=s.id WHERE s.id=?""", (share_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="分享不存在")
+        if payload.quality and not share_is_active(row):
+            raise HTTPException(status_code=409, detail="分享已关闭或已过期")
+        options = json.loads(row["options_json"] or "{}")
         previous = options.get("cloud_quality", "")
         if previous != payload.quality:
             options.update(cloud_quality=payload.quality, cloud_revision=secrets.token_hex(12))
@@ -4189,6 +4200,8 @@ async def configure_share_cloud_cache(
     if previous != payload.quality:
         background.add_task(state.tasks.share_cloud_cache.purge, share_id)
     if payload.quality:
+        if not share_is_active(state.workspaces.share(share_id)):
+            raise HTTPException(status_code=409, detail="分享已关闭或已过期")
         task_id, existing = await state.tasks.submit_unique(
             "share_cloud_cache", {"share_id": share_id, "revision": options.get("cloud_revision", "")},
             priority=6, user_id=principal.get("user_id"),
@@ -4199,17 +4212,14 @@ async def configure_share_cloud_cache(
 
 @app.post("/api/shares/{share_id}/cloud-cache", status_code=202)
 async def refresh_share_cloud_cache(share_id: int, principal: Auth) -> dict[str, Any]:
-    share = state.workspaces.share(share_id)
-    if not share:
-        raise HTTPException(status_code=404, detail="分享不存在")
-    _project_context(int(share["project_id"]), principal, MANAGE_ROLES)
-    if not share["enabled"] or not state.workspaces.share_options(share_id).get("cloud_quality"):
+    _managed_share(share_id, principal)
+    options = state.workspaces.share_options(share_id)
+    if not options.get("cloud_quality"):
         raise HTTPException(status_code=409, detail="此链接未启用视频云缓存")
     if not state.tasks.share_cloud_cache.configured:
         raise HTTPException(status_code=409, detail="管理员尚未配置对象存储")
     task_id, existing = await state.tasks.submit_unique(
-        "share_cloud_cache", {"share_id": share_id,
-                              "revision": state.workspaces.share_options(share_id).get("cloud_revision", "")},
+        "share_cloud_cache", {"share_id": share_id, "revision": options.get("cloud_revision", "")},
         priority=6, user_id=principal.get("user_id"),
     )
     return {"task_id": task_id, "existing": existing}
@@ -4217,10 +4227,7 @@ async def refresh_share_cloud_cache(share_id: int, principal: Auth) -> dict[str,
 
 @app.put("/api/shares/{share_id}/enabled")
 def set_share_enabled(share_id: int, enabled: bool, principal: Auth, background: BackgroundTasks) -> dict[str, bool]:
-    share = state.workspaces.share(share_id)
-    if not share:
-        raise HTTPException(status_code=404, detail="分享不存在")
-    _project_context(int(share["project_id"]), principal, MANAGE_ROLES)
+    _managed_share(share_id, principal, require_active=False)
     try:
         state.workspaces.set_share_enabled(share_id, enabled)
     except ValueError as exc:
@@ -4287,8 +4294,12 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
         for item in page["items"]:
             asset = state.workspaces.asset_detail(item["id"])
             for version in _shared_versions(asset, share)[:24]:
+                if not share_is_active(share):
+                    raise HTTPException(status_code=404, detail="分享不存在、已关闭或已过期")
                 preparation[version["id"]] = await _prepare_asset_preview(version, share.get("created_by"))
     assets = await asyncio.to_thread(lambda: [_public_asset_payload(item["id"], share, copies) for item in page["items"]])
+    if not share_is_active(share):
+        raise HTTPException(status_code=404, detail="分享不存在、已关闭或已过期")
     for asset in assets:
         for version in asset["versions"]:
             version.update({key: value for key, value in preparation.get(version["id"], {}).items()
@@ -4492,9 +4503,10 @@ async def public_share_comment_attachment(
 def list_notifications(
     principal: Auth,
     limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=1000000),
 ) -> dict[str, Any]:
     user_id = _personal_user_id(principal)
-    items = state.workspaces.list_notifications(user_id, limit)
+    items = state.workspaces.list_notifications(user_id, limit, offset)
     return {"unread": state.workspaces.unread_notifications(user_id), "items": items}
 
 
@@ -4861,6 +4873,8 @@ async def retry_task(task_id: int, principal: Auth) -> dict[str, int]:
         raise HTTPException(status_code=404, detail="任务不存在")
     if task["status"] not in {"failed", "cancelled"}:
         raise HTTPException(status_code=409, detail="只有失败或已取消的任务可以重试")
+    if task["type"] in {"share_cloud_cache", "share_watermark_batch", "share_watermark"}:
+        _managed_share(task["payload"].get("share_id"), principal)
     if task["type"] == "generate_look_preview" and _active_look_task(task["payload"]["version_id"]):
         raise HTTPException(status_code=409, detail="该版本正在生成 LUT 预览，请稍后重试")
     await state.tasks.retry(task_id)

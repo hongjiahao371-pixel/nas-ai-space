@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator, Literal
@@ -23,7 +22,7 @@ from app.config import Settings
 from app.database import Database
 from app.services.extractors import DESIGN_EXTENSIONS, create_thumbnail
 from app.services.proxy import LOW_BITRATE_PROFILES, generate_low_bitrate_variants, low_bitrate_path, usable_proxy
-from app.services.workspaces import WorkspaceService, shared_versions
+from app.services.workspaces import WorkspaceService, share_is_active, shared_versions
 from app.services.office_preview import office_pdf_path, render_office_pdf
 from app.services.document_preview import LAYOUT_EXTENSIONS
 
@@ -125,14 +124,7 @@ def watermark_ready(copy: WatermarkCopy | None) -> bool:
 
 
 def active_watermark_share(share: dict) -> bool:
-    if not share["enabled"] or not share["options"].get("file_watermark"):
-        return False
-    try:
-        return not share.get("expires_at") or (
-            datetime.fromisoformat(share["expires_at"]).astimezone(timezone.utc) > datetime.now(timezone.utc)
-        )
-    except ValueError:
-        return False
+    return share_is_active(share) and bool(share["options"].get("file_watermark"))
 
 
 def _font(size: int):
