@@ -94,20 +94,27 @@ def verify(c, base, lib, chrome, out):
     token, pid, ids, clips = seed(c, lib)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=chrome)
-        page = browser.new_page(viewport={"width": 1300, "height": 940}, accept_downloads=True)
         errors, requests, saved = [], [], []
-        page.on("pageerror", lambda err: errors.append(str(err)))
-        page.on("request", lambda r: requests.append(unquote(r.url) + (r.post_data or "")))
-        page.on("download", lambda d: saved.append(d.suggested_filename))
-        page.goto(base + "/assets/styles.css")
-        page.evaluate("""t=>{localStorage.setItem('nasAiToken',t);localStorage.setItem('nasAiOnboardingDismissed','1')}""", token)
-        page.goto(base + f"/#project?project={pid}")
-        form = page.locator("#reviewExportForm")
-        panel = page.locator("#reviewMediaPlan")
-        paths = panel.locator(".relink-list input")
-        directory = form.locator("[name=media_folder]")
-        submit = form.locator("button.primary")
-        picker = panel.locator("input[type=file]")
+
+        def session(width, height):
+            page = browser.new_page(viewport={"width": width, "height": height}, accept_downloads=True)
+            page.on("pageerror", lambda err: errors.append(str(err)))
+            page.on("request", lambda r: requests.append(unquote(r.url) + (r.post_data or "")))
+            page.on("download", lambda d: saved.append(d.suggested_filename))
+            page.goto(base + "/assets/styles.css")
+            page.evaluate("""t=>{localStorage.setItem('nasAiToken',t);localStorage.setItem('nasAiOnboardingDismissed','1')}""", token)
+            page.goto(base + f"/#project?project={pid}")
+            form = page.locator("#reviewExportForm")
+            panel = page.locator("#reviewMediaPlan")
+            return (page, form, panel, panel.locator(".relink-list input"),
+                    form.locator("[name=media_folder]"), form.locator("button.primary"))
+
+        def select_folder():
+            with page.expect_file_chooser() as chooser:
+                panel.locator("#pickReviewFolder").click()
+            chooser.value.set_files(clips)
+            expect(panel.locator("[data-relink-status]")).to_contain_text(clips.name)
+            assert panel.locator("input[type=file]").input_value() == ""
 
         def snapshot(name):
             if out:
@@ -123,6 +130,7 @@ def verify(c, base, lib, chrome, out):
             expect(panel).to_be_visible()
             expect(panel.locator("[data-relink-count]")).to_contain_text("2 条待处理")
 
+        page, form, panel, paths, directory, submit = session(1300, 940)
         for fmt, folder in [("premiere", str(clips)), ("fcpxml", r"D:\剪辑 #100% & 素材")]:
             open_export(fmt, folder)
             snapshot(fmt + "-duplicate")
@@ -133,7 +141,7 @@ def verify(c, base, lib, chrome, out):
             paths.first.fill("OUTSIDE.mov")
             expect(panel.locator("[aria-invalid=true]")).to_have_count(2)
             assert len(saved) == (0 if fmt == "premiere" else 1)
-            picker.set_input_files(clips)
+            select_folder()
             expect(paths.first).to_have_value("机位 1/A001.mov")
             expect(paths.last).to_have_value("机位 2/A001.mov")
             paths.first.fill("机位 2/A001.mov")
@@ -151,13 +159,14 @@ def verify(c, base, lib, chrome, out):
             verify_download(data, fmt, root)
             expect(form).to_be_hidden()
             expect(paths).to_have_count(0)
-            assert directory.input_value() == "" and picker.input_value() == ""
+            assert directory.input_value() == ""
 
-        page.set_viewport_size({"width": 360, "height": 820})
+        page.context.close()
         copy = clips / "备份"
         shutil.copytree(clips / "机位 1", copy)
+        page, form, panel, paths, directory, submit = session(360, 820)
         open_export("premiere", str(clips))
-        picker.set_input_files(clips)
+        select_folder()
         choose = panel.locator(".relink-list select")
         expect(choose).to_be_visible()
         expect(paths.first).to_have_value("")
@@ -169,7 +178,7 @@ def verify(c, base, lib, chrome, out):
         expect(panel).to_be_hidden()
         submit.click()
         expect(panel).to_be_visible()
-        picker.set_input_files(clips)
+        select_folder()
         choose.select_option("机位 1/A001.mov")
         # Add an in-scope version after the mapping was displayed.
         aid, _ = ids[0]
