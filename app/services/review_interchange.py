@@ -340,6 +340,7 @@ def _original_timeline(first: dict) -> tuple[str, bool]:
 
 def export_review_markers(
     rows: list[dict], format: str, timecode: str, drop_frame: bool, *, source_timeline: bool = False,
+    media_manifest: bool = False,
 ) -> tuple[bytes, str, str]:
     groups = defaultdict(list)
     for row in rows:
@@ -350,11 +351,24 @@ def export_review_markers(
     build = {"premiere": _premiere, "edl": _edl, "fcpxml": _fcpxml}[format]
     suffix = {"premiere": ".xml", "edl": ".edl", "fcpxml": ".fcpxml"}[format]
     files = {}
+    sources = {}
+    manifest = []
     for (version_id, asset_id), group in groups.items():
         first = group[0]
         title = re.sub(r"[^\w-]+", "-", first["title"]).strip("-")[:100] or "review"
         start, is_drop = _original_timeline(first) if source_timeline else (timecode, drop_frame)
-        files[f"{title}-v{first['version_number'] or 0}-{version_id or 'asset-' + str(asset_id)}{suffix}"] = build(group, start, is_drop)
+        name = f"{title}-v{first['version_number'] or 0}-{version_id or 'asset-' + str(asset_id)}{suffix}"
+        files[name] = build(group, start, is_drop)
+        if media_manifest and first.get("kind") == "video" and first.get("file_name"):
+            # Map references within this export only. Never include NAS paths or file IDs.
+            key = ("file", first["source_file_id"]) if first.get("source_file_id") else ("entry", name)
+            manifest.append({
+                "entry": name, "source": sources.setdefault(key, len(sources) + 1),
+                "name": Path(first["file_name"]).name, "size": first.get("source_bytes") or 0,
+                "title": first["title"], "version": first["version_number"],
+            })
+    if media_manifest:
+        files["media.json"] = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
     if len(files) == 1:
         name, data = next(iter(files.items()))
         return data, name, "text/plain; charset=utf-8" if format == "edl" else "application/xml"

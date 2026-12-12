@@ -3832,8 +3832,11 @@ def export_project_review(
     timeline_start: str = Query(default="00:00:00:00", max_length=12),
     drop_frame: bool = False,
     timeline_origin: Literal["manual", "source"] = "manual",
+    media_manifest: bool = False,
 ) -> Response:
     project, _ = _project_context(project_id, principal)
+    if media_manifest and format not in {"premiere", "fcpxml"}:
+        raise HTTPException(400, "仅剪辑 XML 支持原片匹配")
     clauses = ["a.project_id = ?", "rc.parent_id IS NULL"]
     params: list[Any] = [project_id]
     if scope != "all":
@@ -3852,7 +3855,7 @@ def export_project_review(
              "newest": "rc.created_at DESC, rc.id DESC"}[sort]
     rows = state.database.fetchall(
         f"""SELECT a.id AS asset_id, a.title, av.file_name, av.version_number, av.kind, av.id AS version_id,
-           f.id AS source_file_id,
+           f.id AS source_file_id, av.size AS source_bytes,
            COALESCE(NULLIF(av.duration, 0), f.duration) AS duration,
            COALESCE(NULLIF(av.width, 0), f.width) AS width, COALESCE(NULLIF(av.height, 0), f.height) AS height,
            json_extract(f.metadata_json, '$.frame_rate') AS frame_rate,
@@ -3899,10 +3902,14 @@ def export_project_review(
         try:
             source_timeline = timeline_origin == "source"
             _fill_review_media_metadata(rows, format, source_timeline)
-            data, filename, mime = export_review_markers(rows, format, timeline_start, drop_frame, source_timeline=source_timeline)
+            data, filename, mime = export_review_markers(
+                rows, format, timeline_start, drop_frame, source_timeline=source_timeline,
+                media_manifest=media_manifest,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return Response(data, media_type=mime, headers={
+            "Cache-Control": "no-store",
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
         })
     if format == "prompt":

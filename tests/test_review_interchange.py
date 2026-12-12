@@ -12,6 +12,33 @@ from app.services.review_interchange import export_review_markers
 
 
 class ReviewInterchangeTests(unittest.TestCase):
+    def test_project_relink_uses_export_local_references_and_keeps_normal_downloads(self):
+        a = self.row() | dict(source_file_id=123456, source_bytes=77, file_name="scene.mov")
+        b = a | dict(version_id=2, version_number=2)
+        c = b | dict(source_file_id=234567, version_id=3, version_number=3)
+        for format in ("premiere", "fcpxml"):
+            default, _, _ = export_review_markers([a, b, c], format, "00:00:00:00", False)
+            bundle, _, mime = export_review_markers([a, b, c], format, "00:00:00:00", False, media_manifest=True)
+            self.assertEqual(mime, "application/zip")
+            with zipfile.ZipFile(io.BytesIO(bundle)) as z, zipfile.ZipFile(io.BytesIO(default)) as original:
+                rows = json.loads(z.read("media.json"))
+                self.assertEqual([row["source"] for row in rows], [1, 1, 2])
+                self.assertEqual([row["entry"] for row in rows], original.namelist())
+                self.assertNotIn("media.json", original.namelist())
+                for row in rows:
+                    self.assertEqual(set(row), {"entry", "source", "name", "size", "title", "version"})
+                    self.assertEqual((row["size"], row["name"]), (77, "scene.mov"))
+                    self.assertEqual(z.read(row["entry"]), original.read(row["entry"]))
+
+    def test_relink_skips_gaps_and_untimed_premiere_notes(self):
+        clip = self.row()
+        gap = clip | dict(version_id=None, version_number=None, kind=None, file_name=None, time_start=None)
+        for format, count in (("premiere", 2), ("fcpxml", 3)):
+            bundle, _, _ = export_review_markers([gap, clip], format, "00:00:00:00", False, media_manifest=True)
+            with zipfile.ZipFile(io.BytesIO(bundle)) as z:
+                self.assertEqual(len(z.namelist()), count)
+                self.assertEqual(len(json.loads(z.read("media.json"))), 1)
+
     def row(self, **changes):
         return dict(title='样片 & "版本"', file_name='sample 25.mov', version_number=1,
                     kind='video', version_id=1, asset_id=2, duration=90, frame_rate=25,
