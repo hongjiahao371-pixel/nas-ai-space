@@ -10,7 +10,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
-def seed(client, library):
+def seed(client, library, team=None):
     def api(method, path, **kwargs):
         response = client.request(method, path, **kwargs)
         response.raise_for_status()
@@ -36,6 +36,8 @@ def seed(client, library):
         "title": "片尾动效", "file_id": upload("cut1.mp4", "30000/1001"),
     })
     aid, v1 = asset["id"], asset["cover_version_id"]
+    if team is not None:
+        team.update(token=token, route=f"/#project?project={project}&asset={aid}")
     v2 = api("POST", f"/api/assets/{aid}/versions", json={"file_id": upload("cut2.mp4", "25")})["id"]
     for _ in range(150):
         versions = api("GET", f"/api/assets/{aid}")["versions"]
@@ -83,7 +85,8 @@ def seed(client, library):
 
 
 def verify(client, base, library, chrome, output):
-    public, readonly, v1, v2, old, first, middle, twin, last = seed(client, library)
+    team = {}
+    public, readonly, v1, v2, old, first, middle, twin, last = seed(client, library, team)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=chrome)
         page = browser.new_page(viewport={"width": 1380, "height": 1000})
@@ -107,8 +110,8 @@ def verify(client, base, library, chrome, output):
             if label:
                 expect(code).to_have_text(label)
 
-        def frame_sample():
-            return video.evaluate("""m => {
+        def frame_sample(player=video):
+            return player.evaluate("""m => {
                 const canvas = document.createElement('canvas');
                 canvas.width = 16; canvas.height = 9;
                 const c = canvas.getContext('2d');
@@ -198,6 +201,40 @@ def verify(client, base, library, chrome, output):
                 .every(e => {const r=e.getBoundingClientRect(); return e.scrollWidth <= e.clientWidth + 1
                     && r.left>=-1 && r.right<=innerWidth+1})""")
             shot(str(width))
+        # Reversing a frame step at 0.8 used to seek to 0.799999 in the team
+        # player. Compare decoded frames, not just the displayed time.
+        editor = browser.new_page(viewport={"width": 1440, "height": 960})
+        editor.on("pageerror", lambda error: errors.append(str(error)))
+        editor.goto(base + "/assets/styles.css")
+        editor.evaluate("""t => {localStorage.setItem('nasAiToken', t);
+            localStorage.setItem('nasAiOnboardingDismissed', '1')}""", team["token"])
+        player = editor.locator("#reviewCanvas video")
+
+        def at(seconds, timecode):
+            editor.wait_for_function("""s => {
+                const m = document.querySelector('#reviewCanvas video');
+                return m && m.readyState >= 2 && m.paused && !m.seeking && Math.abs(m.currentTime-s)<.002;
+            }""", arg=seconds)
+            expect(editor.locator("#reviewTimecode")).to_have_text(timecode)
+
+        for version, rate, start, code_now, code_next in (
+            (v2, 25, .8, "00:00:00:20", "00:00:00:21"),
+            (v1, 30000 / 1001, 1.001, "00:00:01:00", "00:00:01:01"),
+        ):
+            editor.goto(base + team["route"] + f"&version={version}&time={start}")
+            expect(player).to_have_count(1)
+            editor.wait_for_function("() => document.querySelector('#reviewCanvas video')?.readyState >= 2")
+            at(start, code_now)
+            sample = frame_sample(player)
+            editor.locator("#stepForward").click()
+            at(start + 1 / rate, code_next)
+            assert frame_sample(player) != sample
+            editor.locator("#stepBack").click()
+            at(start, code_now)
+            assert frame_sample(player) == sample
+            if output:
+                editor.screenshot(path=output / f"team-{round(rate)}.png")
+            editor.goto(base + "/assets/styles.css")
         assert not errors, errors
         browser.close()
     print("PASS guest frame review: decoded frames, timecode, cues, permissions, versions, 320/390 px")
