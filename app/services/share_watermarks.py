@@ -11,10 +11,11 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator, Literal
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -22,8 +23,8 @@ from app.config import Settings
 from app.database import Database
 from app.services.extractors import DESIGN_EXTENSIONS, create_thumbnail
 from app.services.proxy import LOW_BITRATE_PROFILES, generate_low_bitrate_variants, low_bitrate_path
-from app.services.workspaces import WorkspaceService
-from app.services.office_preview import office_pdf_path
+from app.services.workspaces import WorkspaceService, shared_versions
+from app.services.office_preview import office_pdf_path, render_office_pdf
 from app.services.document_preview import LAYOUT_EXTENSIONS
 
 
@@ -50,11 +51,13 @@ class WatermarkCopy:
         return "video/mp4" if self.kind == "video" else "image/jpeg"
 
 
-def watermark_copy(database: Database, settings: Settings, share: dict, version: dict) -> WatermarkCopy | None:
-    file = database.get_file(version["file_id"]) if version.get("file_id") else None
-    if not file:
-        return None
-    source = Path(file["path"])
+def watermark_copy(database: Database, settings: Settings, share: dict, version: dict, *,
+                   source: Path | None = None, logo: str | None = None) -> WatermarkCopy | None:
+    if source is None:
+        file = database.get_file(version["file_id"]) if version.get("file_id") else None
+        if not file:
+            return None
+        source = Path(file["path"])
     kind = "image" if source.suffix.lower() in DESIGN_EXTENSIONS else version["kind"]
     if source.suffix.lower() == ".pdf":
         kind = "native_pdf" if share["can_download"] else "pdf_pages"
@@ -74,8 +77,8 @@ def watermark_copy(database: Database, settings: Settings, share: dict, version:
         return None
     text = " ".join(share["watermark_text"].split())
     options = share["options"]
-    row = database.fetchone("SELECT image FROM share_logos WHERE share_id = ?", (share["id"],)) if options.get("watermark_logo") else None
-    logo = row["image"] if row else ""
+    if logo is None:
+        logo = WorkspaceService(database).share_logo(share["id"]) if options.get("watermark_logo") else ""
     if not (text or logo) or not source.is_file():
         return None
     position = options.get("watermark_position", "auto")
@@ -92,6 +95,44 @@ def watermark_copy(database: Database, settings: Settings, share: dict, version:
     suffix = {"video": ".mp4", "pdf": ".pdf", "native_pdf": ".pdf", "pdf_pages": ".zip", "image": ".jpg"}[kind]
     path = settings.cache_dir / "share-watermarks" / str(share["id"]) / str(version["id"]) / (key + suffix)
     return WatermarkCopy(source, path, kind, text, key, logo, position, scale, resolution)
+
+
+def watermark_request(database: Database, settings: Settings, share: dict, version: dict,
+                      source: Path, logo: str | None = None) -> tuple[WatermarkCopy | None, str]:
+    # A layout needs an intermediate PDF. Keep a stable queue key across the
+    # conversion while preserving the on-disk recipe of already rendered PDFs.
+    copy = watermark_copy(database, settings, share, version, source=source, logo=logo)
+    if source.suffix.lower() in LAYOUT_EXTENSIONS and source.is_file():
+        try:
+            return copy, "layout:" + office_pdf_path(settings, source).stem
+        except OSError:
+            return None, ""
+    return copy, copy.key if copy else ""
+
+
+def watermark_ready(copy: WatermarkCopy | None) -> bool:
+    if not copy:
+        return False
+    try:
+        if not copy.destination.is_file() or not copy.destination.stat().st_size:
+            return False
+        if copy.kind == "pdf_pages":
+            with ZipFile(copy.destination) as pages:
+                return bool(pages.infolist())
+        return True
+    except (OSError, BadZipFile):
+        return False
+
+
+def active_watermark_share(share: dict) -> bool:
+    if not share["enabled"] or not share["options"].get("file_watermark"):
+        return False
+    try:
+        return not share.get("expires_at") or (
+            datetime.fromisoformat(share["expires_at"]).astimezone(timezone.utc) > datetime.now(timezone.utc)
+        )
+    except ValueError:
+        return False
 
 
 def _font(size: int):
@@ -293,17 +334,18 @@ def _render_native_pdf(copy: WatermarkCopy, work: Path, output: Path, cancelled:
                             max_output_bytes=merge_bytes)
 
 
-def render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool] = lambda: False) -> None:
+def render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool] = lambda: False, *,
+                     settings: Settings | None = None) -> None:
     destination = copy.destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     # The playback worker and the cloud uploader can request the same recipe at once.
     with (destination.parent / ".render.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not destination.is_file():
-            _render_watermark(copy, cancelled)
+        if not watermark_ready(copy):
+            _render_watermark(copy, cancelled, settings)
 
 
-def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool]) -> None:
+def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool], settings: Settings | None) -> None:
     destination = copy.destination
     if shutil.disk_usage(destination.parent).free < 256 * 1024 * 1024:
         raise OSError("存储空间不足，无法生成带水印的副本")
@@ -341,9 +383,16 @@ def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool]) -> Non
                 writer.add_page(page)
             writer.write(output)
         else:
+            video = copy.source
+            if settings and video.suffix.lower() in {".braw", ".xocn", ".r3d", ".mxf", ".nev", ".crm"}:
+                # Preserve the configured camera decoder when no playback
+                # proxy exists yet. Its temporary output is never published.
+                from app.services.proxy import _render_video_proxy
+                video = work / "camera.mp4"
+                _render_video_proxy(settings, copy.source, video, cancelled)
             probe = _run([
                 "ffprobe", "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=width,height,sample_aspect_ratio:stream_side_data=rotation", "-of", "json", str(copy.source),
+                "-show_entries", "stream=width,height,sample_aspect_ratio:stream_side_data=rotation", "-of", "json", str(video),
             ], 30)
             stream = json.loads(probe)["streams"][0]
             if copy.resolution == "auto":
@@ -359,14 +408,14 @@ def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool]) -> Non
             x = {"l": "8", "c": "(W-w)/2", "r": "max(0\\,W-w-8)"}[copy.position[1]]
             y = {"t": "8", "c": "(H-h)/2", "b": "max(0\\,H-h-8)"}[copy.position[0]]
             _run([
-                "ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(copy.source), "-i", str(label),
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(video), "-i", str(label),
                 "-filter_complex_threads", "1", "-filter_complex",
                 f"[0:v]{scale_filter}[base];[base][1:v]overlay=x={x}:y={y}:eof_action=repeat[out]",
                 "-map", "[out]", "-map", "0:a:0?", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
                 "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(output),
             ], 7200)
             qualities = ("480p",) if copy.resolution == "480p" else tuple(LOW_BITRATE_PROFILES)
-            generate_low_bitrate_variants(output, lambda: False, qualities=qualities, fit_portrait=copy.resolution != "auto")
+            generate_low_bitrate_variants(output, cancelled, qualities=qualities, fit_portrait=copy.resolution != "auto")
             for quality in qualities:
                 low_bitrate_path(output, quality).replace(low_bitrate_path(destination, quality))
         output.replace(destination)
@@ -380,8 +429,22 @@ def prepare_share_watermark(database: Database, settings: Settings, share_id: in
     if not share or not share["enabled"] or not version:
         return
     share["options"] = workspaces.share_options(share_id)
-    if not share["options"].get("file_watermark") or not workspaces.share_allows_asset(share, version["asset_id"]):
+    if not active_watermark_share(share) or not workspaces.share_allows_asset(share, version["asset_id"]):
         return
-    copy = watermark_copy(database, settings, share, version)
-    if copy and copy.key == key and not copy.destination.is_file():
-        render_watermark(copy, cancelled)
+    asset = workspaces.asset_detail(version["asset_id"])
+    if not asset or not any(v["id"] == version_id for v in shared_versions(asset, share)):
+        return
+    file = database.get_file(version["file_id"]) if version.get("file_id") else None
+    if not file:
+        return
+    source = Path(file["path"])
+    copy, current = watermark_request(database, settings, share, version, source)
+    if current != key and not (copy and copy.key == key):
+        return
+    if not copy and key.startswith("layout:"):
+        render_office_pdf(settings, source, cancelled)
+        copy, current = watermark_request(database, settings, share, version, source)
+        if current != key:
+            return
+    if copy and not watermark_ready(copy):
+        render_watermark(copy, cancelled, settings=settings)

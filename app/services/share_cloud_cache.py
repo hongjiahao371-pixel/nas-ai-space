@@ -15,7 +15,7 @@ import httpx
 from app.config import Settings
 from app.database import Database
 from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path
-from app.services.share_watermarks import render_watermark, watermark_copy
+from app.services.share_watermarks import render_watermark, watermark_copy, watermark_ready
 from app.services.workspaces import WorkspaceService, shared_versions
 
 
@@ -182,8 +182,8 @@ class ShareCloudCache:
                 base = version["proxy_path"]
                 if share["options"].get("file_watermark"):
                     copy = watermark_copy(self.database, self.settings, share, version)
-                    if copy and not copy.destination.is_file():
-                        render_watermark(copy)
+                    if copy and not watermark_ready(copy):
+                        render_watermark(copy, cancelled, settings=self.settings)
                     base = str(copy.destination) if copy else ""
                     recipe = copy.key if copy else ""
                 path = low_bitrate_path(Path(base), quality) if base else None

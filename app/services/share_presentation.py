@@ -11,6 +11,10 @@ import cv2
 from PIL import Image, ImageOps
 
 
+LOGO_LIMIT = 1024 * 1024
+POSTER_LIMIT = 512 * 1024
+
+
 def _inline_png(data: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
 
@@ -20,11 +24,14 @@ def normalize_share_logo(encoded: str, *, poster: bool = False) -> str:
         return ""
     try:
         raw = base64.b64decode(encoded, validate=True)
-        if len(raw) > 512 * 1024:
+        if len(raw) > (POSTER_LIMIT if poster else LOGO_LIMIT):
             raise ValueError
         with Image.open(io.BytesIO(raw)) as source:
-            if source.format not in {"PNG", "JPEG", "WEBP"} or source.width * source.height > 4_000_000:
+            allowed = {"PNG", "JPEG", "WEBP"} if poster else {"PNG", "JPEG", "WEBP", "GIF"}
+            if source.format not in allowed or source.width * source.height > 4_000_000:
                 raise ValueError
+            # Normalize the first frame only, including animated GIFs used as watermarks.
+            source.seek(0)
             logo = ImageOps.exif_transpose(source).convert("RGB" if poster else "RGBA")
         logo.thumbnail((1440, 960) if poster else (384, 144), Image.Resampling.LANCZOS)
         out = io.BytesIO()
@@ -33,9 +40,11 @@ def normalize_share_logo(encoded: str, *, poster: bool = False) -> str:
             return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
         logo.save(out, format="PNG")
         return _inline_png(out.getvalue())
-    except (binascii.Error, OSError, ValueError, Image.DecompressionBombError) as exc:
-        label = "登录海报" if poster else "品牌标识"
-        raise ValueError(f"{label}应为 512 KB 以内的 PNG、JPEG 或 WebP，且不超过 400 万像素") from exc
+    except (binascii.Error, OSError, ValueError, EOFError, Image.DecompressionBombError) as exc:
+        requirement = "登录海报应为 512 KB 以内的 PNG、JPEG 或 WebP" if poster else (
+            "品牌标识应为 1 MB 以内的 PNG、JPEG、GIF 或 WebP"
+        )
+        raise ValueError(f"{requirement}，且不超过 400 万像素") from exc
 
 
 def normalize_share_origin(value: str) -> str:

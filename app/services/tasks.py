@@ -156,6 +156,8 @@ class TaskManager:
             )
         if task_type == "index_files":
             return task_type, tuple(sorted({int(value) for value in payload.get("file_ids", [])}))
+        if task_type == "share_watermark_batch":
+            return task_type, payload["share_id"]
         if task_type == "share_watermark":
             return task_type, payload.get("share_id"), payload.get("version_id"), payload.get("key")
         if task_type == "comment_video_preview":
@@ -393,6 +395,19 @@ class TaskManager:
                     message = f"云缓存已准备 {result['ready']} 个视频"
                     if result["missing"]:
                         message += f"，{result['missing']} 个视频需要先生成代理"
+                elif task["type"] == "share_watermark_batch":
+                    from app.services.watermark_delivery import plan_batch
+
+                    copies, following = await asyncio.to_thread(plan_batch, self.database, self.settings, task["payload"])
+                    # Render each bounded page before scheduling the next. Existing
+                    # customer requests for the same recipe join these tasks.
+                    for copy in copies:
+                        if self.database.is_task_cancelled(task_id):
+                            raise InterruptedError
+                        await self.submit_unique("share_watermark", copy, priority=4, user_id=task.get("user_id"))
+                    if following and not self.database.is_task_cancelled(task_id):
+                        await self.submit("share_watermark_batch", following, priority=3, user_id=task.get("user_id"))
+                    message = f"已安排 {len(copies)} 个文件水印任务"
                 elif task["type"] == "share_watermark":
                     from app.services.share_watermarks import prepare_share_watermark
 

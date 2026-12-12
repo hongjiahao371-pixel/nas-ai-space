@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=124">
+  <link rel="stylesheet" href="/assets/styles.css?v=125">
 </head>
 <body>
   <div class="app-shell">
@@ -742,17 +742,30 @@
         <div class="form-grid">
           <label>品牌名称<input name="name" maxlength="100" required></label>
           <label>品牌色<input name="color" type="color"></label>
-          <label>品牌标识<input name="logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <label>品牌标识<input name="logo" type="file" accept="image/png,image/jpeg,image/gif,image/webp"></label>
           <label>登录海报<input name="poster" type="file" accept="image/png,image/jpeg,image/webp"></label>
           <label class="check-row"><input name="remove_logo" type="checkbox">移除当前标识</label>
           <label class="check-row"><input name="remove_poster" type="checkbox">移除当前海报</label>
         </div>
-        <div class="branding-preview" id="workspaceBrandingPreview"><img data-brand-preview="logo" alt="当前标识" hidden><img data-brand-preview="poster" alt="当前登录海报" hidden></div>
+        <p class="form-hint">标识支持 PNG、JPEG、GIF 和 WebP，最大 1 MB，动图取首帧。海报支持 PNG、JPEG 和 WebP，最大 512 KB。每张不超过 400 万像素。选择后由 NAS 生成预览，保存后生效。</p>
+        <div class="branding-preview" id="workspaceBrandingPreview">
+          <section><h3>登录页</h3>
+            <div class="login-brand"><img data-brand-preview="poster" alt="" hidden><div><img data-brand-preview="logo" alt="" hidden><b data-brand-name></b></div></div>
+            <p data-brand-default hidden>使用默认登录页，不显示品牌区。</p>
+          </section>
+          <section><h3>新建客户链接</h3>
+            <div class="public-brand"><img data-brand-preview="logo" alt="" hidden><div><span data-brand-name></span><small>安全素材审阅</small></div></div>
+          </section>
+          <section><h3>工作台</h3>
+            <div class="brand"><img class="site-brand-logo" data-brand-preview="logo" alt="" hidden><span class="brand-mark" aria-hidden="true"></span><span class="brand-copy"><b data-brand-name></b><small>本地 AI 生产力平台</small></span></div>
+          </section>
+        </div>
+        <p id="brandPreviewStatus" role="status" hidden></p>
         <label>默认客户访问地址<input name="share_origin" type="url" maxlength="512" placeholder="https://review.example.com"></label>
         <div class="access-address-help"><p class="hint" data-access-hint role="status"></p><a data-access-check target="_blank" rel="noopener noreferrer">打开访问检查页 ↗</a><details><summary>如何让异地客户访问</summary><p>先在 NAS 或路由器配置可用的 HTTPS 域名，或让客户接入你的 VPN；再将能打开工作台的站点地址填在这里。保存地址不会自动配置网络。发出分享前，用客户所在网络打开检查页并核对品牌和版本。</p></details></div>
         <label>默认带水印视频分辨率<select name="watermark_resolution"><option value="auto">兼容画质（长边最多 1280 像素）</option><option value="480p">480p</option><option value="720p">720p</option><option value="1080p">1080p</option></select><small>用于新建的客户链接。每条链接可单独选择。</small></label>
         <label>站内明水印<input name="internal_watermark" maxlength="100" placeholder="留空关闭"></label>
-        <p class="hint">标识和海报支持 PNG、JPEG、WebP，每张不超过 512 KB。新分享使用默认品牌，已有链接保留创建时的设置。</p>
+        <p class="hint">新链接默认使用工作台品牌。已有链接保留创建时的设置。</p>
         <button class="primary">保存品牌设置</button>
       </form>
     </div>
@@ -760,10 +773,26 @@
   <div class="modal" role="dialog" aria-modal="true" id="projectMemberModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">项目访问控制</span><h2>成员与角色</h2><p>经理可管理项目，编辑可维护素材，审阅者可批注，查看者只读。</p><p class="form-hint" id="projectMemberAccessNote" role="status"></p><button type="button" id="projectVisibilityButton" class="secondary" hidden>更改可见范围</button><form id="projectMemberSearchForm"><label for="projectMemberSearch">查找可授权账号</label><div class="version-picker-search"><input id="projectMemberSearch" type="search" maxlength="200" placeholder="显示名称或用户名"><button class="secondary" type="submit">搜索账号</button></div></form><form id="projectMemberForm"><div class="member-add-row"><select name="user_id" aria-label="协作者"></select><select name="role" aria-label="项目角色"><option value="manager">项目经理</option><option value="editor">编辑</option><option value="reviewer">审阅者</option><option value="viewer">查看者</option></select><button class="secondary">添加或更新</button></div></form><p class="form-hint" id="projectMemberHint" hidden>暂无其他已启用账号。请先在“用户与权限”中添加协作者。</p><div class="user-project-pages" id="projectMemberPages" hidden><button type="button" class="secondary" id="projectMemberPrevious">上一页</button><span id="projectMemberPageLabel"></span><button type="button" class="secondary" id="projectMemberNext">下一页</button></div><div class="project-member-list" id="projectMemberList" aria-live="polite"></div></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="projectInboxModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">相机与外部制作入库</span><h2>NAS 项目入库箱</h2><p>将 NAS 投递目录指向该项目子目录，收集后自动索引入库</p><div class="inbox-path"><span>NAS_UPLOAD_PATH 下的目录</span><code id="projectInboxPath">inbox/project-0</code></div><div class="inbox-stats" id="projectInboxStats"></div><button class="primary" id="collectProjectInbox">扫描并收集入库文件</button><button class="secondary" type="button" id="inboxEagleButton">导入 Eagle 素材包</button><small class="inbox-note">不开放额外 FTP 端口，认证与配额由 NAS 系统管理</small></div></div>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="eagleImportTitle" id="eagleImportModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="eagleImportTitle">导入 Eagle 素材包</h2><form id="eagleImportForm"><label>目标文件夹<select name="folder_id"></select></label><label class="file-drop"><span class="drop-title">选择或拖入 Eagle 素材包</span><input type="file" name="package" accept=".eaglepack" required><small id="eaglePackageName">在目标位置创建与素材包同名的文件夹</small></label><button class="secondary" type="submit">上传并导入</button><p id="eagleImportStatus" aria-live="polite"></p></form></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="addAssetModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">引用现有资料</span><h2>添加素材到项目</h2><p>素材只引用原文件，不复制或移动只读媒体</p><form id="assetPickerForm"><label>目标项目<select name="project_id" id="assetTargetProject"></select></label><label>目标文件夹<select name="folder_id" id="assetTargetFolder"><option value="">项目根目录</option></select></label><label>搜索资料<input name="q" placeholder="输入文件名、路径或内容"></label><button class="secondary">搜索</button></form><div class="asset-picker-results" id="assetPickerResults"></div></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="versionModal" aria-labelledby="versionModalTitle"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="versionModalTitle">添加新版本</h2><p>添加后，跟随当前版本的客户链接会显示新版。</p><form id="versionForm"><fieldset class="version-fields"><label>本机文件<input type="file" name="local_file"></label><input name="file_id" type="hidden" required><div class="version-file-selection" id="versionFileSelection" aria-live="polite">尚未选择版本文件</div><details id="versionLibraryPicker"><summary>从资料库选择已有文件</summary><div class="version-picker-search"><input name="file_query" type="search" placeholder="按文件名、路径或内容搜索"><button class="secondary" type="button" id="searchVersionFiles">搜索资料</button></div><div class="asset-picker-results compact-results" id="versionPickerResults"></div></details><label>版本名称<input name="label" maxlength="120" placeholder="例如：客户反馈修改版"></label><label>版本说明<textarea name="notes" rows="4" maxlength="2000"></textarea></label><button class="primary" type="submit">添加版本</button></fieldset></form></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="addAssetModal" aria-labelledby="addAssetTitle"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">引用现有资料</span><h2 id="addAssetTitle">添加素材到项目</h2><p>素材只引用原文件，不复制或移动只读媒体</p><form id="assetPickerForm"><label>目标项目<select name="project_id" id="assetTargetProject"></select></label><label>目标文件夹<select name="folder_id" id="assetTargetFolder"><option value="">项目根目录</option></select></label><button type="button" class="secondary" id="retryAssetFolders" hidden>重试读取文件夹</button>
+    <div class="version-picker-search"><input name="q" type="search" aria-label="搜索媒体库" maxlength="512" placeholder="文件名、目录、媒体库或索引内容"><button class="secondary">搜索</button></div></form><div class="asset-picker-results" id="assetPickerResults"></div><div class="media-picker-pages" id="assetPickerPages">
+      <span role="status" id="assetPickerStatus"></span>
+      <button type="button" class="secondary" id="assetPickerPrevious" hidden>上一页</button>
+      <button type="button" class="secondary" id="assetPickerNext" hidden>下一页</button>
+      <button type="button" class="secondary" id="assetPickerRetry" hidden>重试</button>
+    </div></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="versionModal" aria-labelledby="versionModalTitle"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="versionModalTitle">添加新版本</h2><p>添加后，跟随当前版本的客户链接会显示新版。</p><form id="versionForm"><fieldset class="version-fields"><label>本机文件<input type="file" name="local_file"></label><input name="file_id" type="hidden" required><div class="version-file-selection" id="versionFileSelection" aria-live="polite">尚未选择版本文件</div><details id="versionLibraryPicker"><summary>从资料库选择已有文件</summary><div class="version-picker-search"><input name="file_query" type="search" maxlength="512" aria-label="搜索版本文件" placeholder="文件名、目录、媒体库或索引内容"><button class="secondary" type="button" id="searchVersionFiles">搜索资料</button></div><div class="asset-picker-results compact-results" id="versionPickerResults"></div><div class="media-picker-pages" id="versionPickerPages">
+      <span role="status" id="versionPickerStatus"></span>
+      <button type="button" class="secondary" id="versionPickerPrevious" hidden>上一页</button>
+      <button type="button" class="secondary" id="versionPickerNext" hidden>下一页</button>
+      <button type="button" class="secondary" id="versionPickerRetry" hidden>重试</button>
+    </div></details><label>版本名称<input name="label" maxlength="120" placeholder="例如：客户反馈修改版"></label><label>版本说明<textarea name="notes" rows="4" maxlength="2000"></textarea></label><button class="primary" type="submit">添加版本</button></fieldset></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="assetActionsTitle" id="assetActionsModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="assetActionsTitle">素材操作</h2><button class="primary" type="button" id="cardAddVersion">添加新版本</button><button class="secondary" type="button" id="cardParseEagle" hidden>解析 Eagle 素材包</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="lookModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">色彩工作流</span><h2>生成 LUT 审阅预览</h2><p>视频只生成前 30 秒轻量预览，原始素材不修改</p><form id="lookForm"><input name="lut_file_id" type="hidden" required><div class="version-picker-search"><input name="file_query" type="search" maxlength="512" aria-label="搜索 LUT" placeholder="搜索文件名、目录或媒体库"><button class="secondary" type="button" id="searchLookFiles">搜索 LUT</button></div><div class="version-file-selection" id="lookFileSelection">尚未选择 LUT</div><div class="asset-picker-results compact-results" id="lookPickerResults"></div><div class="picker-pages"><span id="lookPageStatus" role="status"></span><button type="button" class="secondary" id="lookPrevious" hidden>上一页</button><button type="button" class="secondary" id="lookNext" hidden>下一页</button></div><button class="primary">生成预览</button></form></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="watermarkModal" aria-labelledby="watermarkTitle"><div class="modal-card">
+    <button class="modal-close" data-close aria-label="关闭">×</button>
+    <span class="eyebrow">分享与交付</span><h2 id="watermarkTitle">文件水印进度</h2>
+    <div id="deliveryWatermarkProgress" class="watermark-progress"></div>
+  </div></div>
   <div class="modal" role="dialog" aria-modal="true" id="shareCloudModal"><div class="modal-card">
     <button class="modal-close" data-close aria-label="关闭">×</button><h2>云端视频缓存</h2>
     <form id="shareCloudForm"><label>播放画质<select name="quality"><option value="">关闭云缓存</option><option value="480p">480p · 省流</option><option value="720p">720p · 流畅</option></select></label>
@@ -808,9 +837,9 @@
       <fieldset class="share-brand-fields"><legend>客户页品牌</legend>
         <label>品牌名称<input name="brand_name" value="NAS AI Space" maxlength="100"></label>
         <label>品牌颜色<input name="brand_color" type="color" value="#7c8cff"></label>
-        <label>品牌标识（可选）<input name="brand_logo" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <label>品牌标识（可选）<input name="brand_logo" type="file" accept="image/png,image/jpeg,image/gif,image/webp"></label>
         <label class="check-row" id="useWorkspaceShareLogo" hidden><input name="use_default_logo" type="checkbox" checked>未上传时使用工作台标识</label>
-        <p class="muted">支持 PNG、JPEG 和 WebP，最大 512 KB。</p>
+        <p class="muted">支持 PNG、JPEG、GIF 和 WebP，最大 1 MB，动图取首帧。</p>
       </fieldset>
       <label>水印文字<input name="watermark_text" maxlength="100" placeholder="机密 · 仅供审阅"></label>
       <label class="check-row"><input name="watermark_logo" type="checkbox">使用品牌标识作为水印</label>
@@ -821,7 +850,7 @@
       </select></label><label>水印宽度（画面百分比）<input name="watermark_scale" type="number" min="12" max="70" value="55"></label></div>
       <label class="check-row"><input name="file_watermark" type="checkbox">生成带水印的文件副本</label>
       <label id="shareWatermarkResolution" hidden>带水印视频分辨率<select name="watermark_resolution" disabled><option value="">沿用工作台默认设置</option><option value="auto">兼容画质（长边最多 1280 像素）</option><option value="480p">480p</option><option value="720p">720p</option><option value="1080p">1080p</option></select><small>限制播放和下载副本的尺寸。小视频保留原有清晰度。</small></label>
-      <p class="muted" id="shareWatermarkHelp" hidden>图片、视频及支持的文档将生成带水印的副本。PDF 样稿会逐页保留可见版面并压入水印。</p>
+      <p class="muted" id="shareWatermarkHelp" hidden>创建链接后自动为图片、视频和支持的文档生成水印副本。PDF 样稿会逐页保留可见版面并压入水印。可在「分享与交付」查看进度和重试。</p>
       <fieldset class="share-permissions"><legend>客户可见字段</legend>
         <label class="check-row"><input name="visible_fields" value="description" type="checkbox" checked>描述</label>
         <label class="check-row"><input name="visible_fields" value="status" type="checkbox">流程状态</label>
@@ -837,6 +866,7 @@
       <div class="share-permissions"><label class="check-row"><input name="can_comment" type="checkbox" checked>允许评论</label><label class="check-row"><input name="can_download" type="checkbox"><span id="shareDownloadLabel">允许下载原文件</span></label></div>
       <button class="primary">创建分享链接</button>
     </form>
+    <div class="watermark-progress" id="shareWatermarkProgress" hidden></div>
     <div class="share-created" id="shareCreated" hidden><label>链接只在本次显示<input readonly></label><button class="secondary" id="copyShareLink">复制链接</button><div class="share-qr" id="shareQr" hidden><img alt="客户分享二维码"><a class="secondary" download="客户分享二维码.png">下载二维码</a></div></div>
   </div></div>
   <div class="modal" role="dialog" aria-modal="true" id="versionManagerModal"><div class="modal-card wide-modal">
@@ -896,6 +926,6 @@
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
 <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=124"></script>
+  <script src="/assets/app.js?v=125"></script>
 </body>
 </html>

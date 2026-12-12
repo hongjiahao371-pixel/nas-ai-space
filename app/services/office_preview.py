@@ -1,6 +1,7 @@
 """Render original Office layouts into a cached PDF using an isolated LibreOffice profile."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import shutil
@@ -28,6 +29,19 @@ def render_office_pdf(settings: Settings, source: Path, cancelled=lambda: False)
     target = office_pdf_path(settings, source)
     if target.is_file():
         return target
+    # A share may start preparing its file while a teammate opens the
+    # original. Only one worker should run the converter for that revision.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.with_suffix(".lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if cancelled():
+            raise InterruptedError
+        if target.is_file():
+            return target
+        return _render_layout(settings, source, target, cancelled)
+
+
+def _render_layout(settings: Settings, source: Path, target: Path, cancelled) -> Path:
     if source.suffix.lower() not in OFFICE_EXTENSIONS:
         from app.services.design_documents import render_design_pdf
         return render_design_pdf(source, target, cancelled)
@@ -40,7 +54,6 @@ def render_office_pdf(settings: Settings, source: Path, cancelled=lambda: False)
                 raise ValueError("Office 解压内容超过预览限制")
     except BadZipFile as exc:
         raise ValueError("无法读取 Office 文件") from exc
-    target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".render-", dir=target.parent) as directory:
         stage = Path(directory)
         profile = stage / "profile"

@@ -53,7 +53,23 @@ def verify(client, base, library, chrome):
             localStorage.setItem('nasAiToken', t);
             localStorage.setItem('nasAiOnboardingDismissed', '1');
         }""", token)
+        page.goto(base + f"/#project?project={project}")
+        page.locator("#addProjectAsset").click()
+        page.locator("#assetPickerNext").click()
+        expect(page.locator("#assetPickerStatus")).to_contain_text("51–100")
+        page.locator("#addAssetModal [data-close]").first.click()
         page.goto(base + f"/#project?project={project}&asset={asset['id']}")
+        page.locator("#openVersionModal").click()
+        page.locator("#versionPickerNext").click()
+        expect(page.locator("#versionPickerStatus")).to_contain_text("51–100")
+        page.locator("[data-version-file]").first.click()
+        page.locator("#versionLibraryPicker summary").click()
+        query = page.locator("#versionForm [name=file_query]")
+        query.fill("negative.cube")
+        query.press("Enter")
+        expect(page.locator("#versionPickerStatus")).to_contain_text("共 1 项")
+        assert len(request("GET", f"/api/assets/{asset['id']}")["versions"]) == 1
+        page.locator("#versionModal [data-close]").first.click()
         page.locator("#applyLook").click()
         page.locator("#lookForm [name=file_query]").fill("negative")
         page.locator("#searchLookFiles").click()
