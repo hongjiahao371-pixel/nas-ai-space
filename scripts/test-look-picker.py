@@ -58,7 +58,19 @@ def verify(client, base, library, chrome):
         page.locator("#assetPickerNext").click()
         expect(page.locator("#assetPickerStatus")).to_contain_text("51–100")
         page.locator("#addAssetModal [data-close]").first.click()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        pending = []
+        page.route(f"**/api/assets/{asset['id']}", lambda route: pending.append(route), times=1)
         page.goto(base + f"/#project?project={project}&asset={asset['id']}")
+        expect(page.locator("#assetReviewModal")).to_be_visible()
+        expect(page.locator("#closeAssetReview")).to_be_visible()
+        expect(page.locator("#openVersionModal")).to_be_hidden()
+        deadline = time.monotonic() + 5
+        while not pending and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        assert pending, "Review details did not load"
+        pending[0].continue_()
         page.locator("#openVersionModal").click()
         page.locator("#versionPickerNext").click()
         expect(page.locator("#versionPickerStatus")).to_contain_text("51–100")
@@ -68,6 +80,7 @@ def verify(client, base, library, chrome):
         query.fill("negative.cube")
         query.press("Enter")
         expect(page.locator("#versionPickerStatus")).to_contain_text("共 1 项")
+        assert not errors, errors
         assert len(request("GET", f"/api/assets/{asset['id']}")["versions"]) == 1
         page.locator("#versionModal [data-close]").first.click()
         page.locator("#applyLook").click()

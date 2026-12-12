@@ -4942,6 +4942,8 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
   pendingTagNames = new Set();
   state.currentAsset = null;
   state.currentVersionId = null;
+  $('#assetReviewModal').setAttribute('aria-busy', 'true');
+  $('#assetQc').replaceChildren();
   disposeReviewViewer();
   $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在读取素材…</div>';
   $('#reviewComments').replaceChildren();
@@ -4956,10 +4958,10 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     const requestedVersion = target.version || linkedComment?.version_id;
     if (requestedVersion && !asset.versions.some(item => item.id === requestedVersion)) throw new Error('这个素材版本已移除或你没有访问权限');
     if (linkedComment?.version_id && requestedVersion !== linkedComment.version_id) throw new Error('评论与素材版本不匹配');
-    if (!state.projectDetails || Number(state.projectDetails.project.id) !== Number(asset.project_id)) {
-      state.projectDetails = await api(`/api/projects/${asset.project_id}`);
-    }
+    const details = Number(state.projectDetails?.project.id) === Number(asset.project_id)
+      ? state.projectDetails : await api(`/api/projects/${asset.project_id}`);
     if (request !== assetReviewRequest || !$('#assetReviewModal').classList.contains('open')) return;
+    state.projectDetails = details;
     state.currentAsset = asset;
     $('#reviewProjectName').textContent = asset.project_name;
     $('#reviewAssetTitle').textContent = asset.title;
@@ -5005,10 +5007,12 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     $('#toggleAnchor').hidden = !canComment;
     $('#toggleDraw').hidden = !canComment;
     $('#clearDrawing').hidden = !canComment;
+    $('#assetReviewModal').removeAttribute('aria-busy');
     await loadReviewVersion(requestedVersion || asset.cover_version_id || asset.versions[0]?.id, linkedAnchor?.time_start ?? seekTime);
     if (request !== assetReviewRequest || state.currentAsset?.id !== asset.id) return;
     if (linkedComment) focusReviewComment(linkedComment);
     const qc = await api(`/api/assets/${asset.id}/qc`);
+    if (request !== assetReviewRequest || state.currentAsset !== asset) return;
     $('#assetQc').innerHTML = qc.checks.map(item => `<div class="qc-check ${esc(item.level)}"><i></i><div><b>${esc(item.name)}</b><span>${esc(item.detail)}</span></div></div>`).join('');
   } catch (error) {
     if (request !== assetReviewRequest) return;
@@ -7056,7 +7060,7 @@ document.addEventListener('click', async event => {
     {version:Number(review.dataset.reviewVersion) || null, comment:Number(review.dataset.reviewCommentId) || null});
   if (event.target.closest('#closeAssetReview')) return closeReview();
   if (event.target.closest('#compareVersions')) return toggleVersionCompare();
-  if (event.target.closest('#openVersionModal')) return openVersionForm(state.currentAsset.id);
+  if (event.target.closest('#openVersionModal') && state.currentAsset) return openVersionForm(state.currentAsset.id);
   if (event.target.closest('#applyLook')) {
     const form = $('#lookForm');
     lookPickerSession = { asset: state.currentAsset, versionId: state.currentVersionId };
