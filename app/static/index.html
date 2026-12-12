@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=126">
+  <link rel="stylesheet" href="/assets/styles.css?v=127">
 </head>
 <body>
   <div class="app-shell">
@@ -796,7 +796,7 @@
   <div class="modal" role="dialog" aria-modal="true" id="shareCloudModal"><div class="modal-card">
     <button class="modal-close" data-close aria-label="关闭">×</button><h2>云端视频缓存</h2>
     <form id="shareCloudForm"><label>播放画质<select name="quality"><option value="">关闭云缓存</option><option value="480p">480p · 省流</option><option value="720p">720p · 流畅</option></select></label>
-    <p class="hint">保存后会准备这个链接的已生成视频代理。客户地址保持原样。</p><button class="primary">保存</button></form>
+    <p class="hint">保存后自动生成缺少的代理，再上传所选画质。原客户链接仍有效。</p><button class="primary">保存</button></form>
   </div></div>
   <div class="modal" role="dialog" aria-modal="true" id="shareModal"><div class="modal-card wide-modal">
     <button class="modal-close" data-close aria-label="关闭">×</button>
@@ -831,7 +831,7 @@
       <label id="shareVersionPicker" hidden>指定交付版本<select name="version_id"></select></label>
       <label id="shareCloudSettings" hidden>云端视频缓存<select name="cloud_quality" disabled>
         <option value="">仅在 NAS 播放</option><option value="480p">缓存 480p 代理</option><option value="720p">缓存 720p 代理</option>
-      </select><small>会上传选定画质的代理到配置的对象存储。请先生成代理。</small></label>
+      </select><small>自动准备并上传所选画质的代理。原片留在 NAS。</small></label>
       <label>客户访问地址<input name="share_origin" type="url" maxlength="512" placeholder="https://review.example.com"></label>
       <div class="access-address-help"><p class="hint" data-access-hint role="status"></p><a data-access-check target="_blank" rel="noopener noreferrer">打开访问检查页 ↗</a><p class="hint">复制的链接和二维码使用此地址。检查页不含分享令牌；分享创建后，还需用客户网络验证预览和权限。</p></div>
       <fieldset class="share-brand-fields"><legend>客户页品牌</legend>
@@ -926,6 +926,6 @@
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
 <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=126"></script>
+  <script src="/assets/app.js?v=127"></script>
 </body>
 </html>

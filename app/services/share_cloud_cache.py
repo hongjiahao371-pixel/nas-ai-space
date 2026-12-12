@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+import subprocess
 from threading import RLock
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
@@ -14,8 +15,9 @@ import httpx
 
 from app.config import Settings
 from app.database import Database
-from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path
-from app.services.share_watermarks import render_watermark, watermark_copy, watermark_ready
+from app.services.proxy import LOW_BITRATE_PROFILES, generate_proxy, low_bitrate_path, usable_proxy
+from app.services.scanner import indexed_source_path
+from app.services.share_watermarks import render_watermark, watermark_copy
 from app.services.workspaces import WorkspaceService, shared_versions
 
 
@@ -143,6 +145,39 @@ class ShareCloudCache:
             raise ValueError("缓存配置已更新")
         return share
 
+    def _rendition(self, share: dict, version: dict, file: dict, quality: str,
+                   progress: Callable[[float, str], None], cancelled: Callable[[], bool]) -> tuple[Path, str]:
+        indexed_source_path(self.settings, file)
+        if share["options"].get("file_watermark"):
+            copy = watermark_copy(self.database, self.settings, share, version)
+            if not copy:
+                raise ValueError("水印副本无法生成")
+            render_watermark(copy, cancelled, settings=self.settings, ensure_quality=quality)
+            return low_bitrate_path(copy.destination, quality), copy.key
+        result = generate_proxy(
+            self.database, self.settings, version["id"], progress, cancelled,
+            f"{file['size']}:{file['mtime_ns']}", ensure_quality=quality,
+        )
+        return low_bitrate_path(Path(result["proxy_path"]), quality), ""
+
+    def _still_shared(self, share_id: int, revision: str, version: dict, file: dict) -> bool:
+        # A long render may overlap a folder move, source rescan or cover change.
+        share = self._share(share_id, revision)
+        asset = self.workspaces.asset_detail(version["asset_id"])
+        if not asset or not self.workspaces.share_allows_asset(share, asset["id"]):
+            return False
+        if not any(v["id"] == version["id"] and v["file_id"] == file["id"]
+                   for v in shared_versions(asset, share)):
+            return False
+        current = self.database.get_file(file["id"])
+        if not current or any(current[k] != file[k] for k in ("path", "size", "mtime_ns")):
+            return False
+        try:
+            indexed_source_path(self.settings, current)
+        except (OSError, ValueError):
+            return False
+        return True
+
     def prepare(
         self, share_id: int, progress: Callable[[float, str], None], cancelled: Callable[[], bool],
         expected_revision: str | None = None,
@@ -178,16 +213,28 @@ class ShareCloudCache:
                     raise InterruptedError
                 if version["kind"] != "video":
                     continue
-                recipe = ""
-                base = version["proxy_path"]
-                if share["options"].get("file_watermark"):
-                    copy = watermark_copy(self.database, self.settings, share, version)
-                    if copy and not watermark_ready(copy):
-                        render_watermark(copy, cancelled, settings=self.settings)
-                    base = str(copy.destination) if copy else ""
-                    recipe = copy.key if copy else ""
-                path = low_bitrate_path(Path(base), quality) if base else None
-                if not path or not path.is_file():
+                file = self.database.get_file(version["file_id"]) if version.get("file_id") else None
+                if not file or file["status"] == "missing":
+                    missing += 1
+                    continue
+                try:
+                    count = len(assets["items"])
+                    path, recipe = self._rendition(
+                        share, version, file, quality,
+                        lambda pct, message: progress((index + pct * .85) / count, f"{index+1}/{count} · {message}"),
+                        cancelled,
+                    )
+                    if not usable_proxy(path):
+                        raise ValueError("未生成可播放的代理")
+                except InterruptedError:
+                    raise
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, IndexError):
+                    logger.warning("无法生成云缓存视频，分享 %s，版本 %s", share_id, version["id"])
+                    missing += 1
+                    continue
+                if cancelled():
+                    raise InterruptedError
+                if not self._still_shared(share_id, revision, version, file):
                     missing += 1
                     continue
                 size, fingerprint = self._fingerprint(path)
@@ -207,10 +254,20 @@ class ShareCloudCache:
                         if not privacy_checked:
                             self._check_bucket()
                             privacy_checked = True
+                        if cancelled():
+                            raise InterruptedError
+                        if not self._still_shared(share_id, revision, version, file):
+                            missing += 1
+                            continue
                         object_key = self._upload(version["id"], quality, path, recipe or fingerprint, size, fingerprint)
                         uploaded += 1
                     else:
                         object_key = object_row["object_key"]
+                    if cancelled():
+                        raise InterruptedError
+                    if not self._still_shared(share_id, revision, version, file):
+                        missing += 1
+                        continue
                     with self.database.transaction() as connection:
                         self._check_link_revision(connection, share_id, revision, quality)
                         if not connection.execute(
@@ -227,7 +284,9 @@ class ShareCloudCache:
                     covered += 1
             progress((index + 1) / len(assets["items"]), f"已检查 {index + 1} 项，云缓存已就绪 {covered} 个视频")
         if not covered:
-            raise ValueError("找不到可缓存的视频代理，请先在项目审阅中生成该版本的代理")
+            if missing:
+                raise ValueError("视频暂时无法缓存，请检查原件、可用空间和分享范围后刷新缓存")
+            raise ValueError("当前分享范围内没有可缓存的视频")
         with self._lock, self.database.transaction() as connection:
             self._check_link_revision(connection, share_id, revision, quality)
             connection.executemany(
