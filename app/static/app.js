@@ -251,6 +251,10 @@ function openModal(modal) {
 
 function closeModal(modal) {
   if (!modal?.classList.contains('open')) return;
+  if (modal.id === 'lookModal') {
+    lookPickerRequest++;
+    lookPickerSession = null;
+  }
   if (modal.id === 'shareModal') {
     clearTimeout(shareAssetTimer);
     shareAssetRequest++;
@@ -267,6 +271,8 @@ function closeModal(modal) {
     $('#filePreview').innerHTML = '';
   }
   if (modal.id === 'assetReviewModal') {
+    closeModal($('#lookModal'));
+    lookWatchRequest++;
     assetReviewRequest += 1;
     closeReviewTagPicker();
     $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
@@ -4312,7 +4318,8 @@ function updateReviewActions(version) {
   const lookButton = $('#applyLook');
   lookButton.hidden = !canEdit || !['image', 'video'].includes(version.kind);
   lookButton.disabled = version.look_status === 'processing';
-  lookButton.textContent = version.look_status === 'processing' ? 'LUT 生成中' : 'LUT 预览';
+  lookButton.textContent = version.look_status === 'processing' ? 'LUT 生成中'
+    : version.look_status === 'error' ? '重试 LUT 预览' : 'LUT 预览';
   $('#compareVersions').hidden = (state.currentAsset?.versions?.length || 0) < 2;
   $('#compareVersions').textContent = state.versionCompare ? '退出对比' : '版本对比';
 }
@@ -4423,8 +4430,11 @@ async function loadReviewVersion(versionId, seekTime = null) {
   state.versionCompare = false;
   versionCompareRequest += 1;
   $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
+  if (versionChanged || !version.look_path) state.lookPreviewEnabled = false;
   updateReviewActions(version);
-  if (!version.look_path) state.lookPreviewEnabled = false;
+  renderLookToggle(version);
+  lookWatchRequest++;
+  if (version.look_status === 'processing') watchReviewLook(asset, version.id);
   if (versionChanged) {
     state.annotationStrokes = [];
     state.reviewAnchor = null;
@@ -4517,9 +4527,51 @@ async function loadReviewVersion(versionId, seekTime = null) {
     $('#reviewCanvas').innerHTML = `<div class="empty-state"><b>素材暂时无法预览</b><p>${esc(error.message)}</p></div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>`;
   }
   if (!current()) return;
+  renderReviewComments();
+}
+
+function renderLookToggle(version) {
   $('#toggleLookPreview').hidden = !version.look_path;
   $('#toggleLookPreview').textContent = state.lookPreviewEnabled ? '查看原片' : `查看 ${version.look_name || 'LUT'}`;
-  renderReviewComments();
+}
+
+let lookWatchRequest = 0;
+async function watchReviewLook(asset, versionId) {
+  const request = ++lookWatchRequest;
+  const current = () => request === lookWatchRequest && state.currentAsset === asset &&
+    state.currentVersionId === versionId && $('#assetReviewModal').classList.contains('open');
+  let errors = 0;
+  for (let attempt = 0; current(); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(1000 + 500 * attempt, 10000)));
+    if (!current()) return;
+    let refreshed;
+    try {
+      refreshed = await api(`/api/assets/${asset.id}`);
+    } catch (error) {
+      if (!current()) return;
+      if (++errors < 3) continue;
+      toast('无法读取 LUT 进度，请重新打开素材查看', true);
+      return;
+    }
+    if (!current()) return;
+    errors = 0;
+    const latest = refreshed.versions.find(item => item.id === versionId);
+    const version = asset.versions.find(item => item.id === versionId);
+    if (!latest || !version) return;
+    if (latest.look_status === 'processing') continue;
+    for (const key of ['look_status', 'look_path', 'look_name', 'look_error']) version[key] = latest[key];
+    updateReviewActions(version);
+    renderLookToggle(version);
+    if (version.look_status === 'ready') {
+      if (state.lookPreviewEnabled && !state.versionCompare) {
+        await loadReviewVersion(versionId, reviewMedia()?.currentTime ?? null);
+      }
+      toast('LUT 预览已生成');
+    } else {
+      toast(version.look_status === 'error' ? 'LUT 预览失败，请检查调色表后重试' : 'LUT 预览已取消', true);
+    }
+    return;
+  }
 }
 
 const reviewTagPicker = $('#reviewTagPicker');
@@ -5018,18 +5070,45 @@ async function loadVersionPickerResults(query = '') {
   finally { if (request === versionPickerRequest) results.removeAttribute('aria-busy'); }
 }
 
-async function loadLookPickerResults(query = '') {
+const LOOK_PAGE_SIZE = 50;
+let lookPickerRequest = 0;
+let lookPickerSession = null;
+let lookPickerOffset = 0;
+let lookPickerQuery = '';
+
+async function loadLookPickerResults(query = '', offset = 0) {
+  const request = ++lookPickerRequest;
+  const form = $('#lookForm');
+  const results = $('#lookPickerResults');
+  const previous = $('#lookPrevious');
+  const next = $('#lookNext');
+  const status = $('#lookPageStatus');
+  lookPickerQuery = query;
+  lookPickerOffset = offset;
+  previous.hidden = next.hidden = true;
+  status.textContent = '正在查找 LUT…';
+  results.replaceChildren();
   try {
-    const data = await api('/api/files?limit=200&sort=newest');
-    const normalized = query.trim().toLocaleLowerCase('zh-CN');
-    const items = (data.items || []).filter(item => (
-      ['.cube', '.3dl', '.look', '.lut'].includes(String(item.extension || '').toLowerCase())
-      && (!normalized || `${item.name} ${item.relative_path || ''}`.toLocaleLowerCase('zh-CN').includes(normalized))
-    ));
-    $('#lookPickerResults').innerHTML = items.length
-      ? items.map(item => `<article class="asset-picker-row"><span class="lut-file-icon">LUT</span><div><b>${esc(item.name)}</b><small>${esc(item.relative_path || item.path || '')} · ${fmtBytes(item.size)}</small></div><button class="secondary" type="button" data-look-file="${item.id}" data-look-name="${esc(item.name)}">选择</button></article>`).join('')
-      : '<div class="empty-state compact"><b>没有找到受支持的 LUT</b><p>可先上传 LUT 文件，再回到这里选择。</p></div>';
-  } catch (error) { toast(error.message, true); }
+    const params = new URLSearchParams({ q: query, limit: LOOK_PAGE_SIZE, offset });
+    const data = await api(`/api/look-files?${params}`);
+    if (request !== lookPickerRequest) return;
+    if (offset && offset >= data.total) {
+      return loadLookPickerResults(query, Math.max(0, Math.ceil(data.total / LOOK_PAGE_SIZE) - 1) * LOOK_PAGE_SIZE);
+    }
+    const selected = form.elements.lut_file_id.value;
+    results.innerHTML = data.items.map(item => {
+      const path = `${item.library_name} / ${item.relative_path || item.name}`;
+      const active = String(item.id) === selected;
+      return `<article class="asset-picker-row"><span class="lut-file-icon">LUT</span><div><b>${esc(item.name)}</b><small>${esc(path)} · ${fmtBytes(item.size)}</small></div><button class="${active ? 'primary' : 'secondary'}" type="button" aria-pressed="${active}" data-look-file="${item.id}" data-look-name="${esc(path)}">${active ? '已选择' : '选择'}</button></article>`;
+    }).join('');
+    results.scrollTop = 0;
+    previous.hidden = offset === 0;
+    next.hidden = offset + data.items.length >= data.total;
+    status.textContent = data.total ? `第 ${fmtCount(offset + 1)}–${fmtCount(offset + data.items.length)} 项，共 ${fmtCount(data.total)} 项`
+      : query ? '没有匹配的 LUT 文件' : '可访问的媒体库中暂无 LUT 文件';
+  } catch (error) {
+    if (request === lookPickerRequest) status.textContent = `读取失败，请重新搜索。 ${error.message}`;
+  }
 }
 
 function getShareFolderPaths(folders) {
@@ -6746,7 +6825,9 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#openVersionModal')) return openVersionForm(state.currentAsset.id);
   if (event.target.closest('#applyLook')) {
     const form = $('#lookForm');
+    lookPickerSession = { asset: state.currentAsset, versionId: state.currentVersionId };
     form.reset();
+    form.querySelector('button.primary:not([data-look-file])').disabled = false;
     form.elements.lut_file_id.value = '';
     $('#lookFileSelection').textContent = '尚未选择 LUT';
     openModal($('#lookModal'));
@@ -6754,7 +6835,7 @@ document.addEventListener('click', async event => {
   }
   if (event.target.closest('#toggleLookPreview') && state.currentVersionId) {
     state.lookPreviewEnabled = !state.lookPreviewEnabled;
-    return loadReviewVersion(state.currentVersionId);
+    return loadReviewVersion(state.currentVersionId, reviewMedia()?.currentTime ?? null);
   }
   const versionFile = event.target.closest('[data-version-file]');
   if (versionFile) {
@@ -6776,6 +6857,7 @@ document.addEventListener('click', async event => {
     $('#lookForm').elements.lut_file_id.value = lookFile.dataset.lookFile;
     $('#lookFileSelection').innerHTML = `<b>已选择</b><span>${esc(lookFile.dataset.lookName)}</span>`;
     $$('#lookPickerResults [data-look-file]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button === lookFile));
       button.classList.toggle('primary', button === lookFile);
       button.classList.toggle('secondary', button !== lookFile);
       button.textContent = button === lookFile ? '已选择' : '选择';
@@ -8138,24 +8220,48 @@ $('#searchLookFiles').addEventListener('click', () => {
   loadLookPickerResults($('#lookForm').elements.file_query.value.trim());
 });
 
+$('#lookForm [name=file_query]').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    loadLookPickerResults(event.currentTarget.value.trim());
+  }
+});
+$('#lookPrevious').addEventListener('click', () => loadLookPickerResults(lookPickerQuery, Math.max(0, lookPickerOffset - LOOK_PAGE_SIZE)));
+$('#lookNext').addEventListener('click', () => loadLookPickerResults(lookPickerQuery, lookPickerOffset + LOOK_PAGE_SIZE));
+
 $('#lookForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
-  if (!form.elements.lut_file_id.value || !state.currentVersionId) return toast('请先选择 LUT 文件', true);
+  const session = lookPickerSession;
+  const submit = form.querySelector('button.primary:not([data-look-file])');
+  if (!session || submit.disabled) return;
+  const { asset, versionId } = session;
+  const current = () => lookPickerSession === session && state.currentAsset === asset && state.currentVersionId === versionId;
+  if (!current() || !asset || !versionId) return toast('请重新打开要处理的版本', true);
+  if (!form.elements.lut_file_id.value) return toast('请先选择 LUT 文件', true);
+  submit.disabled = true;
   try {
-    const result = await api(`/api/asset-versions/${state.currentVersionId}/look-preview`, {
+    const result = await api(`/api/asset-versions/${versionId}/look-preview`, {
       method: 'POST',
       body: JSON.stringify({ lut_file_id: Number(form.elements.lut_file_id.value) }),
     });
-    closeModal($('#lookModal'));
-    toast(result.existing ? '该版本的 LUT 任务正在运行' : 'LUT 预览已加入硬件加速队列');
-    const version = state.currentAsset.versions.find(item => Number(item.id) === Number(state.currentVersionId));
+    if (state.currentAsset !== asset || state.currentVersionId !== versionId) return;
+    if (current()) {
+      closeModal($('#lookModal'));
+      toast(result.existing ? '该版本的 LUT 任务正在运行' : 'LUT 预览已加入队列');
+    }
+    const version = asset.versions.find(item => item.id === versionId);
     if (version) {
       version.look_status = 'processing';
       updateReviewActions(version);
+      watchReviewLook(asset, versionId);
     }
     await loadTasks(true);
-  } catch (error) { toast(error.message, true); }
+  } catch (error) {
+    if (current()) toast(error.message, true);
+  } finally {
+    if (current()) submit.disabled = false;
+  }
 });
 
 $('#shareForm').addEventListener('submit', async event => {

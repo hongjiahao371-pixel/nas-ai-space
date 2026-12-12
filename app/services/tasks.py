@@ -222,6 +222,10 @@ class TaskManager:
                 if not task or task["cancel_requested"]:
                     self.database.mark_task_cancelled(task_id)
                     continue
+                # Cancelling a pending look and immediately retrying can leave
+                # two copies of its queue entry with the same task id.
+                if task["type"] == "generate_look_preview" and task["status"] != "pending":
+                    continue
                 self.database.start_task(task_id)
                 task_started = True
                 self.running_workers += 1
@@ -375,6 +379,8 @@ class TaskManager:
                         int(task["payload"]["lut_file_id"]),
                         lambda value, text: self.database.update_task(task_id, value, text),
                         lambda: self.database.is_task_cancelled(task_id),
+                        task["payload"].get("source_revision"),
+                        task["payload"].get("lut_revision"),
                     )
                     message = f"LUT 预览已生成：{result['look_name']}"
                 elif task["type"] == "share_cloud_cache":

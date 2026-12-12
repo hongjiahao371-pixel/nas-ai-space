@@ -1,11 +1,12 @@
 # Seek 功能对照
 
-本表最近一次补充核对为 2026-12-04。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.2 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
+本表最近一次补充核对为 2026-12-12。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.2 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| LUT 应用与预览 | 候选版可按文件名、目录和媒体库搜索授权范围内的调色表 | Chromium 和 Firefox 已验证 55 份调色表分页、图片与视频套用、切换后保留播放位置。[逐项验收](ACCEPTANCE-lut-picker.md) |
 | 单素材分享与指定版本 | 创建客户链接时可在整个项目搜索或翻页，保留选定素材与交付版本 | 两种浏览器实测 217 项项目、同名文件和旧版交付；独立 v1.14.5 项目升级与回退后两条外链均指向原指定版。[逐项记录](ACCEPTANCE-share-asset-picker.md) |
 | 多文件夹组合分享 | 同一条客户链接可包含多个目录、子目录和单独选择的素材，可只交付目录 | Chromium 和 Firefox 在独立服务实测移入、移出、原件下载和链接关闭。交付列表会显示选择的范围。[逐项记录](ACCEPTANCE-folder-shares.md) |
 | 定时与增量备份 | 候选支持按执行日、时区、当天首次时间、间隔和结束时间备份，可沿用旧部署设置或单独关闭自动备份 | Chromium 和 Firefox 已按实际时钟连续备份并在时段结束后停止。同分钟重启无重复，索引离线恢复后可补齐当次双索引包。[计划设置](RECOVERY.md#设置每周备份计划) · [增量保存](RECOVERY.md#启用增量备份) |

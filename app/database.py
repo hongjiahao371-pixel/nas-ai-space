@@ -945,6 +945,9 @@ class Database:
             connection.executescript(SCHEMA)
             columns = {row[1] for row in connection.execute("PRAGMA table_info(files)").fetchall()}
             migrations = {
+                "extension": "ALTER TABLE files ADD COLUMN extension TEXT NOT NULL DEFAULT ''",
+                "name": "ALTER TABLE files ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+                "relative_path": "ALTER TABLE files ADD COLUMN relative_path TEXT NOT NULL DEFAULT ''",
                 "scan_token": "ALTER TABLE files ADD COLUMN scan_token TEXT NOT NULL DEFAULT ''",
                 "captured_at": "ALTER TABLE files ADD COLUMN captured_at TEXT",
                 "latitude": "ALTER TABLE files ADD COLUMN latitude REAL",
@@ -972,6 +975,17 @@ class Database:
             for column, statement in migrations.items():
                 if column not in columns:
                     connection.execute(statement)
+            # Early catalogs stored only the full path. Never expose it in picker results.
+            if not {"name", "extension", "relative_path"}.issubset(columns):
+                for row in connection.execute("SELECT id, path FROM files WHERE path IS NOT NULL"):
+                    path = Path(row["path"])
+                    connection.execute(
+                        """UPDATE files SET name=COALESCE(NULLIF(name,''),?),
+                           extension=COALESCE(NULLIF(extension,''),?),
+                           relative_path=COALESCE(NULLIF(relative_path,''),?) WHERE id=?""",
+                        (path.name, path.suffix.lower(), path.name, row["id"]),
+                    )
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_files_extension_library ON files(extension COLLATE NOCASE, library_id)")
             task_columns = {row[1] for row in connection.execute("PRAGMA table_info(tasks)").fetchall()}
             if "user_id" not in task_columns:
                 connection.execute("ALTER TABLE tasks ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
