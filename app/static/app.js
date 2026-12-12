@@ -256,9 +256,16 @@ function closeModal(modal) {
     lookPickerRequest++;
     lookPickerSession = null;
   }
-  if (modal.id === 'watermarkModal') stopWatermarkProgress($('#deliveryWatermarkProgress'));
+  if (modal.id === 'watermarkModal') stopDeliveryProgress($('#deliveryWatermarkProgress'));
+  if (modal.id === 'shareCloudModal') {
+    cloudEditorSession++;
+    stopDeliveryProgress($('#deliveryCloudProgress'));
+    const row = $(`[data-edit-share-cloud="${$('#shareCloudForm').dataset.share}"]`, $('#deliveryList'));
+    if (row?.dataset.cloudQuality) cloudRows.observe(row);
+  }
   if (modal.id === 'shareModal') {
-    stopWatermarkProgress($('#shareWatermarkProgress'));
+    stopDeliveryProgress($('#shareWatermarkProgress'));
+    stopDeliveryProgress($('#shareCloudProgress'));
     sharePopupSession++;
     clearTimeout(shareAssetTimer);
     shareAssetRequest++;
@@ -3771,18 +3778,18 @@ function deliveryScopeLabel(link) {
 }
 
 let sharePopupSession = 0;
-const watermarkSessions = new WeakMap();
+const deliverySessions = new WeakMap();
 
-function stopWatermarkProgress(panel) {
-  clearTimeout(watermarkSessions.get(panel)?.timer);
-  watermarkSessions.delete(panel);
+function stopDeliveryProgress(panel) {
+  clearTimeout(deliverySessions.get(panel)?.timer);
+  deliverySessions.delete(panel);
 }
 
 function showWatermarkProgress(panel, shareId) {
-  stopWatermarkProgress(panel);
+  stopDeliveryProgress(panel);
   const session = {};
-  watermarkSessions.set(panel, session);
-  const current = () => watermarkSessions.get(panel) === session;
+  deliverySessions.set(panel, session);
+  const current = () => deliverySessions.get(panel) === session;
   const path = `/api/shares/${shareId}/watermarks`;
   panel.hidden = false;
   panel.innerHTML = `<div role="status">正在读取水印进度…</div>
@@ -3847,13 +3854,115 @@ function showWatermarkProgress(panel, shareId) {
   return update();
 }
 
+// Recheck visible rows even after reload or a folder move, without polling
+// every historical share. The open settings panel takes over from its row.
+const cloudRows = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (!target.isConnected) continue;
+    const id = target.dataset.editShareCloud;
+    const editing = $('#shareCloudModal').classList.contains('open') && $('#shareCloudForm').dataset.share === id;
+    if (!isIntersecting || editing) stopDeliveryProgress(target);
+    else observeCloudProgress(id);
+  }
+}) : {
+  observe: button => observeCloudProgress(button.dataset.editShareCloud),
+  unobserve() {},
+  disconnect() {},
+};
+let cloudEditorSession = 0;
+let deliveriesRequest = 0;
+
+function cloudSettingsButton(item) {
+  if (!item.enabled || !item.cloud_configured || (item.expires_at && Date.parse(item.expires_at) <= Date.now())) return '';
+  const label = item.cloud_quality ? `${item.cloud_quality} 云缓存 · 查询中` : '配置云缓存';
+  return `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}"
+    data-watermark-resolution="${esc(item.watermark_resolution || '')}">${esc(label)}</button>`;
+}
+
+function observeCloudProgress(shareId, panel = null) {
+  const id = String(shareId);
+  const row = () => $(`[data-edit-share-cloud="${id}"]`, $('#deliveryList'));
+  const target = panel || row();
+  if (!target) return;
+  stopDeliveryProgress(target);
+  const session = {};
+  deliverySessions.set(target, session);
+  const current = () => deliverySessions.get(target) === session && target.isConnected &&
+    (panel || $('#view-deliveries').classList.contains('active'));
+  const path = `/api/shares/${id}/cloud-cache`;
+  if (panel) {
+    panel.hidden = false;
+    panel.innerHTML = `<div role="status">正在读取云缓存进度…</div>
+      <progress aria-label="云缓存进度" max="1"></progress><div class="watermark-details"></div>
+      <div class="watermark-tools"><button type="button" class="secondary" data-retry-cloud hidden>补齐云缓存</button>
+      <button type="button" class="secondary" data-reload-cloud disabled>刷新进度</button></div>`;
+  }
+  const status = panel && $('[role=status]', panel);
+  const details = panel && $('.watermark-details', panel);
+  const bar = panel && $('progress', panel);
+  const retry = panel && $('[data-retry-cloud]', panel);
+  const refresh = panel && $('[data-reload-cloud]', panel);
+  async function update(restart = false) {
+    if (!current() || session.busy) return;
+    session.busy = true;
+    clearTimeout(session.timer);
+    if (panel) retry.disabled = refresh.disabled = true;
+    try {
+      if (restart) {
+        status.textContent = '正在安排云缓存任务…';
+        await api(path, {method: 'POST'});
+        if (!current()) return;
+      }
+      const {quality, total, ready, active, status: state, progress} = await api(path);
+      if (!current()) return;
+      const complete = total > 0 && ready === total;
+      const preparing = state === 'queued' ? '等待处理' : '准备中';
+      const button = row();
+      if (button) {
+        button.dataset.cloudQuality = quality;
+        const count = !total ? '暂无视频' : complete ? `${ready} 个就绪` : `${ready} / ${total} 就绪`;
+        button.textContent = `${quality} 云缓存 · ${active ? preparing : count}`;
+      }
+      if (panel) {
+        const title = active ? `云缓存${preparing}` : !total ? '暂无可缓存的视频' : complete ? '云缓存已就绪'
+          : state === 'cancelled' ? '云缓存任务已取消' : state === 'failed' ? '云缓存未完成' : '部分视频尚未缓存';
+        status.textContent = `${title} · ${quality} · ${ready} / ${total}`;
+        bar.hidden = !total;
+        bar.value = progress;
+        details.textContent = active ? '客户可以先从 NAS 播放可用的视频。' : !total ? '请检查分享范围和交付版本。'
+          : complete ? '客户将优先从云端播放。' : '请检查原片、可用空间和对象存储设置后重试。';
+        retry.hidden = active || !total || complete;
+        retry.textContent = state === 'failed' || state === 'cancelled' ? '重试云缓存' : '补齐云缓存';
+      }
+      if (active) session.timer = setTimeout(() => update(), 2000);
+    } catch (error) {
+      if (!current()) return;
+      if (panel) {
+        status.textContent = error.message;
+        details.textContent = '';
+        bar.hidden = retry.hidden = true;
+      } else target.textContent = '云缓存 · 点击查看进度';
+    } finally {
+      session.busy = false;
+      if (panel) retry.disabled = refresh.disabled = false;
+    }
+  }
+  if (panel) {
+    retry.onclick = () => update(true);
+    refresh.onclick = () => update();
+  }
+  return update();
+}
+
 async function loadDeliveries() {
+  const request = ++deliveriesRequest;
   try {
     const projects = state.projects.length ? state.projects : await loadProjects(true);
     const groups = await Promise.all(projects.map(async project => {
       const detail = await api(`/api/projects/${project.id}`);
       return { project, shares: (detail.shares || []).map(share => ({...share, cloud_configured: detail.cloud_video_cache})) };
     }));
+    if (request !== deliveriesRequest) return;
     const shares = groups.flatMap(group => group.shares.map(item => ({ ...item, project: group.project })));
     $('#deliverySummary').innerHTML = [
       statsCard('分享链接', fmtCount(shares.length), `${fmtCount(shares.filter(item => item.enabled).length)} 个正在生效`, 'files'),
@@ -3861,9 +3970,13 @@ async function loadDeliveries() {
       statsCard('访问码保护', fmtCount(shares.filter(item => item.access_code_required).length), '外部访问二次校验', 'check'),
       statsCard('最近访问', fmtCount(shares.filter(item => item.last_access_at).length), '仅记录访问时间，不跟踪访客', 'activity'),
     ].join('');
+    cloudRows.disconnect();
     $('#deliveryList').innerHTML = shares.length
-      ? shares.map(item => `<article class="delivery-row"><span>${icon('files')}</span><div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${esc(deliveryScopeLabel(item))} · ${item.expires_at ? `有效期至 ${fmtDate(item.expires_at)}` : '长期有效'}${item.watermark_resolution ? ` · 带水印视频最高 ${esc(item.watermark_resolution)}` : ''}</small></div><div class="delivery-actions"><span class="user-state ${item.enabled ? 'enabled' : ''}">${item.enabled ? '已启用' : '已关闭'}</span>${item.enabled && item.file_watermark && (!item.expires_at || Date.parse(item.expires_at) > Date.now()) ? `<button class="secondary" data-delivery-watermark="${item.id}">水印进度</button>` : ''}${item.enabled && item.cloud_configured ? `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}" data-watermark-resolution="${esc(item.watermark_resolution || '')}">${item.cloud_quality ? `${esc(item.cloud_quality)} 云缓存 · ${item.cloud_ready || 0} 个就绪` : '配置云缓存'}</button>` : ''}<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button><button class="secondary" data-open-project-delivery="${item.project_id}">管理</button></div></article>`).join('')
+      ? shares.map(item => `<article class="delivery-row"><span>${icon('files')}</span><div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${esc(deliveryScopeLabel(item))} · ${item.expires_at ? `有效期至 ${fmtDate(item.expires_at)}` : '长期有效'}${item.watermark_resolution ? ` · 带水印视频最高 ${esc(item.watermark_resolution)}` : ''}</small></div><div class="delivery-actions"><span class="user-state ${item.enabled ? 'enabled' : ''}">${item.enabled ? '已启用' : '已关闭'}</span>${item.enabled && item.file_watermark && (!item.expires_at || Date.parse(item.expires_at) > Date.now()) ? `<button class="secondary" data-delivery-watermark="${item.id}">水印进度</button>` : ''}${cloudSettingsButton(item)}<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button><button class="secondary" data-open-project-delivery="${item.project_id}">管理</button></div></article>`).join('')
       : '<div class="empty-state"><b>还没有外部分享</b><p>进入项目后创建带权限和水印的审阅链接。</p></div>';
+    for (const button of $$('[data-edit-share-cloud]', $('#deliveryList'))) {
+      if (button.dataset.cloudQuality) cloudRows.observe(button);
+    }
   } catch (error) { toast(error.message, true); }
 }
 
@@ -3887,19 +4000,30 @@ $('#cloudRetentionForm').addEventListener('submit', async event => {
   } catch (error) { toast(error.message, true); }
 });
 
+function updateCloudSettingsHint() {
+  $('#cloudSettingsHint').textContent = $('#shareCloudForm').elements.quality.value
+    ? '保存后自动生成缺少的代理，再上传所选画质。原客户链接仍有效。'
+    : '关闭后将从 NAS 播放。已签发的云端播放地址最多还可使用 5 分钟。';
+}
+
+$('#shareCloudForm select').addEventListener('change', updateCloudSettingsHint);
 $('#shareCloudForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = $('button.primary', form);
+  const id = form.dataset.share;
+  const session = cloudEditorSession;
   button.disabled = true;
   try {
-    const result = await api(`/api/shares/${form.dataset.share}/cloud-cache`,
+    const result = await api(`/api/shares/${id}/cloud-cache`,
       {method: 'PUT', body: JSON.stringify({quality: form.elements.quality.value})});
+    if (session !== cloudEditorSession) return loadDeliveries();
+    button.disabled = false;
     closeModal($('#shareCloudModal'));
-    toast(result.task_id ? '已开始准备云缓存，可在任务中心查看进度' : '已关闭此链接的云缓存');
+    toast(result.task_id ? '正在准备云缓存，完成后将自动更新' : '已关闭此链接的云缓存');
     await loadDeliveries();
-  } catch (error) { toast(error.message, true); }
-  finally { button.disabled = false; }
+  } catch (error) { if (session === cloudEditorSession) toast(error.message, true); }
+  finally { if (session === cloudEditorSession) button.disabled = false; }
 });
 
 function reviewFrameRate() {
@@ -5527,6 +5651,7 @@ async function openShareCreator(assetId = '', scope = '') {
     sharePopupSession++;
     $('#shareForm button.primary').disabled = false;
     $('#shareWatermarkProgress').hidden = true;
+    $('#shareCloudProgress').hidden = true;
     $('#shareCreated').hidden = true;
     openModal($('#shareModal'));
     if (fields.scope.value === 'asset') loadShareAssetPage();
@@ -7283,7 +7408,9 @@ document.addEventListener('click', async event => {
     const enabled = toggleDelivery.dataset.deliveryEnabled !== '1';
     if (!enabled && !await openDialog({
       title: '关闭客户链接',
-      body: '客户将无法继续访问这个链接。没有其他链接使用的缓存将按闲置策略处理。',
+      body: $('.delivery-actions [data-edit-share-cloud]', toggleDelivery.closest('.delivery-row'))?.dataset.cloudQuality
+        ? '客户将无法继续访问分享。已签发的云端播放地址最多还可使用 5 分钟。没有其他链接使用的缓存将按闲置策略处理。'
+        : '客户将无法继续访问这个链接。',
       confirmText: '关闭链接',
     })) return;
     toggleDelivery.disabled = true;
@@ -7298,9 +7425,17 @@ document.addEventListener('click', async event => {
   const editCloud = event.target.closest('[data-edit-share-cloud]');
   if (editCloud) {
     const form = $('#shareCloudForm');
+    cloudEditorSession++;
     form.dataset.share = editCloud.dataset.editShareCloud;
     form.elements.quality.querySelector('[value="720p"]').disabled = editCloud.dataset.watermarkResolution === '480p';
     form.elements.quality.value = editCloud.dataset.cloudQuality || '';
+    $('button.primary', form).disabled = false;
+    updateCloudSettingsHint();
+    cloudRows.unobserve(editCloud);
+    stopDeliveryProgress(editCloud);
+    const panel = $('#deliveryCloudProgress');
+    panel.hidden = !form.elements.quality.value;
+    if (!panel.hidden) observeCloudProgress(form.dataset.share, panel);
     return openModal($('#shareCloudModal'));
   }
   if (event.target.closest('#manageReviewVersions') && state.currentAsset) {
@@ -8584,7 +8719,7 @@ $('#shareForm').addEventListener('submit', async event => {
     });
     if (session !== sharePopupSession) return;
     const panel = $('#shareWatermarkProgress');
-    stopWatermarkProgress(panel);
+    stopDeliveryProgress(panel);
     panel.hidden = !share.file_watermark;
     $('#copyShareLink').disabled = Boolean(share.file_watermark);
     $('#shareCreated input').value = share.public_url || new URL(share.url, location.origin).href;
@@ -8597,7 +8732,11 @@ $('#shareForm').addEventListener('submit', async event => {
     }
     $('#shareCreated').hidden = false;
     if (share.file_watermark) showWatermarkProgress(panel, share.id);
-    (share.file_watermark ? panel : $('#shareCreated')).scrollIntoView({ block: 'nearest' });
+    const cloud = $('#shareCloudProgress');
+    stopDeliveryProgress(cloud);
+    cloud.hidden = !data.get('cloud_quality');
+    if (!cloud.hidden) observeCloudProgress(share.id, cloud);
+    (share.file_watermark ? panel : cloud.hidden ? $('#shareCreated') : cloud).scrollIntoView({ block: 'nearest' });
     if (share.cloud_task_failed) toast('分享已创建，云缓存未开始。可到交付页面重试。', true);
     else if (share.watermark_task_failed) toast('链接已创建，请在水印进度中重新生成。', true);
     else toast(share.cloud_task_id ? '分享已创建，正在准备云缓存' : '安全分享已创建');

@@ -4048,6 +4048,18 @@ async def refresh_share_watermarks(share_id: int, principal: Auth) -> dict[str, 
     return {"task_id": task_id, "existing": existing}
 
 
+@app.get("/api/shares/{share_id}/cloud-cache")
+def share_cloud_cache_progress(share_id: int, principal: Auth) -> dict[str, Any]:
+    share = state.workspaces.share(share_id)
+    if not share:
+        raise HTTPException(status_code=404, detail="分享不存在")
+    _project_context(share["project_id"], principal, MANAGE_ROLES)
+    try:
+        return state.tasks.share_cloud_cache.progress(share_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.put("/api/shares/{share_id}/cloud-cache")
 async def configure_share_cloud_cache(
     share_id: int, payload: ShareCloudUpdate, principal: Auth, background: BackgroundTasks,

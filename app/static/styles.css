@@ -160,7 +160,7 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-body { min-width: 320px; }
+body { min-width: min(320px, 100%); }
 button, input, textarea { font: inherit; }
 button { color: inherit; }
 button, input, textarea { -webkit-tap-highlight-color: transparent; }

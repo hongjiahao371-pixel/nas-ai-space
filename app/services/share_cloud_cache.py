@@ -138,12 +138,85 @@ class ShareCloudCache:
         share = self.workspaces.share(share_id)
         if not share or not share["enabled"]:
             raise ValueError("分享已关闭")
-        if share.get("expires_at") and datetime.fromisoformat(share["expires_at"]) <= datetime.now(timezone.utc):
-            raise ValueError("分享已过期")
+        if share.get("expires_at"):
+            try:
+                expires = datetime.fromisoformat(share["expires_at"]).astimezone(timezone.utc)
+            except ValueError:
+                raise ValueError("分享有效期无效") from None
+            if expires <= datetime.now(timezone.utc):
+                raise ValueError("分享已过期")
         share["options"] = self.workspaces.share_options(share_id)
         if revision is not None and str(share["options"].get("cloud_revision") or "") != revision:
             raise ValueError("缓存配置已更新")
         return share
+
+    def _cached_version(self, share: dict, version: dict, quality: str, logo: str) -> bool:
+        """Check the same rendition and object identity as customer playback, without rendering or signing."""
+        if not version["path"] or version["status"] == "missing":
+            return False
+        try:
+            indexed_source_path(self.settings, version)
+        except (OSError, ValueError):
+            return False
+        recipe = ""
+        if share["options"].get("file_watermark"):
+            copy = watermark_copy(self.database, self.settings, share, version,
+                                  source=Path(version["path"]), logo=logo)
+            if not copy:
+                return False
+            base, recipe = copy.destination, copy.key
+        else:
+            base = Path(version["proxy_path"] or "")
+        if not usable_proxy(base):
+            return False
+        path = low_bitrate_path(base, quality)
+        return usable_proxy(path) and bool(self.object_for(share["id"], version["id"], quality, path, recipe))
+
+    def progress(self, share_id: int) -> dict:
+        if not self.configured:
+            raise ValueError("管理员尚未配置对象存储")
+        share = self._share(share_id)
+        options = share["options"]
+        quality = options.get("cloud_quality")
+        if quality not in LOW_BITRATE_PROFILES or share["can_view_versions"]:
+            raise ValueError("此链接未启用有效的视频云缓存")
+        page = self.workspaces.list_assets(
+            share["project_id"], **self.workspaces.share_asset_filters(share), limit=MAX_ASSETS + 1,
+        )
+        if page["total"] > MAX_ASSETS:
+            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材，请缩小分享范围")
+        # The cache supports only the current or a single pinned version.
+        # Avoid loading full histories, comment bodies, or media metadata.
+        selected = {item["id"]: options.get("version_id") or item["version_id"] for item in page["items"]}
+        rows = self.database.fetchall(
+            f"""SELECT av.id, av.asset_id, av.file_id, av.kind, av.proxy_path, f.path, f.status, f.size, f.mtime_ns
+                FROM asset_versions av LEFT JOIN files f ON f.id=av.file_id
+                WHERE av.id IN ({','.join('?' for _ in selected)}) AND av.archived_at IS NULL AND av.kind='video'""",
+            list(selected.values()),
+        ) if selected else []
+        videos = [v for v in rows if selected.get(v["asset_id"]) == v["id"]]
+        logo = self.workspaces.share_logo(share_id) if options.get("watermark_logo") else ""
+        ready = sum(self._cached_version(share, version, quality, logo) for version in videos)
+        task = self.database.fetchone(
+            """SELECT status, progress FROM tasks
+               WHERE type='share_cloud_cache' AND json_valid(payload_json)
+                 AND json_extract(payload_json,'$.share_id')=?
+                 AND coalesce(json_extract(payload_json,'$.revision'),'')=?
+               ORDER BY (status='running') DESC, (status='pending') DESC,
+                        coalesce(finished_at,created_at) DESC, id DESC LIMIT 1""",
+            (share_id, str(options.get("cloud_revision") or "")),
+        )
+        status = task["status"] if task else "idle"
+        if status == "pending":
+            status = "queued"
+        elif status not in {"running", "completed", "failed", "cancelled"}:
+            status = "idle"
+        active = status in {"queued", "running"}
+        fraction = ready / len(videos) if videos else 0
+        if active:
+            fraction = task["progress"]
+        return {"quality": quality, "total": len(videos), "ready": ready, "active": active,
+                "status": status, "progress": max(0, min(1, fraction))}
 
     def _rendition(self, share: dict, version: dict, file: dict, quality: str,
                    progress: Callable[[float, str], None], cancelled: Callable[[], bool]) -> tuple[Path, str]:
