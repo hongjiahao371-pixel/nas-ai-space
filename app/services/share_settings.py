@@ -16,11 +16,19 @@ from app.services.share_cloud_cache import MAX_ASSETS
 from app.services.workspaces import WorkspaceService, _share_token_digest, share_expires_in_ms, share_folder_paths, share_is_active
 
 
+class VisitorPermissions(BaseModel, extra="forbid"):
+    can_comment: StrictBool
+    can_download: StrictBool
+    visible_fields: list[Literal["description", "status", "rating", "tags", "metadata"]] = Field(max_length=5)
+    editable_fields: list[Literal["description", "status", "rating"]] = Field(max_length=3)
+
+
 class ShareSettingsPatch(BaseModel, extra="forbid"):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     name: str | None = Field(default=None, min_length=1, max_length=120)
     layout: Literal["list", "grid"] | None = None
     sort: Literal["updated", "name"] | None = None
+    permissions: VisitorPermissions | None = None
     watermark_text: str | None = Field(default=None, max_length=100)
     watermark_position: Literal["auto", "tl", "tc", "tr", "cl", "cc", "cr", "bl", "bc", "br"] | None = None
 
@@ -175,6 +183,25 @@ def change_share_settings(workspaces: WorkspaceService, project_id: int, share_i
         for key in ("layout", "sort"):
             if key in fields:
                 options[key] = fields[key]
+        rights = payload.permissions
+        if rights:
+            if not share_is_active(share):
+                raise HTTPException(409, "仅可调整生效中链接的访客权限")
+            visible, editable = set(rights.visible_fields), set(rights.editable_fields)
+            if (len(visible) != len(rights.visible_fields) or len(editable) != len(rights.editable_fields)
+                    or not editable <= visible):
+                raise HTTPException(422, "字段不能重复，可编辑字段必须对访客可见")
+            # Legacy shares expose additional metadata. A comment-only change
+            # must not silently alter the presentation of those links.
+            previous = set(options.get("visible_fields", ["description", "rating", "status", "metadata"]))
+            if (visible != previous or editable != set(options.get("editable_fields", []))
+                    or rights.can_comment != share["can_comment"] or rights.can_download != share["can_download"]):
+                options["permission_revision"] = secrets.token_hex(16)
+                if visible != previous:
+                    options["visible_fields"] = rights.visible_fields
+                options["editable_fields"] = rights.editable_fields
+                conn.execute("UPDATE share_links SET can_comment=?,can_download=? WHERE id=?",
+                             (rights.can_comment, rights.can_download, share_id))
         conn.execute("UPDATE share_links SET name=?,watermark_text=? WHERE id=?", (name, text, share_id))
         conn.execute(
             """INSERT INTO share_options(share_id, options_json) VALUES (?,?)

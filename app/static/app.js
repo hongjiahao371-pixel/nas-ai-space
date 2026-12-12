@@ -4340,11 +4340,62 @@ function resetDeliverySettings() {
   $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
 }
 
+const deliveryFieldNames = {description: '描述', status: '流程状态', rating: '评级', tags: '项目标签', metadata: '文件信息'};
+const deliveryFieldLevel = (item, key) => item.editable_fields.includes(key) ? 'edit'
+  : item.visible_fields.includes(key) ? 'view' : 'hide';
+
+function renderDeliveryRights(item) {
+  const group = $('#deliveryRights');
+  group.hidden = group.disabled = !item.active;
+  const fields = deliverySettingsForm.elements;
+  fields.can_comment.checked = item.can_comment;
+  fields.can_download.checked = item.can_download;
+  $('#deliveryDownloadLabel').textContent = item.file_watermark ? '允许下载带水印副本' : '允许下载原文件';
+  $('#deliveryDownloadHint').textContent = item.file_watermark
+    ? '访客只能取得带水印的素材副本。'
+    : '关闭下载后，直接播放的视频仍可能使用原文件。敏感素材建议新建带文件水印的链接。';
+  const list = $('#deliveryFieldAccess');
+  list.replaceChildren();
+  for (const [key, title] of Object.entries(deliveryFieldNames)) {
+    const label = document.createElement('label');
+    label.textContent = title;
+    const select = document.createElement('select');
+    select.name = 'access_' + key;
+    select.add(new Option('隐藏', 'hide'));
+    select.add(new Option('只读', 'view'));
+    if (['description', 'status', 'rating'].includes(key)) select.add(new Option('可编辑', 'edit'));
+    select.value = deliveryFieldLevel(item, key);
+    label.append(select);
+    list.append(label);
+  }
+}
+
+function deliveryRightsChanges(item, patch) {
+  const changes = [];
+  if (!item.active) return changes;
+  const fields = deliverySettingsForm.elements;
+  const permissions = {visible_fields: [], editable_fields: []};
+  for (const key of ['can_comment', 'can_download']) {
+    permissions[key] = fields[key].checked;
+    if (item[key] !== permissions[key]) {
+      const action = key === 'can_comment' ? '评论及附件上传' : item.file_watermark ? '下载水印副本' : '下载原文件';
+      changes.push((permissions[key] ? '允许' : '关闭') + action);
+    }
+  }
+  for (const [key, title] of Object.entries(deliveryFieldNames)) {
+    const select = fields['access_' + key];
+    if (select.value !== 'hide') permissions.visible_fields.push(key);
+    if (select.value === 'edit') permissions.editable_fields.push(key);
+    if (select.value !== deliveryFieldLevel(item, key)) changes.push(title + '改为' + select.selectedOptions[0].text);
+  }
+  if (changes.length) patch.permissions = permissions;
+  return changes;
+}
+
 function renderDeliverySettings(item, deadline) {
   resetDeliverySettings();
   const edit = deliveryEdit = {id: item.id, item, deadline};
-  const labels = {description: '描述', status: '流程状态', rating: '评级', tags: '项目标签', metadata: '文件信息'};
-  const names = fields => fields.map(key => labels[key]).filter(Boolean).join('、') || '无';
+  const names = fields => fields.map(key => deliveryFieldNames[key]).filter(Boolean).join('、') || '无';
   const versions = item.version_id ? (item.version_number ? '指定 V' + item.version_number : '指定版本不可用')
     : item.can_view_versions ? '含历史版本' : '仅当前版本';
   const access = [item.access_code_required ? '需访问码' : '无需访问码', item.can_comment ? '可评论' : '不可评论',
@@ -4365,6 +4416,7 @@ function renderDeliverySettings(item, deadline) {
   $('#deliverySettingsStatus').textContent = item.watermark_task_failed || item.cloud_task_failed
     ? '设置已保存，有任务未能启动，请检查水印进度和云缓存。' : '';
   deliverySettingsForm.hidden = false;
+  renderDeliveryRights(item);
   for (const key of ['name', 'layout', 'sort', 'watermark_text', 'watermark_position']) {
     deliverySettingsForm.elements[key].value = item[key] || '';
   }
@@ -4418,7 +4470,14 @@ deliverySettingsForm.onsubmit = async event => {
     const value = deliverySettingsForm.elements[key].value.trim();
     if (value !== item[key]) patch[key] = value;
   }
+  const rightsChanges = deliveryRightsChanges(item, patch);
   if (Object.keys(patch).length === 1) return toast('设置没有变化');
+  if (rightsChanges.length && !await confirmDialog({
+    title: '更新这条链接的访客权限？', confirmText: '确认更改',
+    body: rightsChanges.join('，') + '。原链接继续有效，访客需刷新页面。已取得的内容无法收回。'
+      + (item.cloud_quality ? '已签发的云端播放地址最多还能使用 5 分钟。' : ''),
+  })) return;
+  if (edit !== deliveryEdit) return;
   if (('watermark_text' in patch || 'watermark_position' in patch) && !await confirmDialog({
     title: '重新生成文件水印？', confirmText: '保存并重新生成',
     body: '原链接继续使用。新副本就绪前，访客暂时无法预览对应文件。已下载的文件无法收回。'
@@ -4431,7 +4490,7 @@ deliverySettingsForm.onsubmit = async event => {
     const updated = await api('/api/shares/' + item.id + '/settings', {method: 'PATCH', body: JSON.stringify(patch)});
     if (deliveryEdit === edit) {
       renderDeliverySettings(updated, Math.min(edit.deadline, deliveryDeadline(updated, sentAt)));
-      toast('已保存，原链接和访问权限不变');
+      toast(rightsChanges.length ? '权限已更新，请通知访客刷新原链接' : '已保存，原链接和访问权限不变');
     }
     await loadDeliveries();
   } catch (error) {
@@ -6313,6 +6372,7 @@ function updateShareOptions() {
   if (limited && fields.cloud_quality.value === '720p') fields.cloud_quality.value = '480p';
   fields.watermark_text.required = fields.file_watermark.checked && !fields.watermark_logo.checked;
   $('#shareDownloadLabel').textContent = fields.file_watermark.checked ? '允许下载带水印副本' : '允许下载原文件';
+  $('#sharePlaybackHint').hidden = fields.file_watermark.checked || fields.can_download.checked;
 }
 
 async function loadShareVersions(preferredId = '') {
@@ -6991,6 +7051,8 @@ async function guestRequest(url, {json, ...options}) {
     options.headers = {'Content-Type': 'application/json'};
     options.body = JSON.stringify(json);
   }
+  const permissions = state.publicShareData?.share.permission_revision;
+  if (permissions) options.headers = {...options.headers, 'X-Share-Permissions': permissions};
   const response = await fetch(url, {method: 'POST', ...options});
   if (revision !== publicShareRevision) return;
   const data = response.ok ? await response.json() : await response.json().catch(() => ({}));
@@ -7003,6 +7065,18 @@ async function guestRequest(url, {json, ...options}) {
   }
   if (response.status === 404 && data.detail === '分享不存在、已关闭或已过期') {
     return clearGuestView(data.detail);
+  }
+  if (response.status === 409 && data.detail === '访客权限已变更，请刷新分享页面') {
+    clearGuestView(data.detail);
+    clearTimeout(toast.timer);
+    $('#toast').className = 'toast';
+    const refresh = document.createElement('button');
+    refresh.className = 'primary';
+    refresh.dataset.refreshRights = '';
+    refresh.textContent = '刷新并查看';
+    refresh.onclick = () => location.reload();
+    $('#publicAssets [role=status]').append(refresh);
+    return;
   }
   if (!response.ok) {
     const error = new Error(data.detail || `请求失败 (${response.status})`);
@@ -9709,6 +9783,7 @@ $('#shareForm [name=asset_id]').addEventListener('change', () => {
   loadShareVersions();
 });
 $('#shareForm [name=file_watermark]').addEventListener('change', updateShareOptions);
+$('#shareForm [name=can_download]').addEventListener('change', updateShareOptions);
 $('#shareForm [name=watermark_resolution]').addEventListener('change', updateShareOptions);
 $('#shareForm [name=watermark_logo]').addEventListener('change', updateShareOptions);
 for (const input of $$('#shareForm [name=visible_fields]')) input.addEventListener('change', updateShareOptions);

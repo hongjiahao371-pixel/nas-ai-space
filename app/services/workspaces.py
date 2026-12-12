@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -51,6 +52,24 @@ def share_expires_in_ms(value: object, now: datetime | None = None) -> int | Non
 
 def share_is_active(share: dict[str, Any] | None) -> bool:
     return bool(share and share["enabled"] == 1 and share_expires_in_ms(share["expires_at"]) != 0)
+
+
+def _check_guest_write(connection: sqlite3.Connection, share: dict | None, fields: dict | None = None) -> None:
+    """Recheck guest rights inside the same write transaction, including slow uploads."""
+    if share is None:
+        return
+    row = connection.execute(
+        """SELECT s.enabled, s.expires_at, s.can_comment, o.options_json
+           FROM share_links s LEFT JOIN share_options o ON o.share_id=s.id
+           WHERE s.id=? AND s.token_hash=? AND s.project_id=?""",
+        (share["id"], share["token_hash"], share["project_id"]),
+    ).fetchone()
+    if not share_is_active(row):
+        raise ValueError("分享不存在、已关闭或已过期")
+    options = json.loads(row["options_json"] or "{}")
+    permitted = row["can_comment"] if fields is None else fields.keys() <= set(options.get("editable_fields", []))
+    if not permitted or options.get("permission_revision") != share["options"].get("permission_revision"):
+        raise ValueError("访客权限已变更，请刷新分享页面")
 
 
 def share_folder_paths(folders: dict) -> dict[int, str]:
@@ -1175,8 +1194,10 @@ class WorkspaceService:
         size_bytes: int,
         upload_key: str | None = None,
         content_hash: str | None = None,
+        *, guest_share: dict | None = None,
     ) -> dict[str, Any]:
         with self.database.transaction() as connection:
+            _check_guest_write(connection, guest_share)
             if upload_key:
                 previous = connection.execute(
                     """SELECT name, original_name, mime, size_bytes, content_hash FROM comment_attachments
@@ -1261,8 +1282,10 @@ class WorkspaceService:
     def delete_asset(self, asset_id: int) -> None:
         self.database.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
 
-    def edit_published_fields(self, project_id: int, asset_id: int, values: dict[str, Any]) -> None:
+    def edit_published_fields(self, project_id: int, asset_id: int, values: dict[str, Any],
+                              *, guest_share: dict | None = None) -> None:
         with self.database.transaction() as connection:
+            _check_guest_write(connection, guest_share, values)
             asset = connection.execute(
                 "SELECT description, status, rating FROM assets WHERE id = ? AND project_id = ?", (asset_id, project_id),
             ).fetchone()
@@ -1322,6 +1345,7 @@ class WorkspaceService:
         guest_name: str = "",
         review_session_id: int | None = None,
         parent_id: int | None = None,
+        *, guest_share: dict | None = None,
     ) -> dict[str, Any]:
         body = body.strip()
         if not body:
@@ -1341,6 +1365,7 @@ class WorkspaceService:
             raise ValueError("审阅会话不存在")
         now = utc_now()
         with self.database.transaction() as connection:
+            _check_guest_write(connection, guest_share)
             if parent_id is not None:
                 parent = connection.execute(
                     """SELECT version_id, review_session_id FROM review_comments

@@ -2473,6 +2473,13 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 #deliverySettingsSummary span { overflow-wrap: anywhere; }
 #deliverySettingsModal form, #deliverySettingsModal label, #deliverySettingsModal .form-grid { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 #deliverySettingsModal .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#deliveryRights { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+#deliveryRights legend { font-weight: 600; padding: 0 5px; }
+#deliveryRights p { color: var(--muted); font-size: var(--fs-sm); margin: 8px 0 0; line-height: 1.55; }
+#deliveryFieldAccess { display: grid; gap: 6px 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 198px), 1fr)); margin-top: 10px; }
+#publicAssets [data-refresh-rights] { margin-top: 16px; }
+#deliveryFieldAccess label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(105px, 42%); align-items: center; }
+#deliveryFieldAccess select { min-width: 0; width: 100%; padding-block: 6px; }
 #deliverySettingsModal [role=status]:not(:empty), #deliveryStampHint, #reloadDeliverySettings { margin-top: 10px; }
 #deliverySettingsStatus, #deliveryVerifyStatus, #removeDelivery { color: var(--danger); }
 #deliveryVerify, #removeDelivery { margin-top: 18px; }
