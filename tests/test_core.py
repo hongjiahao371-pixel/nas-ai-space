@@ -3516,6 +3516,40 @@ class APITests(unittest.TestCase):
                 self.assertEqual(self.client.get(url, params=invalid).status_code, 400)
                 self.assertEqual(self.client.post(folders_url, json={"name": "无效", "filters": invalid}).status_code, 400)
 
+    def test_project_media_picker_pages_match_authorized_files_only(self) -> None:
+        from app.security import hash_password, token_digest
+
+        root = SCAN_ROOT / f"picker-{time.time_ns()}"
+        root.mkdir()
+        library = state.database.create_library("素材挑选", str(root))
+        for i in range(4):
+            (root / f"Résumé 100%_{i}.txt").write_text("brief")
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        rows = state.database.fetchall("SELECT id FROM files WHERE library_id=? ORDER BY id DESC", (library["id"],))
+        state.database.execute("UPDATE files SET mtime_ns=10 WHERE library_id=?", (library["id"],))
+        state.database.execute("UPDATE files SET status='missing' WHERE id=?", (rows[0]["id"],))
+        member = state.database.create_user("picker-user", "剪辑", hash_password("fixture-only"), "member", [])
+        bearer = "media-picker-membership-test"
+        state.database.create_session(member["id"], token_digest(bearer),
+                                      (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        headers = {"Authorization": f"Bearer {bearer}"}
+
+        def search(**params):
+            response = self.client.get("/api/project-media", headers=headers, params=params)
+            self.assertEqual(response.status_code, 200)
+            return response.json()
+
+        self.assertEqual(search(file_id=rows[1]["id"]), {"items": [], "total": 0})
+        state.database.set_user(member["id"], "剪辑", "member", True, [library["id"]])
+        self.assertEqual(search(file_id=rows[0]["id"])["total"], 0)
+        self.assertEqual(search(q="素材挑选")["total"], 3)
+        self.assertEqual(search(q='"%_ OR *')["total"], 0)
+        first = search(q="re\u0301sume\u0301 100%_", limit=2)
+        second = search(q="re\u0301sume\u0301 100%_", offset=2, limit=2)
+        self.assertEqual([v["id"] for v in first["items"] + second["items"]], [row["id"] for row in rows[1:]])
+        self.assertEqual(search(offset=1200), {"items": [], "total": 3})
+        self.assertNotIn("path", first["items"][0])
+
     def test_lut_picker_filters_formats_before_paging_and_respects_library_access(self) -> None:
         from app.security import hash_password, token_digest
 
@@ -3761,6 +3795,54 @@ class APITests(unittest.TestCase):
         self.assertEqual([version["id"] for version in current["versions"]], desired)
         self.assertEqual(current["cover_version_id"], second)
         self.assertEqual(self.client.put(url, json={"version_ids": previous}).status_code, 200)
+
+    def test_brand_preview_static_gif_limits_and_share_snapshots(self) -> None:
+        import base64
+
+        url = "/api/branding/workspace"
+        preview = "/api/branding/preview"
+        original = state.database.get_setting("workspace_branding", {})
+        self.addCleanup(state.database.set_setting, "workspace_branding", original)
+        before = self.client.get(url).json()
+        project = state.workspaces.create_project("工作台标识", "", "#7c8cff", None)
+        links = f"/api/projects/{project['id']}/shares"
+        animation = io.BytesIO()
+        Image.new("RGB", (40, 32), "red").save(
+            animation, format="GIF", save_all=True,
+            append_images=[Image.new("RGB", (40, 32), "blue")], duration=50, loop=0,
+        )
+        gif = animation.getvalue().ljust(1024 * 1024, b"\0")
+        logo = base64.b64encode(gif).decode()
+        expected = self.client.post(preview, json={"logo": logo}).json()["logo"]
+        self.assertTrue(expected.startswith("data:image/png;base64,"))
+        with Image.open(io.BytesIO(base64.b64decode(expected.split(",")[1]))) as normalized:
+            self.assertEqual(normalized.n_frames, 1)
+            self.assertEqual(normalized.getpixel((3, 3)), (255, 0, 0, 255))
+        self.assertEqual(self.client.get(url).json(), before)
+        for fmt in ("JPEG", "WEBP", "PNG"):
+            sample = io.BytesIO()
+            Image.new("RGB", (28, 36), "green").save(sample, format=fmt)
+            encoded = base64.b64encode(sample.getvalue().ljust(1024 * 1024, b"\0")).decode()
+            normalized = self.client.post(preview, json={"logo": encoded}).json()["logo"]
+            self.assertTrue(normalized.startswith("data:image/png;base64,"))
+        oversized = io.BytesIO()
+        Image.new("RGB", (2000, 2001), "green").save(oversized, format="PNG")
+        for key, raw in (("logo", gif + b"0"), ("poster", animation.getvalue()), ("logo", b"not an image"),
+                         ("logo", oversized.getvalue()), ("poster", sample.getvalue().ljust(512 * 1024 + 1, b"\0"))):
+            payload = {key: base64.b64encode(raw).decode()}
+            self.assertEqual(self.client.post(preview, json=payload).status_code, 400)
+            self.assertEqual(self.client.put(url, json=payload).status_code, 400)
+        self.assertEqual(self.client.get(url).json(), before)
+        saved = self.client.put(url, json={"name": "新品牌", "logo": logo}).json()
+        self.assertEqual(saved["logo"], expected)
+        inherited = self.client.post(links, json={"name": "沿用工作台"}).json()
+        self.assertEqual(self.client.put(url, json={"logo": ""}).json()["logo"], "")
+        custom = self.client.post(links, json={"name": "单独设置", "brand_logo": logo}).json()
+        for link in (inherited, custom):
+            public = self.client.post(f"/api/public/shares/{link['token']}", json={}).json()
+            self.assertEqual(public["share"]["brand_logo"], expected)
+        too_large = base64.b64encode(gif + b"0").decode()
+        self.assertEqual(self.client.post(links, json={"name": "超限", "brand_logo": too_large}).status_code, 400)
 
     def test_share_can_pin_a_version_and_set_customer_branding(self) -> None:
         import base64

@@ -61,8 +61,10 @@ from app.services.watcher import LibraryWatcher
 from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
 from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
+from app.services.share_presentation import LOGO_LIMIT, POSTER_LIMIT
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
-from app.services.share_watermarks import WatermarkResolution, watermark_copy
+from app.services.share_watermarks import WatermarkResolution, active_watermark_share, watermark_ready, watermark_request
+from app.services.watermark_delivery import watermark_progress
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
 from app.services.project_colors import coverage as project_color_coverage
 from app.services.project_file_filters import ProjectFileFilters
@@ -379,11 +381,14 @@ class CommentResolve(BaseModel):
     resolved: bool = True
 
 
-class WorkspaceBrandingUpdate(BaseModel):
+class BrandingImages(BaseModel):
+    logo: Optional[str] = Field(default=None, max_length=4 * ((LOGO_LIMIT + 2) // 3))
+    poster: Optional[str] = Field(default=None, max_length=4 * ((POSTER_LIMIT + 2) // 3))
+
+
+class WorkspaceBrandingUpdate(BrandingImages):
     name: str = Field(default="NAS AI Space", min_length=1, max_length=100)
     color: str = Field(default="#7c8cff", pattern=r"^#[0-9a-fA-F]{6}$")
-    logo: Optional[str] = Field(default=None, max_length=699052)
-    poster: Optional[str] = Field(default=None, max_length=699052)
     share_origin: str = Field(default="", max_length=512)
     internal_watermark: str = Field(default="", max_length=100)
     watermark_resolution: WatermarkResolution | None = None
@@ -403,7 +408,7 @@ class ShareCreate(BaseModel):
     watermark_position: Literal["auto", "tl", "tc", "tr", "cl", "cc", "cr", "bl", "bc", "br"] = "auto"
     watermark_scale: int = Field(default=55, ge=12, le=70)
     brand_name: str = Field(default="NAS AI Space", max_length=100)
-    brand_logo: str = Field(default="", max_length=699052)
+    brand_logo: str = Field(default="", max_length=4 * ((LOGO_LIMIT + 2) // 3))
     use_default_logo: bool = True
     brand_color: str = Field(default="#7c8cff", pattern=r"^#[0-9a-fA-F]{6}$")
     share_origin: str = Field(default="", max_length=512)
@@ -1228,9 +1233,11 @@ def _public_asset_payload(
         cloud_recipe = ""
         preview_pages = 0
         if protected:
-            copy = watermark_copy(state.database, settings, share, version)
+            copy, recipe = watermark_request(
+                state.database, settings, share, version, Path(file["path"]),
+            ) if file else (None, "")
             watermark_status = "unavailable"
-            if copy and copy.destination.is_file():
+            if copy and watermark_ready(copy):
                 cloud_recipe = copy.key
                 media_path = download_path = str(copy.destination)
                 media_type = copy.mime
@@ -1247,16 +1254,16 @@ def _public_asset_payload(
                         watermark_status = "error"
                 else:
                     public_name = f"{Path(public_name).stem}-watermarked{copy.destination.suffix}"
-            elif copy is not None:
+            elif recipe:
                 task = state.database.fetchone(
                     """SELECT status FROM tasks WHERE type = 'share_watermark'
                        AND json_extract(payload_json, '$.share_id') = ? AND json_extract(payload_json, '$.version_id') = ?
                        AND json_extract(payload_json, '$.key') = ? ORDER BY id DESC LIMIT 1""",
-                    (share["id"], version["id"], copy.key),
+                    (share["id"], version["id"], recipe),
                 )
                 watermark_status = "error" if task and task["status"] in {"error", "cancelled", "failed"} else "pending"
                 if not task or task["status"] == "completed":
-                    copies.append((version["id"], copy.key))
+                    copies.append((version["id"], recipe))
         else:
             media_path = str(version.get("proxy_path") or "")
             if not media_path or not Path(media_path).is_file():
@@ -1785,21 +1792,32 @@ def workspace_branding(principal: Auth) -> dict[str, str]:
     return _workspace_branding()
 
 
+def _brand_images(payload: BrandingImages) -> dict[str, str]:
+    try:
+        return {key: normalize_share_logo(value, poster=key == "poster")
+                for key, value in (("logo", payload.logo), ("poster", payload.poster)) if value is not None}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/branding/preview")
+def preview_brand_images(payload: BrandingImages, principal: Auth) -> dict[str, str]:
+    _require_admin(principal)
+    return _brand_images(payload)
+
+
 @app.put("/api/branding/workspace")
 def update_workspace_branding(payload: WorkspaceBrandingUpdate, principal: Auth) -> dict[str, str]:
     _require_admin(principal)
     branding = _workspace_branding()
     try:
         origin = normalize_share_origin(payload.share_origin.strip()) if payload.share_origin.strip() else ""
-        if payload.logo is not None:
-            branding["logo"] = normalize_share_logo(payload.logo)
-        if payload.poster is not None:
-            branding["poster"] = normalize_share_logo(payload.poster, poster=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="请输入品牌名称")
+    branding.update(_brand_images(payload))
     branding.update(name=name, color=payload.color.lower(), share_origin=origin,
                     internal_watermark=" ".join(payload.internal_watermark.split()))
     if payload.watermark_resolution is not None:
@@ -3294,6 +3312,10 @@ def clear_editing_proxy(version_id: int, principal: Auth, profile: Literal["720p
     return result
 
 
+def _fold_picker_name(value: str) -> str:
+    return unicodedata.normalize("NFC", value).casefold()
+
+
 @app.get("/api/look-files")
 def list_look_files(
     principal: Auth,
@@ -3314,12 +3336,10 @@ def list_look_files(
         params.extend(allowed)
     with state.database.connect() as connection:
         if query := q.strip():
-            def folded(value: str) -> str:
-                return unicodedata.normalize("NFC", value).casefold()
-            connection.create_function("look_fold", 1, folded, deterministic=True)
+            connection.create_function("look_fold", 1, _fold_picker_name, deterministic=True)
             clauses.append("""(instr(look_fold(f.name), ?) OR instr(look_fold(COALESCE(f.relative_path,'')), ?)
                               OR instr(look_fold(l.name), ?))""")
-            params.extend([folded(query)] * 3)
+            params.extend([_fold_picker_name(query)] * 3)
         source = "FROM files f JOIN libraries l ON l.id = f.library_id WHERE " + " AND ".join(clauses)
         connection.execute("BEGIN")
         total = connection.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
@@ -3956,7 +3976,13 @@ async def _create_share_link(project_id: int, payload: ShareCreate, principal: d
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     _audit(principal, "share.create", "share", str(share["id"]), {"project_id": project_id})
-    result = {**share, "url": f"/share/{token}", "token": token}
+    result = {**share, "url": f"/share/{token}", "token": token, "file_watermark": payload.file_watermark}
+    if payload.file_watermark:
+        try:
+            result["watermark_task_id"], _ = await _submit_watermark_batch(share["id"], principal)
+        except Exception:
+            logger.warning("文件水印任务未能加入队列，分享已创建")
+            result["watermark_task_failed"] = True
     if origin:
         result["public_url"] = origin + result["url"]
         try:
@@ -3989,6 +4015,37 @@ def update_cloud_cache_settings(payload: ShareCacheRetention, principal: Auth, b
     _audit(principal, "share.cloud.retention", "workspace", "cloud-cache", {"idle_days": payload.idle_days})
     background.add_task(state.tasks.share_cloud_cache.purge)
     return state.tasks.share_cloud_cache.summary()
+
+
+def _managed_watermark_share(share_id: int, principal: dict[str, Any]) -> dict[str, Any]:
+    share = state.workspaces.share(share_id)
+    if not share:
+        raise HTTPException(status_code=404, detail="分享不存在")
+    _project_context(share["project_id"], principal, MANAGE_ROLES)
+    share["options"] = state.workspaces.share_options(share_id)
+    if not active_watermark_share(share):
+        raise HTTPException(status_code=409, detail="分享已关闭、已过期或未启用文件水印")
+    return share
+
+
+async def _submit_watermark_batch(share_id: int, principal: dict[str, Any]) -> tuple[int, bool]:
+    return await state.tasks.submit_unique(
+        "share_watermark_batch", {"share_id": share_id}, priority=3, user_id=principal.get("user_id"),
+    )
+
+
+@app.get("/api/shares/{share_id}/watermarks")
+def share_watermark_progress(share_id: int, principal: Auth) -> dict[str, Any]:
+    share = _managed_watermark_share(share_id, principal)
+    return watermark_progress(state.database, settings, share)
+
+
+@app.post("/api/shares/{share_id}/watermarks", status_code=202)
+async def refresh_share_watermarks(share_id: int, principal: Auth) -> dict[str, Any]:
+    _managed_watermark_share(share_id, principal)
+    task_id, existing = await _submit_watermark_batch(share_id, principal)
+    _audit(principal, "share.watermarks.refresh", "share", str(share_id), {"task_id": task_id})
+    return {"task_id": task_id, "existing": existing}
 
 
 @app.put("/api/shares/{share_id}/cloud-cache")
@@ -4116,10 +4173,13 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
     total = page["total"]
     copies: list[tuple[int, str]] = []
     preparation = {}
-    for item in page["items"]:
-        asset = state.workspaces.asset_detail(item["id"])
-        for version in _shared_versions(asset, share)[:24]:
-            preparation[version["id"]] = await _prepare_asset_preview(version, share.get("created_by"))
+    # Protected requests render a browser-compatible derivative, including
+    # document conversion. Don't enqueue a competing unprotected proxy.
+    if not protected:
+        for item in page["items"]:
+            asset = state.workspaces.asset_detail(item["id"])
+            for version in _shared_versions(asset, share)[:24]:
+                preparation[version["id"]] = await _prepare_asset_preview(version, share.get("created_by"))
     assets = await asyncio.to_thread(lambda: [_public_asset_payload(item["id"], share, copies) for item in page["items"]])
     for asset in assets:
         for version in asset["versions"]:
@@ -4127,13 +4187,8 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
                             if key == "preview_status"})
             if version.get("preview_status"):
                 version["media_url"] = ""
-                if protected:
-                    version["watermark_status"] = ""
     if copies and not state.tasks.quiescing:
-        ready_copies = [(version_id, key) for version_id, key in copies
-                        if not preparation.get(version_id, {}).get("preview_status")]
-        if ready_copies:
-            background.add_task(_queue_watermarks, share, ready_copies[:24])
+        background.add_task(_queue_watermarks, share, copies[:24])
     visible = share["options"].get("visible_fields")
     if visible is not None and "description" not in visible:
         share["project_description"] = ""
@@ -4784,6 +4839,51 @@ def list_files(
             item["favorite"] = state.database.is_favorite(user_id, int(item["id"]))
             item["tags"] = state.database.file_tag_names(user_id, int(item["id"]))
     return {"total": total["count"], "items": items}
+
+
+@app.get("/api/project-media")
+def project_media(
+    principal: Auth,
+    q: str = Query("", max_length=512),
+    file_id: Optional[int] = Query(None, ge=1),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    """Stable, compact library pages for project and version pickers."""
+    allowed = _library_ids(principal)
+    if allowed == []:
+        return {"items": [], "total": 0}
+    clauses, params = ["f.status <> 'missing'"], []
+    if allowed is not None:
+        clauses.append(f"f.library_id IN ({','.join('?' for _ in allowed)})")
+        params.extend(allowed)
+    if file_id is not None:
+        clauses.append("f.id=?")
+        params.append(file_id)
+    with state.database.connect() as connection:
+        if query := q.strip():
+            if "\0" in query:
+                raise HTTPException(status_code=400, detail="文件搜索词包含无效字符")
+            connection.create_function("media_fold", 1, _fold_picker_name, deterministic=True)
+            # Keep unindexed file names searchable and quote the FTS phrase.
+            # Trigram indices cannot resolve one- or two-character terms.
+            params.extend([_fold_picker_name(query)] * 2)
+            if len(query) >= 3:
+                content = "f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)"
+                params.append('{content caption} : "' + query.replace('"', '""') + '"')
+            else:
+                content = "(instr(lower(f.extracted_text), lower(?)) OR instr(lower(f.ai_caption), lower(?)) OR instr(lower(f.manual_caption), lower(?)))"
+                params.extend([query] * 3)
+            clauses.append(f"""(instr(media_fold(f.relative_path), ?) OR instr(media_fold(l.name), ?)
+                OR (f.id NOT IN (SELECT file_id FROM excluded_project_files) AND {content}))""")
+        source = "FROM files f JOIN libraries l ON l.id=f.library_id WHERE " + " AND ".join(clauses)
+        connection.execute("BEGIN")
+        total = connection.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
+        rows = connection.execute(
+            f"""SELECT f.id, f.name, f.relative_path, f.size, f.kind, f.mime_type, l.name AS library_name
+                {source} ORDER BY f.mtime_ns DESC, f.id DESC LIMIT ? OFFSET ?""", [*params, limit, offset],
+        ).fetchall()
+    return {"items": [dict(row) for row in rows], "total": total}
 
 
 @app.get("/api/timeline")

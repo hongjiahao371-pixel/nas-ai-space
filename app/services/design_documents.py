@@ -62,7 +62,13 @@ def _run(command, stage: Path, cancelled, stdout=None, seconds=120, *, max_outpu
                 time.sleep(.1)
         finally:
             if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    # On macOS the whole group can exit between poll and killpg.
+                    # Reap that child without masking an interruption or timeout.
+                    if process.poll() is None:
+                        process.kill()
                 process.wait(timeout=5)
         if process.returncode:
             raise ValueError("设计文档无法转换，请检查文件是否完整")

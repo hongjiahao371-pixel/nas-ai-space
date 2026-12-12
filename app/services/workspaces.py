@@ -1421,6 +1421,7 @@ class WorkspaceService:
                COALESCE(json_array_length(so.options_json, '$.asset_ids'), 0) AS selected_asset_count,
                pf.name AS folder_name, sf.name AS smart_folder_name,
                COALESCE(json_extract(so.options_json, '$.cloud_quality'), '') AS cloud_quality,
+               COALESCE(json_extract(so.options_json, '$.file_watermark'), 0) AS file_watermark,
                json_extract(so.options_json, '$.watermark_resolution') AS watermark_resolution,
                (SELECT count(*) FROM cloud_cache_links l JOIN cloud_cache_objects o USING(object_key)
                 WHERE l.share_id=sl.id AND o.ready=1 AND julianday(l.expires_at)>julianday('now')) AS cloud_ready,
