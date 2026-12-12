@@ -50,10 +50,9 @@ def plan_batch(database: Database, settings: Settings, payload: dict) -> tuple[l
     """Bound the queue even if a single asset has hundreds of historic versions."""
     workspaces = WorkspaceService(database)
     share_id = payload["share_id"]
-    share = workspaces.share(share_id)
+    share = workspaces.share(share_id, with_options=True)
     if not share:
         return [], None
-    share["options"] = workspaces.share_options(share_id)
     if not active_watermark_share(share):
         return [], None
     offset = payload.get("offset", 0)

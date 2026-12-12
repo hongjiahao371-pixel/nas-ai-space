@@ -6,6 +6,10 @@
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| [项目目录](https://help.fnnas.com/articles/v1/seek/seek-authorization) | 管理员建项目时直接选已授权目录，支持虚拟项目，项目文件夹显示完整层级 | 102 个目录翻页、选中后断开、同步与同名客户目录隔离均已测。[记录](ACCEPTANCE-project-workflow.md) |
+| [分享链接与二维码](https://help.fnnas.com/articles/v1/seek/seek-share) | 可核对范围与权限、改名、调整布局和排序、访客预览、关闭后删除 | 重做二维码须提供原链接。预览使用当前站点，异地连通性须另验。[记录](ACCEPTANCE-project-workflow.md) |
+| [资产水印](https://help.fnnas.com/articles/v1/seek/seek-asset-watermark) | 已启用文件水印的有效分享可调整文字和位置，自动重做副本与云缓存 | 已核对真实画面、凭证失效和另一条复用链接。不能收回已下载文件。[记录](ACCEPTANCE-project-workflow.md) |
+| [审阅](https://fnnas.com/seek)和[意见打印](https://help.fnnas.com/articles/v1/seek/seek-comment-import) | 访客逐帧核对、按时间定位外部意见。团队按筛选预览和打印 | 25 和 29.97 fps 视频、9 份打印 PDF 已测。帧率未知时提示估算。[记录](ACCEPTANCE-project-workflow.md) |
 | [客户链接到期](https://help.fnnas.com/articles/v1/seek/seek-share) | 服务器核对有效时间，页面自动更新，已过期不能重新启用 | 已测关闭与恢复、时钟偏差、旧凭证和窄屏。[记录](ACCEPTANCE-delivery-notifications.md) |
 | [项目权限](https://help.fnnas.com/articles/v1/seek/seek-project-permissions)和评论通知 | 列表、翻页、标已读和未读数都按当前授权过滤。新通知点击回到原评论版本和时间点 | 已测私有撤权、全员可见、管理员及新旧通知。旧通知无评论标识，仍按素材打开。[记录](ACCEPTANCE-delivery-notifications.md) |
 | 云端视频管理 | 列出当前私有存储下的缓存和引用，按视频核对、重传，清理无引用对象 | 本地私有 S3 服务和双浏览器验收。核对存在性与字节数，不校验内容哈希。[记录](ACCEPTANCE-cache-and-projects.md) |

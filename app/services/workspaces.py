@@ -53,6 +53,18 @@ def share_is_active(share: dict[str, Any] | None) -> bool:
     return bool(share and share["enabled"] == 1 and share_expires_in_ms(share["expires_at"]) != 0)
 
 
+def share_folder_path(folders: dict, folder_id: int) -> str | None:
+    """Names inside the current project only, never absolute storage paths."""
+    names, seen = [], set()
+    while folder_id is not None:
+        if folder_id not in folders or folder_id in seen:
+            return None
+        seen.add(folder_id)
+        names.append(folders[folder_id]["name"])
+        folder_id = folders[folder_id]["parent_id"]
+    return " / ".join(reversed(names))
+
+
 def shared_versions(asset: dict[str, Any], share: dict[str, Any]) -> list[dict[str, Any]]:
     versions = asset["versions"]
     pinned = share["options"].get("version_id")
@@ -195,6 +207,24 @@ class WorkspaceService:
             (project_id,),
         ) or {"all_members": 0, "exclude_ai": 0, "library_id": None, "directory": ""}
 
+    @staticmethod
+    def _project_library(connection, directory: Path) -> tuple[int, Path]:
+        """Reuse the closest enclosing library or register a new, non-overlapping root."""
+        libraries = connection.execute("SELECT id,path,enabled FROM libraries").fetchall()
+        candidates = [row for row in libraries if directory.is_relative_to(Path(row["path"]))]
+        if candidates:
+            picked = max(candidates, key=lambda row: len(Path(row["path"]).parts))
+            if not picked["enabled"]:
+                raise ValueError("所选目录的媒体库已停用")
+            return picked["id"], Path(picked["path"])
+        if any(Path(row["path"]).is_relative_to(directory) for row in libraries):
+            raise ValueError("请选中已有媒体库或它的子目录")
+        library_id = connection.execute(
+            "INSERT INTO libraries(name,path,created_at) VALUES(?,?,?)",
+            (directory.name or "项目目录", str(directory), utc_now()),
+        ).lastrowid
+        return library_id, directory
+
     def update_nas_settings(
         self, project_id: int, directory: Path | None, all_members: bool, exclude_ai: bool,
     ) -> int:
@@ -207,22 +237,7 @@ class WorkspaceService:
             ).fetchone()
             library_id = None
             if directory is not None:
-                libraries = connection.execute("SELECT id,path,enabled FROM libraries").fetchall()
-                candidates = [row for row in libraries if directory.is_relative_to(Path(row["path"]))]
-                if candidates:
-                    picked = max(candidates, key=lambda row: len(Path(row["path"]).parts))
-                    if not picked["enabled"]:
-                        raise ValueError("所选目录的媒体库已停用")
-                    library_id = picked["id"]
-                    library_root = Path(picked["path"])
-                else:
-                    if any(Path(row["path"]).is_relative_to(directory) for row in libraries):
-                        raise ValueError("请选中已有媒体库或它的子目录")
-                    library_id = connection.execute(
-                        "INSERT INTO libraries(name,path,created_at) VALUES(?,?,?)",
-                        (directory.name or "项目目录", str(directory), utc_now()),
-                    ).lastrowid
-                    library_root = directory
+                library_id, library_root = self._project_library(connection, directory)
                 old = Path(previous["directory"]) if previous and previous["directory"] else None
                 if old and previous["library_id"] and old != directory and not old.exists():
                     prefix = str(old).rstrip("/") + "/"
@@ -301,7 +316,7 @@ class WorkspaceService:
         description: str,
         color: str,
         user_id: int | None,
-        *, all_members: bool = False,
+        *, all_members: bool = False, directory: Path | None = None, exclude_ai: bool = False,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.database.transaction() as connection:
@@ -311,8 +326,17 @@ class WorkspaceService:
                 (name.strip(), description.strip(), color, user_id, user_id, now, now),
             )
             project_id = int(cursor.lastrowid)
-            if all_members:
-                connection.execute("INSERT INTO project_nas_settings(project_id, all_members) VALUES (?, 1)", (project_id,))
+            if directory is not None or all_members or exclude_ai:
+                library_id = None
+                if directory is not None:
+                    if not directory.is_dir() or directory.resolve() != directory:
+                        raise ValueError("目录已变更，请重新选择项目目录")
+                    library_id, _ = self._project_library(connection, directory)
+                connection.execute(
+                    """INSERT INTO project_nas_settings(project_id,all_members,exclude_ai,library_id,directory)
+                       VALUES (?,?,?,?,?)""",
+                    (project_id, int(all_members), int(exclude_ai), library_id, str(directory) if directory else ""),
+                )
             if user_id is not None:
                 connection.execute(
                     """INSERT INTO project_members(project_id, user_id, role, created_at)
@@ -1449,17 +1473,22 @@ class WorkspaceService:
             return False
         return bool(self.list_assets(share["project_id"], **(filters | {"asset_ids": [asset_id]}), limit=1)["total"])
 
-    def share(self, share_id: int) -> dict[str, Any] | None:
+    def share(self, share_id: int, *, with_options: bool = False) -> dict[str, Any] | None:
         row = self.database.fetchone(
             """SELECT sl.id, sl.project_id, sl.asset_id, sl.name, sl.expires_at,
                sl.can_download, sl.can_comment, sl.can_view_versions, sl.watermark_text,
                sl.brand_name, sl.enabled, sl.created_by, sl.created_at, sl.last_access_at,
-               p.name AS project_name, a.title AS asset_title,
+               p.name AS project_name, a.title AS asset_title, so.options_json,
                CASE WHEN sl.access_code_hash != '' THEN 1 ELSE 0 END AS access_code_required
                FROM share_links sl JOIN projects p ON p.id = sl.project_id
+               LEFT JOIN share_options so ON so.share_id=sl.id
                LEFT JOIN assets a ON a.id = sl.asset_id WHERE sl.id = ?""",
             (share_id,),
         )
+        if row:
+            options = row.pop("options_json")
+            if with_options:
+                row["options"] = json.loads(options or "{}")
         return row
 
     def list_shares(self, project_id: int) -> list[dict[str, Any]]:
@@ -1471,7 +1500,7 @@ class WorkspaceService:
                COALESCE(json_extract(so.options_json, '$.scope'), 'project') AS scope,
                COALESCE(json_array_length(so.options_json, '$.folder_ids'), 0) AS folder_count,
                COALESCE(json_array_length(so.options_json, '$.asset_ids'), 0) AS selected_asset_count,
-               pf.name AS folder_name, sf.name AS smart_folder_name,
+               pf.id AS scope_folder_id, sf.name AS smart_folder_name,
                COALESCE(json_extract(so.options_json, '$.cloud_quality'), '') AS cloud_quality,
                COALESCE(json_extract(so.options_json, '$.file_watermark'), 0) AS file_watermark,
                json_extract(so.options_json, '$.watermark_resolution') AS watermark_resolution,
@@ -1485,26 +1514,36 @@ class WorkspaceService:
                WHERE sl.project_id = ? ORDER BY sl.id DESC""",
             (project_id,),
         )
+        folders = {}
+        if any(row["scope_folder_id"] is not None for row in rows):
+            folders = {item["id"]: item for item in self.database.fetchall(
+                "SELECT id,parent_id,name FROM project_folders WHERE project_id=?", (project_id,),
+            )}
         now = datetime.now(timezone.utc)
         for row in rows:
+            folder_id = row.pop("scope_folder_id")
+            row["folder_name"] = share_folder_path(folders, folder_id) if folder_id is not None else None
             remaining = share_expires_in_ms(row["expires_at"], now)
             row.update(expired=remaining == 0, active=row["enabled"] == 1 and remaining != 0, expires_in_ms=remaining)
         return rows
 
     def share_by_token(self, token: str) -> dict[str, Any] | None:
+        # Read scope and protection in the same snapshot. A concurrent delete
+        # must never turn a disappearing options row into a whole-project link.
         row = self.database.fetchone(
             """SELECT sl.*, p.name AS project_name, p.description AS project_description,
-               a.title AS asset_title FROM share_links sl JOIN projects p ON p.id = sl.project_id
+               a.title AS asset_title, so.options_json FROM share_links sl JOIN projects p ON p.id = sl.project_id
+               LEFT JOIN share_options so ON so.share_id=sl.id
                LEFT JOIN assets a ON a.id = sl.asset_id
                WHERE sl.token_hash = ? AND sl.enabled = 1""",
             (_share_token_digest(token),),
         )
         if not share_is_active(row):
             return None
-        row["options"] = self.share_options(row["id"])
+        row["options"] = json.loads(row.pop("options_json") or "{}")
         self.database.execute(
-            "UPDATE share_links SET last_access_at = ? WHERE id = ?",
-            (utc_now(), row["id"]),
+            "UPDATE share_links SET last_access_at = ? WHERE id = ? AND token_hash=? AND enabled=1",
+            (utc_now(), row["id"], row["token_hash"]),
         )
         return row
 

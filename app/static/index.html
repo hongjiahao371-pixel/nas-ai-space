@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=132">
+  <link rel="stylesheet" href="/assets/styles.css?v=133">
 </head>
 <body>
   <div class="app-shell">
@@ -715,7 +715,32 @@
   <div class="modal" role="dialog" aria-modal="true" id="libraryModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">添加资料</span><h2>选择资料文件夹</h2><p>选择要搜索的文件夹。文件保持原位，首次扫描后会逐步准备AI检索。</p><div class="folder-picker"><div><button type="button" class="secondary" id="libraryFolderRoots">可用位置</button><button type="button" class="secondary" id="libraryFolderUp">上一级</button></div><p id="libraryFolderLocation">正在读取…</p><div id="libraryFolderList" class="folder-picker-list"></div><button type="button" class="secondary" id="libraryFolderMore" hidden>更多文件夹</button><button type="button" class="secondary" id="libraryFolderChoose">选择当前文件夹</button></div><form id="libraryForm"><label>显示名称<input name="name" required placeholder="例如：家庭相册"></label><label>所选文件夹<input id="librarySelectedFolder" readonly value="资料文件夹"></label><input name="path" type="hidden" value="/library"><button class="primary">添加并扫描</button></form><small>这里只显示安装时授权的目录。新增NAS位置请先通过安装配置挂载，再返回选择。</small></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="tokenModal"><div class="modal-card"><button class="modal-close" id="authCloseButton" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><div class="login-brand" id="loginBrand" hidden><img id="loginBrandPoster" alt="" hidden><div><img id="loginBrandLogo" alt="" hidden><b id="loginBrandName"></b></div></div><span class="eyebrow" id="authEyebrow">安全登录</span><h2 id="authTitle">连接私有空间</h2><p id="authDescription">使用管理员创建的本地账号，或输入系统 API Token。</p><form id="bootstrapForm" hidden><label>管理员用户名<input name="username" required maxlength="80" autocomplete="username" autofocus></label><label>显示名称<input name="display_name" required maxlength="80" value="系统管理员"></label><label>设置管理员密码<input name="password" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><label>确认管理员密码<input name="password_confirm" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><small class="form-hint">至少 8 位。该账号拥有系统、媒体库和用户管理权限。</small><button class="primary">完成设置并进入空间</button></form><form id="loginForm"><label>用户名<input name="username" required autocomplete="username"></label><label>密码<input name="password" type="password" required minlength="8" autocomplete="current-password"></label><button class="primary">登录</button></form><details id="tokenAdvanced"><summary>高级：系统集成令牌</summary><div class="modal-divider" id="tokenDivider"><span>或使用系统令牌</span></div><form id="tokenForm"><label>API Token<input name="token" type="password" autocomplete="current-password"></label><button class="secondary">保存系统令牌</button></form></details><button class="text-danger" id="logoutButton" hidden>退出当前登录</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="uploadModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M5 14v5h14v-5"/></svg></span><span class="eyebrow">独立写入空间</span><h2>上传到 NAS</h2><p>文件写入上传空间，不改动只读原相册</p><form id="uploadForm"><label class="file-drop"><span class="drop-title">选择文件</span><input name="files" type="file" multiple required><span id="uploadSelection">可一次选择多个文件</span></label><div class="upload-progress" id="uploadProgress" hidden><div><span>正在上传</span><b>0%</b></div><div class="progress"><span></span></div></div><button class="primary">开始上传</button></form></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="projectModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><path d="M4 6h6l2 2h8v11H4z"/></svg></span><span class="eyebrow">新建制作空间</span><h2>创建项目</h2><p>项目用于组织素材、版本、成员、审阅与交付，不会移动原始文件。</p><form id="projectForm"><label>项目名称<input name="name" required maxlength="120" placeholder="例如：夏季品牌宣传片"></label><label>项目说明<textarea name="description" rows="4" maxlength="4000" placeholder="目标、交付规格和时间要求"></textarea></label><label>识别颜色<input name="color" type="color" value="#7c8cff"></label><label id="projectCreateVisibility" class="check-row" hidden><input type="checkbox" name="all_members">允许所有已登录成员查看此项目</label><button class="primary">创建项目</button></form></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="projectModal" aria-labelledby="createProjectTitle">
+    <div class="modal-card wide-modal">
+      <button class="modal-close" data-close aria-label="关闭">×</button>
+      <span class="eyebrow">制作空间</span><h2 id="createProjectTitle">创建项目</h2>
+      <form id="projectForm">
+        <div class="project-create-title">
+          <label>项目名称<input name="name" required maxlength="120" placeholder="例如：夏季品牌宣传片"></label>
+          <label>识别颜色<input name="color" type="color" value="#7c8cff"></label>
+        </div>
+        <label>项目说明<textarea name="description" rows="2" maxlength="4000" placeholder="目标、交付规格和时间要求"></textarea></label>
+        <div id="projectCreateNas" hidden>
+          <label>NAS 目录（可选）<input name="directory" readonly placeholder="不关联目录，稍后添加素材"></label>
+          <div class="brand-settings-actions">
+            <button class="secondary" type="button" id="browseCreateNas">选择目录</button>
+            <button class="secondary" type="button" id="clearCreateNas" hidden>取消关联</button>
+          </div>
+          <p class="hint">关联后，进入项目点「同步目录」导入素材。原文件保留在 NAS 原位置。</p>
+          <div id="createNasSlot"></div>
+          <label class="check-row"><input type="checkbox" name="exclude_ai">从 AI 索引和 AI 搜索中排除本项目素材</label>
+          <label id="projectCreateVisibility" class="check-row"><input type="checkbox" name="all_members">允许所有已登录成员查看此项目</label>
+        </div>
+        <div id="projectCreateError" role="alert" hidden></div>
+        <button class="primary">创建项目</button>
+      </form>
+    </div>
+  </div>
   <div class="modal" role="dialog" aria-modal="true" id="folderModal"><div class="modal-card compact-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">项目结构</span><h2>新建文件夹</h2><form id="folderForm"><label>文件夹名称<input name="name" required maxlength="120"></label><label>上级文件夹<select name="parent_id"><option value="">项目根目录</option></select></label><button class="primary">创建</button></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="projectNasModal"><div class="modal-card wide-modal">
     <button class="modal-close" data-close aria-label="关闭">×</button><h2>项目与 NAS</h2>
@@ -723,8 +748,8 @@
       <label>关联的 NAS 目录<input name="directory" readonly placeholder="尚未关联"></label>
       <div class="brand-settings-actions"><button type="button" class="secondary" id="browseProjectNas">选择目录</button><button type="button" class="secondary" id="clearProjectNas">解除关联</button></div>
       <p class="hint" id="projectNasState"></p>
-      <div id="projectNasPicker" hidden><div class="brand-settings-actions"><button type="button" class="secondary" id="projectNasRoot">可用位置</button><button type="button" class="secondary" id="projectNasUp">上一级</button><button type="button" class="secondary" id="projectNasChoose">使用当前目录</button></div>
-      <p id="projectNasLocation"></p><div class="folder-picker-list" id="projectNasFolders"></div><button type="button" class="secondary" id="projectNasMore" hidden>加载更多目录</button></div>
+      <div id="projectNasSlot"><div id="projectNasPicker" hidden><div class="brand-settings-actions"><button type="button" class="secondary" id="projectNasRoot">可用位置</button><button type="button" class="secondary" id="projectNasUp">上一级</button><button type="button" class="secondary" id="projectNasChoose">使用当前目录</button></div>
+      <p id="projectNasLocation" role="status"></p><div class="folder-picker-list" id="projectNasFolders"></div><button type="button" class="secondary" id="projectNasMore" hidden>加载更多目录</button><button type="button" class="secondary" id="projectNasCancel">取消选择</button></div></div>
       <label class="check-row"><input name="all_members" type="checkbox">所有已登录成员可查看项目素材</label>
       <label class="check-row"><input name="exclude_ai" type="checkbox">从 AI 索引和 AI 搜索中排除本项目素材</label>
       <button class="primary">保存关联与权限</button>
@@ -822,6 +847,50 @@
       </div>
     </div>
   </div>
+  <div class="modal" role="dialog" aria-modal="true" id="deliverySettingsModal" aria-labelledby="deliverySettingsTitle">
+    <div class="modal-card wide-modal">
+      <button class="modal-close" data-close aria-label="关闭">×</button>
+      <h2 id="deliverySettingsTitle">分享设置</h2>
+      <div id="deliverySettingsSummary"></div>
+      <p role="status" id="deliverySettingsStatus"></p>
+      <button class="secondary" id="reloadDeliverySettings" hidden>重新读取设置</button>
+      <form id="deliverySettingsForm" hidden>
+        <label>分享名称<input name="name" maxlength="120" required></label>
+        <div class="form-grid">
+          <label>访客布局<select name="layout"><option value="list">逐项审阅</option><option value="grid">网格</option></select></label>
+          <label>素材排序<select name="sort"><option value="updated">最近更新</option><option value="name">素材名称</option></select></label>
+        </div>
+        <div id="deliveryStampFields" hidden>
+          <div class="form-grid">
+            <label>文件水印文字<input name="watermark_text" maxlength="100"></label>
+            <label>水印位置<select name="watermark_position"></select></label>
+          </div>
+          <p id="deliveryStampHint"></p>
+        </div>
+        <button class="primary">保存设置</button>
+      </form>
+      <div class="watermark-progress" id="settingsWatermarkProgress" hidden></div>
+      <details id="deliveryVerify" hidden>
+        <summary>预览、复制链接与下载二维码</summary>
+        <form id="deliveryVerifyForm" autocomplete="off">
+          <p>请粘贴当时保存的分享链接。系统只保存校验值，无法找回原链接。遗失时请关闭原链接并重新创建。</p>
+          <label>原分享链接<input type="url" required name="original" maxlength="768" placeholder="https://review.example.com/share/…" spellcheck="false" autocomplete="off"></label>
+          <label>客户访问地址<input type="url" name="share_origin" maxlength="512" required></label>
+          <div class="access-address-help"><p data-access-hint role="status"></p><a data-access-check target="_blank" rel="noopener noreferrer">打开访问检查页 ↗</a></div>
+          <p id="deliveryOriginWarning" hidden>客户访问地址与原链接不同。请确认新地址指向此工作台，原链接仍然有效。</p>
+          <p>访客预览在当前站点打开，仍需遵守原访问权限。</p>
+          <button class="secondary">核对链接并生成二维码</button>
+          <p role="status" id="deliveryVerifyStatus"></p>
+        </form>
+        <div class="share-created" id="deliveryVerified" hidden>
+          <label>客户链接<input readonly autocomplete="off"></label>
+          <div class="share-result-actions"><button class="secondary" id="copyVerifiedLink">复制链接</button><a class="secondary" target="_blank" rel="noopener noreferrer" data-preview>访客预览 ↗</a></div>
+          <div class="share-qr"><img alt="客户分享二维码"><a class="secondary" download="客户分享二维码.png">下载二维码</a></div>
+        </div>
+      </details>
+      <button type="button" class="secondary" id="removeDelivery" hidden>永久删除已关闭的链接</button>
+    </div>
+  </div>
   <div class="modal" role="dialog" aria-modal="true" id="cloudInventoryModal" aria-labelledby="cloudInventoryTitle">
     <div class="modal-card wide-modal">
       <button type="button" class="modal-close" data-close aria-label="关闭">×</button>
@@ -908,7 +977,7 @@
         <label class="check-row"><input name="visible_fields" value="status" type="checkbox">流程状态</label>
         <label class="check-row"><input name="visible_fields" value="rating" type="checkbox">评级</label>
         <label class="check-row"><input name="visible_fields" value="tags" type="checkbox">项目标签</label>
-        <label class="check-row"><input name="visible_fields" value="metadata" type="checkbox">文件名、尺寸和时长</label>
+        <label class="check-row"><input name="visible_fields" value="metadata" type="checkbox">文件名、尺寸、时长和视频帧率</label>
       </fieldset>
       <fieldset class="share-permissions"><legend>允许访客编辑的字段</legend>
         <label class="check-row"><input name="editable_fields" value="description" type="checkbox">描述</label>
@@ -920,7 +989,11 @@
     </form>
     <div class="watermark-progress" id="shareWatermarkProgress" hidden></div>
     <div class="watermark-progress" id="shareCloudProgress" hidden></div>
-    <div class="share-created" id="shareCreated" hidden><label>链接只在本次显示<input readonly></label><button class="secondary" id="copyShareLink">复制链接</button><div class="share-qr" id="shareQr" hidden><img alt="客户分享二维码"><a class="secondary" download="客户分享二维码.png">下载二维码</a></div></div>
+    <div class="share-created" id="shareCreated" hidden>
+      <label>链接只在本次显示<input readonly autocomplete="off"></label>
+      <div class="share-result-actions"><button class="secondary" id="copyShareLink">复制链接</button><a class="secondary" target="_blank" rel="noopener noreferrer" data-preview title="在当前站点以访客身份打开">访客预览 ↗</a></div>
+      <div class="share-qr" id="shareQr" hidden><img alt="客户分享二维码"><a class="secondary" download="客户分享二维码.png">下载二维码</a></div>
+    </div>
   </div></div>
   <div class="modal" role="dialog" aria-modal="true" id="versionManagerModal"><div class="modal-card wide-modal">
     <button class="modal-close" data-close aria-label="关闭">×</button>
@@ -949,11 +1022,22 @@
       <label id="reviewExportFolder" hidden>剪辑电脑上的原片目录（可选）<input name="media_folder" autocomplete="off" placeholder="/Volumes/Data/素材 或 D:\素材"><small>填写后，下载的 XML 将引用这个目录中的同名原片。</small></label>
       <p id="reviewExportImportHelp" class="muted"></p></div>
       <button class="primary">导出</button>
+      <button class="secondary" type="button" id="previewReviewPrint">打印审阅单</button>
       <button class="secondary" type="button" id="copyReviewPrompt">复制修改提示词</button>
       <p class="hint" id="reviewPromptStatus" role="status"></p>
       <textarea id="reviewPromptText" rows="8" readonly aria-label="当前筛选的修改提示词" hidden></textarea>
     </form>
   </div></div>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reviewPrintTitle" id="reviewPrintModal">
+    <div class="modal-card">
+      <div class="review-print-toolbar">
+        <strong id="reviewPrintTitle">打印预览</strong>
+        <button type="button" class="secondary" data-close>返回筛选</button>
+        <button type="button" class="primary" id="printReviewSheet">打印</button>
+      </div>
+      <section id="reviewPrintSheet" aria-label="审阅单"></section>
+    </div>
+  </div>
   <div class="modal" role="dialog" aria-modal="true" id="notificationModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">协作动态</span><h2>通知</h2><div class="notification-list" id="notificationList"></div><button class="secondary" id="readAllNotifications">全部标为已读</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="userProjectsTitle" id="userProjectsModal"><div class="modal-card user-projects-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">账号与授权</span><h2 id="userProjectsTitle">项目权限</h2><p id="userProjectsSummary" role="status"></p><form id="userProjectsSearchForm" class="user-project-search"><label for="userProjectsSearch" class="sr-only">搜索项目名称</label><input id="userProjectsSearch" type="search" maxlength="200" placeholder="搜索项目名称"><button class="secondary" type="submit">搜索</button></form><div id="userProjectsList" aria-live="polite"></div><div class="user-project-pages" id="userProjectsPages" hidden><button type="button" class="secondary" id="userProjectsPrevious">上一页</button><span id="userProjectsPageLabel"></span><button type="button" class="secondary" id="userProjectsNext">下一页</button></div></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="userModal"><div class="modal-card user-modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2M17 8h4m-2-2v4"/></svg></span><span class="eyebrow">账号与授权</span><h2 id="userModalTitle">添加用户</h2><form id="userForm"><input name="id" type="hidden"><div class="form-section"><h3>基本信息</h3><div class="form-grid"><label>用户名<input name="username" required maxlength="80" autocomplete="off"></label><label>显示名称<input name="display_name" required maxlength="80"></label></div><label>密码<input name="password" type="password" minlength="8" placeholder="至少 8 位"></label></div><div class="form-section"><h3>角色与权限</h3><label>角色<select name="role"><option value="owner" hidden>系统所有者</option><option value="member">普通成员</option><option value="admin">管理员</option></select></label><div class="perm-group"><span class="perm-group-label">可见媒体库</span><div class="permission-list" id="permissionList"></div></div></div><div class="form-section"><h3>状态</h3><label class="check-row"><input name="enabled" type="checkbox" checked>账号已启用</label></div><div class="form-footer"><button type="button" class="secondary" data-close style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">取消</button><button class="primary" style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">保存用户</button></div></form></div></div>
@@ -980,6 +1064,6 @@
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
 <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=132"></script>
+  <script src="/assets/app.js?v=133"></script>
 </body>
 </html>

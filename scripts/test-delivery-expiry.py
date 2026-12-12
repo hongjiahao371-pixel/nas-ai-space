@@ -36,7 +36,10 @@ def verify(client, base, chrome, output):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=chrome)
         page = browser.new_page(viewport={"width": 1365, "height": 920})
-        guest = browser.new_context().request
+        customer = browser.new_context()
+        guest = customer.request
+        view = customer.new_page()
+        view.on("pageerror", lambda error: errors.append(str(error)))
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(base + "/assets/styles.css")
@@ -44,6 +47,7 @@ def verify(client, base, chrome, output):
                        localStorage.setItem('nasAiOnboardingDismissed', '1')}""", token)
         now = datetime.now(timezone.utc)
         page.clock.set_fixed_time(now + timedelta(days=90))
+        view.clock.set_fixed_time(now - timedelta(days=90))
         permanent = share("长期审阅")
         future = share("下月定稿", now + timedelta(days=30))
         short = share("临时选片", datetime.now(timezone.utc) + timedelta(seconds=9), download=True)
@@ -62,8 +66,28 @@ def verify(client, base, chrome, output):
         expect(summary).to_contain_text("3 个正在生效")
         expect(summary.locator("strong").nth(1)).to_have_text("1")
         assert access(short) == 200
+        view.goto(base + short["url"])
+        expect(view.locator("#publicShareTitle")).to_have_text("临时选片")
+        expect(view.locator("#publicAssets .public-asset")).to_have_count(1)
+        expect(view.locator("#publicAssets .public-download a")).to_have_count(1)
+        row(short).locator("[data-delivery-settings]").click()
+        page.locator("#deliveryVerify summary").click()
+        original = page.locator("#deliveryVerifyForm [name=original]")
+        original.fill(base + short["url"])
+        page.locator("#deliveryVerifyForm button").click()
+        expect(page.locator("#deliveryVerified")).to_be_visible()
         expect(row(short)).to_contain_text("已启用")
         expect(row(short)).to_contain_text("已过期", timeout=16000)
+        expect(view.locator("#publicAssets")).to_contain_text("分享已过期")
+        expect(view.locator("#publicAssets .public-asset, #publicAssets a, #publicAssets iframe")).to_have_count(0)
+        expect(view.locator("#publicShareTitle")).to_have_text("素材审阅")
+        expect(view.locator("#publicShareDescription")).to_be_empty()
+        expect(page.locator("#deliveryVerify")).to_be_hidden()
+        assert not original.input_value() and not page.locator("#deliveryVerified input").input_value()
+        assert not page.locator("#deliveryVerified img").get_attribute("src")
+        if output:
+            view.screenshot(path=output / "guest-expired.png")
+        page.locator("#deliverySettingsModal [data-close]").click()
         expect(summary).to_contain_text("2 个正在生效")
         expect(summary.locator("strong").nth(1)).to_have_text("0")
         expect(row(short).locator("[data-delivery-watermark],[data-edit-share-cloud]")).to_have_count(0)

@@ -1,0 +1,197 @@
+"""Manager-only delivery inspection and deliberately narrow edits for an existing link."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import sqlite3
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field, StrictBool
+
+from app.database import Database, utc_now
+from app.services.share_cloud_cache import MAX_ASSETS
+from app.services.workspaces import WorkspaceService, _share_token_digest, share_expires_in_ms, share_folder_path, share_is_active
+
+
+class ShareSettingsPatch(BaseModel, extra="forbid"):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    layout: Literal["list", "grid"] | None = None
+    sort: Literal["updated", "name"] | None = None
+    watermark_text: str | None = Field(default=None, max_length=100)
+    watermark_position: Literal["auto", "tl", "tc", "tr", "cl", "cc", "cr", "bl", "bc", "br"] | None = None
+
+
+class ShareRemoval(BaseModel, extra="forbid"):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirm: StrictBool
+
+
+class ShareVerification(BaseModel, extra="forbid"):
+    token: str = Field(min_length=1, max_length=160)
+    share_origin: str = Field(min_length=1, max_length=512)
+
+
+def _snapshot(conn: sqlite3.Connection, project_id: int, share_id: int, revision: str | None = None) -> dict:
+    row = conn.execute(
+        """SELECT s.id, s.project_id, s.asset_id, s.token_hash, s.name, s.enabled, s.expires_at,
+                  s.can_view_versions, s.can_download, s.can_comment, s.watermark_text,
+                  s.access_code_hash<>'' AS access_code_required, so.options_json
+           FROM share_links s LEFT JOIN share_options so ON so.share_id=s.id
+           WHERE s.id=? AND s.project_id=?""", (share_id, project_id),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "分享不存在")
+    # Include the identity of the link, never last_access_at. Even a restored
+    # database with a reused ID cannot accept a different link's old form.
+    current = hashlib.sha256(json.dumps(list(row), ensure_ascii=False).encode()).hexdigest()
+    if revision is not None and not hmac.compare_digest(revision, current):
+        raise HTTPException(409, "分享设置已变化，请刷新后重新确认")
+    share = dict(row)
+    del share["token_hash"]
+    share["revision"] = current
+    share["options"] = json.loads(share.pop("options_json") or "{}")
+    return share
+
+
+def verify_share_link(db: Database, project_id: int, share_id: int, token: object) -> None:
+    # Do not go through share_by_token: verification is not a visitor access.
+    row = db.fetchone(
+        "SELECT enabled,expires_at,token_hash FROM share_links WHERE id=? AND project_id=?", (share_id, project_id),
+    )
+    if not share_is_active(row):
+        raise HTTPException(409, "链接已关闭或已过期")
+    if not isinstance(token, str) or not 1 <= len(token) <= 160 or not token.isascii() or not hmac.compare_digest(
+        row["token_hash"], _share_token_digest(token),
+    ):
+        raise HTTPException(400, "所填链接与这条分享不匹配")
+
+
+def _scope(conn: sqlite3.Connection, share: dict) -> tuple[str, str]:
+    project = share["project_id"]
+    if share["asset_id"] is not None:
+        row = conn.execute("SELECT title FROM assets WHERE project_id=? AND id=?", (project, share["asset_id"])).fetchone()
+        return "asset", "单个素材 · " + (row["title"] if row else "已移除")
+    options = share["options"]
+    scope = options.get("scope", "project")
+    selected = len(set(options.get("asset_ids", [])))
+    if scope == "selection":
+        return scope, f"指定素材 · 已选 {selected} 项"
+    if scope == "smart":
+        row = conn.execute("SELECT name FROM project_smart_folders WHERE project_id=? AND id=?",
+                           (project, options["smart_folder_id"])).fetchone()
+        return scope, "智能文件夹 · " + (row["name"] if row else "已移除")
+    if scope in ("folder", "folders"):
+        folders = {r["id"]: r for r in conn.execute(
+            "SELECT id,parent_id,name FROM project_folders WHERE project_id=?", (project,),
+        )}
+
+        roots = [options["folder_id"]] if scope == "folder" else options["folder_ids"]
+        label = "文件夹及子目录 · " + "、".join(
+            share_folder_path(folders, fid) or "文件夹已移除或不可用" for fid in dict.fromkeys(roots)
+        )
+        if selected:
+            label += f" · 另选 {selected} 项素材"
+        return scope, label
+    return (scope, "整个项目") if scope == "project" else ("unknown", "分享范围不可用")
+
+
+def share_settings(workspaces: WorkspaceService, project_id: int, share_id: int) -> dict:
+    with workspaces.database.connect() as conn:
+        conn.execute("BEGIN")
+        share = _snapshot(conn, project_id, share_id)
+        scope, label = _scope(conn, share)
+        options = share["options"]
+        pinned = options.get("version_id")
+        version = conn.execute(
+            """SELECT v.version_number FROM asset_versions v JOIN assets a ON a.id=v.asset_id
+               WHERE a.project_id=? AND v.asset_id=? AND v.id=?""",
+            (project_id, share["asset_id"], pinned),
+        ).fetchone() if pinned is not None else None
+    count = workspaces.list_assets(project_id, **workspaces.share_asset_filters(share), limit=1)["total"]
+    remaining = share_expires_in_ms(share["expires_at"])
+    return {
+        "id": share_id, "project_id": project_id, "name": share["name"], "revision": share["revision"],
+        "enabled": bool(share["enabled"]), "active": share["enabled"] == 1 and remaining != 0,
+        "expired": remaining == 0, "expires_at": share["expires_at"], "expires_in_ms": remaining,
+        "scope": scope, "scope_label": label, "asset_count": count,
+        "version_id": pinned, "version_number": version["version_number"] if version else None,
+        "can_view_versions": bool(share["can_view_versions"]), "can_download": bool(share["can_download"]),
+        "can_comment": bool(share["can_comment"]), "access_code_required": bool(share["access_code_required"]),
+        "visible_fields": options.get("visible_fields", ["description", "rating", "status", "metadata"]),
+        "editable_fields": options.get("editable_fields", []), "layout": options.get("layout", "list"),
+        "sort": options.get("sort", "updated"), "file_watermark": bool(options.get("file_watermark")),
+        "watermark_text": share["watermark_text"], "watermark_position": options.get("watermark_position", "auto"),
+        "watermark_resolution": options.get("watermark_resolution", "auto"),
+        "watermark_logo": bool(options.get("watermark_logo")), "cloud_quality": options.get("cloud_quality", ""),
+    }
+
+
+def _unlink_cache(conn: sqlite3.Connection, share_id: int) -> None:
+    # Keep the objects for other shares and for the existing retention policy.
+    conn.execute("DELETE FROM cloud_cache_links WHERE share_id=?", (share_id,))
+    conn.execute("UPDATE share_video_cache SET expires_at=? WHERE share_id=?", (utc_now(), share_id))
+
+
+def change_share_settings(workspaces: WorkspaceService, project_id: int, share_id: int,
+                          payload: ShareSettingsPatch, cloud_configured: bool) -> tuple[bool, str]:
+    fields = payload.model_dump(exclude_unset=True, exclude={"revision"})
+    if not fields or None in fields.values():
+        raise HTTPException(422, "请提供有效的分享设置")
+    with workspaces.database.transaction() as conn:
+        share = _snapshot(conn, project_id, share_id, payload.revision)
+        options = share["options"]
+        name = fields.get("name", share["name"]).strip()
+        if not name:
+            raise HTTPException(422, "请填写分享名称")
+        text = fields.get("watermark_text", share["watermark_text"]).strip()
+        position = fields.get("watermark_position", options.get("watermark_position", "auto"))
+        changing = text != share["watermark_text"] or position != options.get("watermark_position", "auto")
+        cloud_revision = ""
+        if changing:
+            if not share_is_active(share) or not options.get("file_watermark"):
+                raise HTTPException(409, "只能调整生效中且已开启文件水印的链接")
+            if not text and not (options.get("watermark_logo") and conn.execute(
+                "SELECT 1 FROM share_logos WHERE share_id=? AND image<>''", (share_id,),
+            ).fetchone()):
+                raise HTTPException(422, "请保留水印文字或已启用的水印标识")
+            if conn.execute(
+                """SELECT 1 FROM tasks WHERE status IN ('pending','running')
+                   AND type IN ('share_cloud_cache','share_watermark_batch','share_watermark')
+                   AND json_valid(payload_json) AND json_extract(payload_json,'$.share_id')=? LIMIT 1""", (share_id,),
+            ).fetchone():
+                raise HTTPException(409, "水印或云缓存正在处理，请完成后再调整水印")
+            if options.get("cloud_quality"):
+                if not cloud_configured or not 0 < workspaces.list_assets(
+                    project_id, **workspaces.share_asset_filters(share), limit=1,
+                )["total"] <= MAX_ASSETS:
+                    raise HTTPException(409, "当前无法同步更新云缓存，请先关闭此链接的云缓存")
+                cloud_revision = options["cloud_revision"] = secrets.token_hex(12)
+                _unlink_cache(conn, share_id)
+            options.update(watermark_position=position, watermark_revision=secrets.token_hex(16))
+        for key in ("layout", "sort"):
+            if key in fields:
+                options[key] = fields[key]
+        conn.execute("UPDATE share_links SET name=?,watermark_text=? WHERE id=?", (name, text, share_id))
+        conn.execute(
+            """INSERT INTO share_options(share_id, options_json) VALUES (?,?)
+               ON CONFLICT(share_id) DO UPDATE SET options_json=excluded.options_json""",
+            (share_id, json.dumps(options, ensure_ascii=False)),
+        )
+    return changing, cloud_revision
+
+
+def remove_share(db: Database, project_id: int, share_id: int, payload: ShareRemoval) -> None:
+    if not payload.confirm:
+        raise HTTPException(422, "请明确确认删除这条分享")
+    with db.transaction() as conn:
+        share = _snapshot(conn, project_id, share_id, payload.revision)
+        if share["enabled"]:
+            raise HTTPException(409, "请先关闭链接，确认客户不再使用后再删除")
+        _unlink_cache(conn, share_id)
+        # ON DELETE CASCADE removes only this link's settings and logo. Comments
+        # and media belong to assets. AUTOINCREMENT keeps old task IDs detached.
+        conn.execute("DELETE FROM share_links WHERE id=? AND project_id=? AND enabled=0", (share_id, project_id))

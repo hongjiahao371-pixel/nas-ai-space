@@ -103,7 +103,8 @@ def watermark_request(database: Database, settings: Settings, share: dict, versi
     copy = watermark_copy(database, settings, share, version, source=source, logo=logo)
     if source.suffix.lower() in LAYOUT_EXTENSIONS and source.is_file():
         try:
-            return copy, "layout:" + office_pdf_path(settings, source).stem
+            revision = share["options"].get("watermark_revision", "")
+            return copy, "layout:" + office_pdf_path(settings, source).stem + (":" + revision if revision else "")
         except OSError:
             return None, ""
     return copy, copy.key if copy else ""
@@ -423,11 +424,10 @@ def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool], settin
 def prepare_share_watermark(database: Database, settings: Settings, share_id: int, version_id: int, key: str,
                             cancelled: Callable[[], bool] = lambda: False) -> None:
     workspaces = WorkspaceService(database)
-    share = workspaces.share(share_id)
+    share = workspaces.share(share_id, with_options=True)
     version = workspaces.version(version_id)
     if not share or not share["enabled"] or not version:
         return
-    share["options"] = workspaces.share_options(share_id)
     if not active_watermark_share(share) or not workspaces.share_allows_asset(share, version["asset_id"]):
         return
     asset = workspaces.asset_detail(version["asset_id"])
