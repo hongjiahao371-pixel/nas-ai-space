@@ -394,7 +394,7 @@ class TaskManager:
                     )
                     message = f"云缓存已准备 {result['ready']} 个视频"
                     if result["missing"]:
-                        message += f"，{result['missing']} 个视频需要先生成代理"
+                        message += f"，{result['missing']} 个视频未缓存，请检查原件、空间和分享范围后刷新"
                 elif task["type"] == "share_watermark_batch":
                     from app.services.watermark_delivery import plan_batch
 

@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from app.config import Settings
 from app.database import Database
 from app.services.extractors import DESIGN_EXTENSIONS, create_thumbnail
-from app.services.proxy import LOW_BITRATE_PROFILES, generate_low_bitrate_variants, low_bitrate_path
+from app.services.proxy import LOW_BITRATE_PROFILES, generate_low_bitrate_variants, low_bitrate_path, usable_proxy
 from app.services.workspaces import WorkspaceService, shared_versions
 from app.services.office_preview import office_pdf_path, render_office_pdf
 from app.services.document_preview import LAYOUT_EXTENSIONS
@@ -69,7 +69,7 @@ def watermark_copy(database: Database, settings: Settings, share: dict, version:
         kind = "pdf"
     if kind not in {"image", "video", "pdf", "native_pdf", "pdf_pages"}:
         return None
-    if kind == "video" and version.get("proxy_path") and Path(version["proxy_path"]).is_file():
+    if kind == "video" and version.get("proxy_path") and usable_proxy(Path(version["proxy_path"])):
         source = Path(version["proxy_path"])
     try:
         stat = source.stat()
@@ -335,7 +335,10 @@ def _render_native_pdf(copy: WatermarkCopy, work: Path, output: Path, cancelled:
 
 
 def render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool] = lambda: False, *,
-                     settings: Settings | None = None) -> None:
+                     settings: Settings | None = None, ensure_quality: str | None = None) -> None:
+    if ensure_quality and (copy.kind != "video" or ensure_quality not in LOW_BITRATE_PROFILES
+                           or (copy.resolution == "480p" and ensure_quality != "480p")):
+        raise ValueError("不支持的水印视频画质")
     destination = copy.destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     # The playback worker and the cloud uploader can request the same recipe at once.
@@ -343,6 +346,10 @@ def render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool] = lambda
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not watermark_ready(copy):
             _render_watermark(copy, cancelled, settings)
+        elif ensure_quality and not usable_proxy(low_bitrate_path(destination, ensure_quality)):
+            # Repair from the protected copy only, even if a plain project proxy exists.
+            generate_low_bitrate_variants(destination, cancelled, qualities=(ensure_quality,),
+                                          fit_portrait=copy.resolution != "auto")
 
 
 def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool], settings: Settings | None) -> None:

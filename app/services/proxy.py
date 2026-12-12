@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import shutil
@@ -64,6 +65,13 @@ def _incompatible_browser_video(path: str, size: int, mtime_ns: int, audio_only:
 
 def low_bitrate_path(source: Path, quality: str) -> Path:
     return source.with_name(f"{source.stem}-{quality}.mp4")
+
+
+def usable_proxy(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
 
 
 def _render_low_bitrate(source: Path, output: Path, quality: str, input_format: str = "", *, fit_portrait: bool = False) -> None:
@@ -392,6 +400,33 @@ def generate_proxy(
     progress: Callable[[float, str], None],
     cancelled: Callable[[], bool],
     source_revision: str | None = None,
+    *,
+    ensure_quality: str | None = None,
+) -> dict[str, Any]:
+    """Coordinate review, guest preview and cloud workers without waiting on another queued task."""
+    if ensure_quality is not None and ensure_quality not in LOW_BITRATE_PROFILES:
+        raise ValueError("不支持的代理画质")
+    row = database.fetchone("SELECT asset_id FROM asset_versions WHERE id=?", (version_id,))
+    if not row:
+        raise FileNotFoundError("素材版本不存在")
+    target = settings.cache_dir / "proxies" / str(row["asset_id"]) / str(version_id)
+    target.mkdir(parents=True, exist_ok=True)
+    with (target / ".generate.lock").open("a+b") as lock:
+        while not cancelled():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(.1)
+        else:
+            raise InterruptedError
+        return _generate_proxy_locked(database, settings, version_id, progress, cancelled, source_revision,
+                                      target, ensure_quality)
+
+
+def _generate_proxy_locked(
+    database: Database, settings: Settings, version_id: int, progress: Callable[[float, str], None],
+    cancelled: Callable[[], bool], source_revision: str | None, target: Path, ensure_quality: str | None,
 ) -> dict[str, Any]:
     version = database.fetchone(
         """SELECT av.*, f.path, f.size AS source_size, f.mtime_ns FROM asset_versions av
@@ -411,8 +446,17 @@ def generate_proxy(
         raise RuntimeError("FFmpeg 不可用")
 
     scope = (version_id, version["file_id"], file["size"], file["mtime_ns"])
-    target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id)
-    target.mkdir(parents=True, exist_ok=True)
+    # Explicit requests still regenerate. An automatic request can reuse another
+    # worker's finished proxy, or repair one missing rendition without replacing it.
+    cached = Path(version["proxy_path"] or "")
+    if source_revision is not None and usable_proxy(cached) and cached.resolve().parent == target.resolve():
+        if ensure_quality and not usable_proxy(low_bitrate_path(cached, ensure_quality)):
+            progress(.45, f"正在补齐 {ensure_quality} 视频代理")
+            generate_low_bitrate_variants(cached, cancelled, qualities=(ensure_quality,))
+        indexed_source_path(settings, file)
+        return {"version_id": version_id, **{key: version[key] for key in (
+            "proxy_path", "poster_path", "filmstrip_path", "waveform_path",
+        )}}
     database.execute(
         "UPDATE asset_versions SET proxy_status = 'processing', proxy_error = ''" + _CURRENT_VERSION,
         scope,

@@ -6,6 +6,7 @@
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| [云端缓存](https://help.fnnas.com/articles/v1/seek/seek-cloud-cache) | 保存分享后自动准备所选视频代理，支持 480p、720p，带印副本缺档时从带印视频补齐 | 自备私有 S3 兼容存储。本机签名播放已测，公网性能待验。[验收](ACCEPTANCE-cloud-auto-proxy.md) |
 | 文件水印交付 | 创建时预生成，按版本显示进度、失败原因和重试入口 | 首次访问前、权限、批量生成、视频、文档与云端播放已在独立服务验证。[验收](ACCEPTANCE-delivery-preparation.md) |
 | 品牌预览 | 保存前预览登录页、新链接和工作台。GIF 标识按首帧保存 | Chromium 已测取消、保存、旧链接与权限。[验收](ACCEPTANCE-delivery-preparation.md) |
 | 媒体库选片与版本 | 项目和修订选择器支持分页，回车只执行搜索 | 两款浏览器各遍历 1,013 个文件并切换新旧版本。[验收](ACCEPTANCE-delivery-preparation.md) |
