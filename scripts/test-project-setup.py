@@ -47,8 +47,10 @@ def verify(client, base, library, chrome, output):
             page.goto(base + "/assets/styles.css")
             page.evaluate("""t => {localStorage.setItem('nasAiToken',t);
                 localStorage.setItem('nasAiOnboardingDismissed','1')}""", value)
-            page.goto(base + "/")
-            page.locator('[data-view="projects"]').click()
+            # Use the initial route so a fast click cannot race auth/bootstrap
+            # when switching from the owner's project to a new member session.
+            page.goto(base + "/#projects")
+            expect(page.locator("#view-projects")).to_be_visible(timeout=15000)
 
         def start(name):
             page.locator("#createProject").click()
