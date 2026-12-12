@@ -53,16 +53,27 @@ def share_is_active(share: dict[str, Any] | None) -> bool:
     return bool(share and share["enabled"] == 1 and share_expires_in_ms(share["expires_at"]) != 0)
 
 
+def share_folder_paths(folders: dict) -> dict[int, str]:
+    """Build labels once per project. Only chains reaching a real root are valid."""
+    children: dict[int | None, list[int]] = {}
+    for fid, folder in folders.items():
+        children.setdefault(folder["parent_id"], []).append(fid)
+    # A stored name may itself contain " / ". Compare full paths before
+    # adding suffixes, so a parent's disambiguator never leaks into a child.
+    matches: dict[str, list[int]] = {}
+    stack = [(fid, "") for fid in children.get(None, ())]
+    while stack:
+        fid, prefix = stack.pop()
+        name = folders[fid]["name"]
+        path = f"{prefix} / {name}" if prefix else name
+        matches.setdefault(path, []).append(fid)
+        stack.extend((child, path) for child in children.get(fid, ()))
+    return {fid: f"{path} · #{fid}" if len(ids) > 1 else path
+            for path, ids in matches.items() for fid in ids}
+
+
 def share_folder_path(folders: dict, folder_id: int) -> str | None:
-    """Names inside the current project only, never absolute storage paths."""
-    names, seen = [], set()
-    while folder_id is not None:
-        if folder_id not in folders or folder_id in seen:
-            return None
-        seen.add(folder_id)
-        names.append(folders[folder_id]["name"])
-        folder_id = folders[folder_id]["parent_id"]
-    return " / ".join(reversed(names))
+    return share_folder_paths(folders).get(folder_id)
 
 
 def shared_versions(asset: dict[str, Any], share: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1473,6 +1484,24 @@ class WorkspaceService:
             return False
         return bool(self.list_assets(share["project_id"], **(filters | {"asset_ids": [asset_id]}), limit=1)["total"])
 
+    def share_allows_version(self, share: dict[str, Any], asset_id: int, version_id: int) -> bool:
+        """Recheck a ticket against the same active versions and ordering as shared_versions."""
+        pinned = share["options"].get("version_id")
+        if pinned is not None and pinned != version_id:
+            return False
+        # A current-only share follows cover changes. Old projects without a
+        # cover fall back to the first visible version in the reviewer's order.
+        current_only = pinned is None and not share["can_view_versions"]
+        row = self.database.fetchone(
+            """SELECT av.id FROM asset_versions av JOIN assets a ON a.id = av.asset_id
+               WHERE a.project_id = ? AND a.id = ? AND av.archived_at IS NULL
+                 AND (? OR av.id = ?)
+               ORDER BY (av.id = a.cover_version_id) DESC,
+                        COALESCE(av.sort_order, av.version_number) DESC, av.version_number DESC LIMIT 1""",
+            (share["project_id"], asset_id, current_only, version_id),
+        )
+        return bool(row and row["id"] == version_id)
+
     def share(self, share_id: int, *, with_options: bool = False) -> dict[str, Any] | None:
         row = self.database.fetchone(
             """SELECT sl.id, sl.project_id, sl.asset_id, sl.name, sl.expires_at,
@@ -1514,15 +1543,15 @@ class WorkspaceService:
                WHERE sl.project_id = ? ORDER BY sl.id DESC""",
             (project_id,),
         )
-        folders = {}
+        paths = {}
         if any(row["scope_folder_id"] is not None for row in rows):
-            folders = {item["id"]: item for item in self.database.fetchall(
+            paths = share_folder_paths({item["id"]: item for item in self.database.fetchall(
                 "SELECT id,parent_id,name FROM project_folders WHERE project_id=?", (project_id,),
-            )}
+            )})
         now = datetime.now(timezone.utc)
         for row in rows:
             folder_id = row.pop("scope_folder_id")
-            row["folder_name"] = share_folder_path(folders, folder_id) if folder_id is not None else None
+            row["folder_name"] = paths.get(folder_id)
             remaining = share_expires_in_ms(row["expires_at"], now)
             row.update(expired=remaining == 0, active=row["enabled"] == 1 and remaining != 0, expires_in_ms=remaining)
         return rows

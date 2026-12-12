@@ -276,6 +276,72 @@ class ExistingShareSettingsTests(unittest.TestCase):
         self.assertEqual(self.client.get(new["media_url"]).status_code, 200)
         self.assertNotEqual(self.client.get(new["download_url"]).content, old_bytes)
 
+    def test_cover_switch_rechecks_every_guest_copy_and_comment_image(self):
+        from app.services.share_watermarks import prepare_share_watermark
+        from app.services.watermark_delivery import plan_batch
+
+        aid = self.asset["id"]
+        folder = self.settings.data_dir / "comment-attachments"
+        folder.mkdir(exist_ok=True)
+        for version, label in [(self.version, "v1"), (None, "common")]:
+            comment = self.ws.add_comment(aid, version, label, "text", None, None, None, None, [], "external", self.owner)
+            image = folder / (label + ".png")
+            image.write_bytes(Path(self.file["path"]).read_bytes())
+            self.ws.add_comment_attachment(comment["id"], image.name, image.name, "image/png", image.stat().st_size)
+
+        def tickets(token):
+            data = self.client.post(f"/api/public/shares/{token}", json={}).json()["assets"][0]
+            version = data["versions"][0]
+            attachments = {item["body"]: item["attachments"][0]["url"] for item in data["comments"]}
+            return [version["media_url"], version["download_url"], attachments["v1"]], attachments["common"]
+
+        current = self.link(aid)[2]
+        pinned = self.link(aid, version_id=self.version)[2]
+        _, sid, protected = self.link(aid, file_watermark=True)
+        _, history = self.ws.create_share(
+            self.project, aid, "History", "", None, True, True, True, "", "Studio", self.owner, {},
+        )
+        jobs, _ = plan_batch(self.db, self.settings, {"share_id": sid})
+        for job in jobs:
+            prepare_share_watermark(self.db, self.settings, **job)
+        issued = [tickets(token) for token in (current, protected, pinned, history)]
+        for urls, common in issued:
+            for url in [*urls, common]:
+                self.assertEqual(self.client.get(url).status_code, 200)
+            self.assertEqual(self.client.post(common + "/comment-preview").status_code, 404)
+            self.assertEqual(self.client.get(common + "?comment_preview=true").status_code, 404)
+        self.ws.add_version(aid, self.file, "V2", "", self.owner)
+        for (urls, common), expected in zip(issued, (403, 403, 200, 200)):
+            for url in urls:
+                self.assertEqual(self.client.get(url).status_code, expected)
+            self.assertEqual(self.client.get(common).status_code, 200)
+        self.ws.update_version(self.version, {"make_current": True})
+        for urls, _ in issued:
+            for url in urls:
+                self.assertEqual(self.client.get(url).status_code, 200)
+        # Deleting the comment must invalidate its ticket even while file removal is pending.
+        self.ws.delete_comment(comment["id"])
+        for _, common in issued:
+            self.assertEqual(self.client.get(common).status_code, 404)
+
+    def test_version_guard_matches_legacy_order_and_excludes_unrelated_and_archived_versions(self):
+        from app.services.workspaces import shared_versions
+
+        aid = self.asset["id"]
+        v1 = self.version
+        v2 = self.ws.add_version(aid, self.file, "V2", "", self.owner)["id"]
+        v3 = self.ws.add_version(aid, self.file, "V3", "", self.owner)["id"]
+        self.ws.update_version(v2, {"archived": True})
+        self.ws.reorder_versions(aid, [v1, v3])
+        self.db.execute("UPDATE assets SET cover_version_id=NULL WHERE id=?", (aid,))
+        asset = self.ws.asset_detail(aid)
+        for options, history, expected in [({}, False, {v1}), ({"version_id": v3}, False, {v3}), ({}, True, {v1, v3})]:
+            share = {"project_id": self.project, "options": options, "can_view_versions": history}
+            self.assertEqual({row["id"] for row in shared_versions(asset, share)}, expected)
+            self.assertEqual({v for v in [v1, v2, v3, self.excluded["cover_version_id"]]
+                              if self.ws.share_allows_version(share, aid, v)}, expected)
+            self.assertFalse(self.ws.share_allows_version({**share, "project_id": -1}, aid, v1))
+
     def test_watermark_cloud_revision_replaced_inflight_work_and_queue_failures(self):
         url, sid, _ = self.link(self.asset["id"], file_watermark=True, cloud_quality="480p", cloud_revision="old")
         _, other, _ = self.link(cloud_quality="480p")

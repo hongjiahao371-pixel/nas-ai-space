@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from app.database import Database, utc_now
 from app.services.share_cloud_cache import MAX_ASSETS
-from app.services.workspaces import WorkspaceService, _share_token_digest, share_expires_in_ms, share_folder_path, share_is_active
+from app.services.workspaces import WorkspaceService, _share_token_digest, share_expires_in_ms, share_folder_paths, share_is_active
 
 
 class ShareSettingsPatch(BaseModel, extra="forbid"):
@@ -85,13 +85,13 @@ def _scope(conn: sqlite3.Connection, share: dict) -> tuple[str, str]:
                            (project, options["smart_folder_id"])).fetchone()
         return scope, "智能文件夹 · " + (row["name"] if row else "已移除")
     if scope in ("folder", "folders"):
-        folders = {r["id"]: r for r in conn.execute(
+        paths = share_folder_paths({r["id"]: r for r in conn.execute(
             "SELECT id,parent_id,name FROM project_folders WHERE project_id=?", (project,),
-        )}
+        )})
 
         roots = [options["folder_id"]] if scope == "folder" else options["folder_ids"]
         label = "文件夹及子目录 · " + "、".join(
-            share_folder_path(folders, fid) or "文件夹已移除或不可用" for fid in dict.fromkeys(roots)
+            paths.get(fid) or "文件夹已移除或不可用" for fid in dict.fromkeys(roots)
         )
         if selected:
             label += f" · 另选 {selected} 项素材"

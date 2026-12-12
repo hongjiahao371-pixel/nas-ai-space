@@ -6,6 +6,8 @@
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| [版本与交付](https://help.fnnas.com/articles/v1/seek/seek-add-version) | 仅当前版的链接换版后重查旧预览、下载和附件。到期响应不重新显示内容，永久删除回收本地水印副本 | 已覆盖指定版与历史授权、跨版本意见、迟到的请求及在途任务。[记录](ACCEPTANCE-project-workflow.md#换版和延迟响应复测) |
+| [DNxHD 预览](https://fnnas.com/seek/features/file-management) | MOV、MXF 和裸码流自动转成 H.264 预览，逐帧往返用帧号定位 | FFmpeg 合成三组样片，实测浏览器播放、评论和原件一致性。[记录](ACCEPTANCE-project-workflow.md#换版和延迟响应复测) |
 | [项目目录](https://help.fnnas.com/articles/v1/seek/seek-authorization) | 管理员建项目时直接选已授权目录，支持虚拟项目，项目文件夹显示完整层级 | 102 个目录翻页、选中后断开、同步与同名客户目录隔离均已测。[记录](ACCEPTANCE-project-workflow.md) |
 | [分享链接与二维码](https://help.fnnas.com/articles/v1/seek/seek-share) | 可核对范围与权限、改名、调整布局和排序、访客预览、关闭后删除 | 重做二维码须提供原链接。预览使用当前站点，异地连通性须另验。[记录](ACCEPTANCE-project-workflow.md) |
 | [资产水印](https://help.fnnas.com/articles/v1/seek/seek-asset-watermark) | 已启用文件水印的有效分享可调整文字和位置，自动重做副本与云缓存 | 已核对真实画面、凭证失效和另一条复用链接。不能收回已下载文件。[记录](ACCEPTANCE-project-workflow.md) |

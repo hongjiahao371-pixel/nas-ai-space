@@ -6,10 +6,13 @@ import fcntl
 import hashlib
 import io
 import json
+import logging
 import math
+import os
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -29,6 +32,53 @@ from app.services.document_preview import LAYOUT_EXTENSIONS
 
 WatermarkResolution = Literal["auto", "480p", "720p", "1080p"]
 VIDEO_BOUNDS = {"480p": (854, 480), "720p": (1280, 720), "1080p": (1920, 1080)}
+
+
+@contextmanager
+def _share_cache_dir(settings: Settings, share_id: int, *, create: bool = False) -> Iterator[tuple[int, int]]:
+    # Anchor each lookup to its parent descriptor. Never follow a substituted
+    # cache, watermark root or numeric share directory into another tree.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if create:
+        settings.cache_dir.mkdir(parents=True, exist_ok=True)
+    fds = [os.open(settings.cache_dir, flags)]
+    try:
+        for name in ("share-watermarks", str(share_id)):
+            if create:
+                try:
+                    os.mkdir(name, dir_fd=fds[-1])
+                except FileExistsError:
+                    pass
+            fds.append(os.open(name, flags, dir_fd=fds[-1]))
+        yield fds[1], fds[2]
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def cleanup_deleted_watermarks(database: Database, settings: Settings, share_id: int) -> bool:
+    """Remove just a permanently deleted share's copies, deferring to any active renderer."""
+    if type(share_id) is not int or share_id <= 0 or not shutil.rmtree.avoids_symlink_attacks:
+        return False
+    if database.fetchone("SELECT 1 FROM share_links WHERE id=?", (share_id,)):
+        return False
+    try:
+        with _share_cache_dir(settings, share_id) as (root, directory):
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # The last renderer retries after releasing its shared lock.
+                return False
+            name = str(share_id)
+            if not os.path.samestat(os.fstat(directory), os.stat(name, dir_fd=root, follow_symlinks=False)):
+                return False
+            shutil.rmtree(name, dir_fd=root)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        logging.getLogger(__name__).warning("无法安全清理分享 %d 的水印缓存", share_id, exc_info=True)
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -335,7 +385,8 @@ def render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool] = lambda
     destination = copy.destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     # The playback worker and the cloud uploader can request the same recipe at once.
-    with (destination.parent / ".render.lock").open("a+b") as lock:
+    fd = os.open(destination.parent / ".render.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not watermark_ready(copy):
             _render_watermark(copy, cancelled, settings)
@@ -343,6 +394,28 @@ def render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool] = lambda
             # Repair from the protected copy only, even if a plain project proxy exists.
             generate_low_bitrate_variants(destination, cancelled, qualities=(ensure_quality,),
                                           fit_portrait=copy.resolution != "auto")
+
+
+def render_share_watermark(database: Database, settings: Settings, share_id: int, copy: WatermarkCopy,
+                           cancelled: Callable[[], bool], *, ensure_quality: str | None = None) -> bool:
+    """Coordinate local and cloud renders with permanent deletion, including stale queued jobs."""
+    folder = copy.destination.parent
+    if (type(share_id) is not int or share_id <= 0 or not folder.name.isdecimal()
+            or folder.parent != settings.cache_dir / "share-watermarks" / str(share_id)):
+        raise ValueError("水印缓存路径无效")
+    try:
+        with _share_cache_dir(settings, share_id, create=True) as (_, directory):
+            # Multiple versions may render concurrently. A delete never waits on
+            # FFmpeg; the last writer retries cleanup after unlocking, even on error.
+            fcntl.flock(directory, fcntl.LOCK_SH)
+            if not database.fetchone("SELECT 1 FROM share_links WHERE id=? AND enabled=1", (share_id,)):
+                return False
+            if folder.is_symlink():
+                raise ValueError("水印缓存目录无效")
+            render_watermark(copy, cancelled, settings=settings, ensure_quality=ensure_quality)
+            return True
+    finally:
+        cleanup_deleted_watermarks(database, settings, share_id)
 
 
 def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool], settings: Settings | None) -> None:
@@ -446,4 +519,4 @@ def prepare_share_watermark(database: Database, settings: Settings, share_id: in
         if current != key:
             return
     if copy and not watermark_ready(copy):
-        render_watermark(copy, cancelled, settings=settings)
+        render_share_watermark(database, settings, share_id, copy, cancelled)

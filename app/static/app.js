@@ -2560,7 +2560,16 @@ function seekReviewTime(media, value) {
   if (!media || value == null || value === '' || !Number.isFinite(seconds)) return;
   const seek = () => {
     const end = Number.isFinite(media.duration) ? media.duration : Infinity;
-    media.currentTime = Math.min(end, Math.max(0, seconds));
+    let target = seconds;
+    if (media.tagName === 'VIDEO' && seconds > 0) {
+      const rate = media.publicFrames?.known ? media.publicFrames.rate
+        : media.closest('#reviewCanvas') ? reviewFrameRate() : 0;
+      // Comments and shared time links retain millisecond precision. Recover a
+      // frame boundary only if it rounds to the requested millisecond.
+      const boundary = rate ? Math.round(seconds * rate) / rate : seconds;
+      target = videoSeekSeconds(Math.abs(boundary - seconds) <= .0005 ? boundary : seconds);
+    }
+    media.currentTime = Math.min(end, Math.max(0, target));
   };
   if (media.readyState >= 1) seek();
   else media.addEventListener('loadedmetadata', seek, { once: true });
@@ -4228,12 +4237,15 @@ function observeCloudProgress(shareId, panel = null) {
   return update();
 }
 
-function deliveryDeadline(item) {
+function deliveryDeadline(item, sentAt = performance.now()) {
   if (item.expired) return 0;
   if (!item.expires_at) return Infinity;
-  // Use the server's remaining lifetime even when the client's clock is wrong.
+  // A delayed response must not restart the clock. The first estimate includes
+  // time spent preparing previews on the server, the second excludes it.
   const remaining = item.expires_in_ms ?? (Date.parse(item.expires_at) - Date.now());
-  return Number.isFinite(remaining) && remaining > 0 ? performance.now() + remaining : 0;
+  const atStart = item.authorized_expires_in_ms ?? remaining;
+  if (![remaining, atStart].every(ms => Number.isFinite(ms) && ms > 0)) return 0;
+  return Math.min(sentAt + atStart, performance.now() + remaining);
 }
 
 function clearShareResult(box) {
@@ -4243,9 +4255,8 @@ function clearShareResult(box) {
   $$('a', box).forEach(link => link.removeAttribute('href'));
 }
 
-function watchShareExpiry(share, expire) {
-  if (!share.expires_at) return;
-  const deadline = deliveryDeadline(share);
+function watchShareExpiry(deadline, expire) {
+  if (deadline === Infinity) return;
   let timer;
   function stop() {
     clearTimeout(timer);
@@ -4268,9 +4279,9 @@ function watchShareExpiry(share, expire) {
   return stop;
 }
 
-function schedulePreviewExpiry(share) {
+function schedulePreviewExpiry(deadline) {
   stopCreatedExpiry?.();
-  stopCreatedExpiry = watchShareExpiry(share, () => {
+  stopCreatedExpiry = watchShareExpiry(deadline, () => {
     for (const panel of [$('#shareWatermarkProgress'), $('#shareCloudProgress')]) {
       stopDeliveryProgress(panel);
       panel.hidden = true;
@@ -4328,9 +4339,9 @@ function resetDeliverySettings() {
   $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
 }
 
-function renderDeliverySettings(item) {
+function renderDeliverySettings(item, deadline) {
   resetDeliverySettings();
-  const edit = deliveryEdit = {id: item.id, item};
+  const edit = deliveryEdit = {id: item.id, item, deadline};
   const labels = {description: '描述', status: '流程状态', rating: '评级', tags: '项目标签', metadata: '文件信息'};
   const names = fields => fields.map(key => labels[key]).filter(Boolean).join('、') || '无';
   const versions = item.version_id ? (item.version_number ? '指定 V' + item.version_number : '指定版本不可用')
@@ -4366,11 +4377,12 @@ function renderDeliverySettings(item) {
   refreshDeliveryOrigin();
   $('#deliveryVerify').hidden = !item.active || stamp;
   if (!item.active || !item.expires_at) return;
-  edit.stopExpiry = watchShareExpiry(item, () => {
+  edit.expire = () => {
     if (deliveryEdit !== edit) return;
-    renderDeliverySettings({...item, active: false, expired: true});
+    renderDeliverySettings({...item, active: false, expired: true}, 0);
     $('#deliverySettingsStatus').textContent = '链接已过期，已清除临时预览。';
-  });
+  };
+  edit.stopExpiry = watchShareExpiry(deadline, edit.expire);
 }
 
 function deliveryEditError(error) {
@@ -4385,8 +4397,9 @@ async function openDeliverySettings(id) {
   $('#deliverySettingsStatus').textContent = '正在读取分享设置…';
   openModal($('#deliverySettingsModal'));
   try {
+    const sentAt = performance.now();
     const item = await api('/api/shares/' + id + '/settings');
-    if (deliveryEdit === edit) renderDeliverySettings(item);
+    if (deliveryEdit === edit) renderDeliverySettings(item, deliveryDeadline(item, sentAt));
   } catch (error) {
     if (deliveryEdit === edit) deliveryEditError(error);
   }
@@ -4413,9 +4426,10 @@ deliverySettingsForm.onsubmit = async event => {
   if (edit !== deliveryEdit) return;
   edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
   try {
+    const sentAt = performance.now();
     const updated = await api('/api/shares/' + item.id + '/settings', {method: 'PATCH', body: JSON.stringify(patch)});
     if (deliveryEdit === edit) {
-      renderDeliverySettings(updated);
+      renderDeliverySettings(updated, Math.min(edit.deadline, deliveryDeadline(updated, sentAt)));
       toast('已保存，原链接和访问权限不变');
     }
     await loadDeliveries();
@@ -4457,6 +4471,7 @@ verifyDeliveryForm.onsubmit = async event => {
   event.preventDefault();
   const edit = deliveryEdit;
   if (!edit?.item?.active || edit.busy || edit.verifying) return;
+  if (edit.deadline <= performance.now()) return edit.expire();
   resetVerifiedLink();
   const status = $('#deliveryVerifyStatus');
   const raw = verifyDeliveryForm.elements.original.value.trim();
@@ -4473,10 +4488,13 @@ verifyDeliveryForm.onsubmit = async event => {
       method: 'POST', body: JSON.stringify({token: match[1], share_origin: origin.origin}),
     });
     if (deliveryEdit !== edit || edit.verifying !== request) return;
+    if (edit.deadline <= performance.now()) return edit.expire();
     displayShareResult($('#deliveryVerified'), result);
     $('#deliveryVerified').scrollIntoView({block: 'nearest'});
   } catch (error) {
-    if (deliveryEdit === edit && edit.verifying === request) status.textContent = error.message;
+    if (deliveryEdit !== edit || edit.verifying !== request) return;
+    if ([404, 409].includes(error.status)) return openDeliverySettings(edit.id);
+    status.textContent = error.message;
   } finally {
     if (deliveryEdit === edit && edit.verifying === request) {
       edit.verifying = null;
@@ -4724,24 +4742,40 @@ function reviewMedia() {
   return $('#reviewCanvas video, #reviewCanvas audio');
 }
 
-function stepReviewFrame(direction) {
-  const media = reviewMedia();
-  if (!media) return;
+function finalFrame(media, rate) {
+  return Number.isFinite(media?.duration) ? Math.max(0, Math.ceil((media.duration - .001) * rate) - 1) : Infinity;
+}
+
+function frameAt(seconds, rate, last) {
+  // Browser clocks and comment inputs may round frame boundaries to milliseconds.
+  return Math.min(last, Math.max(0, Math.floor((seconds + .0005) * rate)));
+}
+
+function videoSeekSeconds(seconds) {
+  // Chrome truncates some decimal seeks to the previous microsecond.
+  return seconds ? (Math.ceil(seconds * 1e6) + 1) / 1e6 : 0;
+}
+
+function seekAdjacentFrame(media, rate, direction) {
+  if (!media || media.readyState < 1 || !Number.isFinite(media.duration)) return;
+  const last = finalFrame(media, rate);
+  const target = Math.min(last, Math.max(0, frameAt(media.currentTime, rate, last) + direction));
   media.pause();
-  media.currentTime = Math.max(0, Math.min(media.duration || Infinity, media.currentTime + direction / reviewFrameRate()));
+  // Repeated fractional additions can turn 0.8 into 0.799999, decoding frame 19
+  // instead of 20 at 25 fps. Seek just inside the intended frame in microseconds.
+  media.currentTime = videoSeekSeconds(target / rate);
+}
+
+function stepReviewFrame(direction) {
+  seekAdjacentFrame(reviewMedia(), reviewFrameRate(), direction);
+  updateReviewTimecode();
 }
 
 function updateReviewTimecode() {
   const media = reviewMedia();
   const seconds = Number(media?.currentTime || 0);
   const fps = reviewFrameRate();
-  const displayFps = Math.max(1, Math.round(fps));
-  const frames = Math.floor((seconds - Math.floor(seconds)) * fps) % displayFps;
-  const totalSeconds = Math.floor(seconds);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor(totalSeconds / 60) % 60;
-  const secs = totalSeconds % 60;
-  $('#reviewTimecode').textContent = [hours, minutes, secs, frames].map(value => String(value).padStart(2, '0')).join(':');
+  $('#reviewTimecode').textContent = frameTimecode(frameAt(seconds, fps, finalFrame(media, fps)), fps);
 }
 
 function reviewTimeLabel(seconds) {
@@ -4943,6 +4977,7 @@ async function uploadCommentAttachment(url, file, uploadKey, shareAccessCode = '
   if (shareAccessCode) headers['X-Share-Access-Code'] = shareAccessCode;
   const csrf = document.cookie.split('; ').find(item => item.startsWith('nas_ai_csrf='))?.split('=').slice(1).join('=');
   if (csrf) headers['X-CSRF-Token'] = decodeURIComponent(csrf);
+  if (state.publicMode) return guestRequest(url, {headers, body: file});
   const response = await fetch(url, { method: 'POST', headers, body: file });
   if (!response.ok) {
     let detail = `附件上传失败 (${response.status})`;
@@ -5038,8 +5073,9 @@ async function sendCommentFile(item) {
   repaintUploads(item.commentId);
   const prefix = state.publicMode ? '/api/public/shares/' + location.pathname.split('/')[2] : '/api';
   try {
-    await uploadCommentAttachment(`${prefix}/comments/${item.commentId}/attachments`, item.file, item.key,
+    const receipt = await uploadCommentAttachment(`${prefix}/comments/${item.commentId}/attachments`, item.file, item.key,
       state.publicMode ? state.publicAccessCode : '');
+    if (!receipt) return;
     pendingAttachments.delete(item.key);
     saveAttachmentRetries();
   } catch (error) {
@@ -5081,9 +5117,10 @@ async function refreshReviewCommentList(assetId, scope) {
   try {
     let snapshot, share;
     if (state.publicMode) {
-      const data = await api('/api/public/shares/' + location.pathname.split('/')[2], {
-        method:'POST', body:JSON.stringify({access_code:state.publicAccessCode, asset_id:assetId}),
+      const data = await guestRequest('/api/public/shares/' + location.pathname.split('/')[2], {
+        json: {access_code: state.publicAccessCode, asset_id: assetId},
       });
+      if (!data) return;
       snapshot = data.assets[0];
       share = data.share;
     } else snapshot = await api('/api/assets/' + assetId);
@@ -6583,7 +6620,7 @@ function publicQuality(version) {
 
 // Use the playback origin, not an embedded camera timecode. A frame number here
 // is a non-drop count at the nominal rate, even for e.g. 30000/1001 material.
-function publicFrameTime(frame, rate) {
+function frameTimecode(frame, rate) {
   const base = Math.max(1, Math.round(rate));
   const seconds = Math.floor(frame / base);
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, frame % base]
@@ -6617,18 +6654,12 @@ function renderPublicTimeline(card) {
   }).join('');
 }
 
-function publicFrameIndex(video, seconds) {
-  const {rate, last} = video.publicFrames;
-  // Browser clocks and comment inputs may round a frame boundary to milliseconds.
-  return Math.min(last, Math.max(0, Math.floor((seconds + .001) * rate)));
-}
-
 function updatePublicFrames(video, seconds = video.currentTime) {
   const tools = video.publicFrames;
   if (!tools) return;
   const {clock, rate, last, back, forward, track} = tools;
-  const frame = publicFrameIndex(video, seconds);
-  const text = tools.known ? publicFrameTime(frame, rate) : reviewTimeLabel(seconds);
+  const frame = frameAt(seconds, rate, last);
+  const text = tools.known ? frameTimecode(frame, rate) : reviewTimeLabel(seconds);
   if (clock.textContent !== text) clock.textContent = text;
   if (back.disabled !== (frame === 0)) back.disabled = frame === 0;
   if (forward.disabled !== (frame >= last)) forward.disabled = frame >= last;
@@ -6657,7 +6688,7 @@ function initPublicFrames(card, video) {
   </div>`);
   const bar = stage.nextElementSibling;
   video.publicFrames = {
-    known, rate, last: Math.max(0, Math.ceil((video.duration - .001) * rate) - 1),
+    known, rate, last: finalFrame(video, rate),
     clock: $('[data-public-timecode]', bar), track: $('.public-comment-track', bar),
     back: $('[data-public-frame-step="-1"]', bar), forward: $('[data-public-frame-step="1"]', bar),
   };
@@ -6667,10 +6698,7 @@ function initPublicFrames(card, video) {
 
 function stepPublicFrame(video, direction) {
   if (!video?.publicFrames || video.readyState < 1) return;
-  const {rate, last} = video.publicFrames;
-  const index = publicFrameIndex(video, video.currentTime);
-  video.pause();
-  video.currentTime = Math.min(last, Math.max(0, index + direction)) / rate;
+  seekAdjacentFrame(video, video.publicFrames.rate, direction);
   updatePublicFrames(video);
 }
 
@@ -6869,9 +6897,10 @@ async function refreshPublicWatermark(button) {
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
   button.disabled = true;
   try {
-    const data = await api(`/api/public/shares/${encodeURIComponent(token)}`, {
-      method: 'POST', body: JSON.stringify({access_code: state.publicAccessCode, asset_id: id}),
+    const data = await guestRequest(`/api/public/shares/${encodeURIComponent(token)}`, {
+      json: {access_code: state.publicAccessCode, asset_id: id},
     });
+    if (!data) return;
     const asset = data.assets[0];
     if (!asset) throw new Error('这项素材已移出分享范围');
     if (!card.isConnected || !state.publicShareData) return;
@@ -6949,12 +6978,61 @@ function renderPublicShare(data, append = false) {
 let publicShareRevision = 0;
 let publicShareRefreshing = false;
 let stopGuestExpiry;
+let guestDeadline = Infinity;
+const guestExpired = '分享已过期，请联系分享者获取新链接。';
+
+// Every guest action can discover that the whole link has been withdrawn.
+// A missing individual version, asset or comment must leave other drafts intact.
+async function guestRequest(url, {json, ...options}) {
+  const revision = publicShareRevision;
+  const sentAt = performance.now();
+  if (sentAt >= guestDeadline) return clearGuestView(guestExpired);
+  if (json) {
+    options.headers = {'Content-Type': 'application/json'};
+    options.body = JSON.stringify(json);
+  }
+  const response = await fetch(url, {method: 'POST', ...options});
+  if (revision !== publicShareRevision) return;
+  const data = response.ok ? await response.json() : await response.json().catch(() => ({}));
+  if (revision !== publicShareRevision) return;
+  if (response.status === 401) {
+    const notify = state.publicShareData || json?.access_code;
+    clearGuestView();
+    if (notify) toast('访问码错误，请重新输入', true);
+    return;
+  }
+  if (response.status === 404 && data.detail === '分享不存在、已关闭或已过期') {
+    return clearGuestView(data.detail);
+  }
+  if (!response.ok) {
+    const error = new Error(data.detail || `请求失败 (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
+  const deadline = data.share ? deliveryDeadline(data.share, sentAt) : Infinity;
+  if (Math.min(deadline, guestDeadline) <= performance.now()) return clearGuestView(guestExpired);
+  if (deadline < guestDeadline) {
+    guestDeadline = deadline;
+    stopGuestExpiry?.();
+    stopGuestExpiry = watchShareExpiry(deadline, () => clearGuestView(guestExpired));
+  }
+  if (revision === publicShareRevision) return data;
+}
 
 function clearGuestView(message = '') {
   // Invalidate in-flight page loads before detaching media and guest drafts.
   publicShareRevision++;
   publicShareRefreshing = false;
   stopGuestExpiry?.();
+  stopGuestExpiry = null;
+  guestDeadline = Infinity;
+  if (state.publicShareData) {
+    const scope = attachmentScope();
+    for (const [key, item] of pendingAttachments) {
+      if (item.scope === scope) pendingAttachments.delete(key);
+    }
+    saveAttachmentRetries();
+  }
   if (publicModelDispose) {
     publicModelDispose();
     publicModelDispose = null;
@@ -6987,6 +7065,7 @@ function clearGuestView(message = '') {
   $('#publicBrandLogo').hidden = true;
   $('#publicBrandLogo').removeAttribute('src');
   $('#publicBrand').textContent = 'NAS AI Space';
+  $('#publicBrand').closest('.public-share-head').style.removeProperty('--share-brand');
 }
 
 async function loadPublicShare(accessCode = '', offset = 0, append = false) {
@@ -7002,43 +7081,26 @@ async function loadPublicShare(accessCode = '', offset = 0, append = false) {
   try {
     do {
       const limit = next > offset && loaded > next ? Math.min(200, loaded - next) : 200;
-      const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ access_code: accessCode, limit, offset: next }),
+      data = await guestRequest(`/api/public/shares/${encodeURIComponent(token)}`, {
+        json: { access_code: accessCode, limit, offset: next },
       });
-      if (revision !== publicShareRevision) return;
-      if (response.status === 401) {
-        clearGuestView();
-        if (accessCode) toast('访问码错误', true);
-        return;
-      }
-      if (!response.ok) {
-        let detail = '分享不存在或已过期';
-        try { detail = (await response.json()).detail || detail; } catch {}
-        if (revision !== publicShareRevision) return;
-        if (state.publicShareData && (response.status >= 500 || response.status === 429)) {
-          toast('暂时无法更新分享，请稍后重试', true);
-          return;
-        }
-        clearGuestView(detail);
-        return;
-      }
-      data = await response.json();
-      if (revision !== publicShareRevision) return;
+      if (!data || revision !== publicShareRevision) return;
       for (const item of data.assets) {
         if (!existing.has(item.id)) assets.set(item.id, item);
       }
       next += data.assets.length;
     } while (data.assets.length && data.pagination?.has_more && next < loaded);
+    if (performance.now() >= guestDeadline) return clearGuestView(guestExpired);
     state.publicAccessCode = accessCode;
     $('#publicAccessForm').hidden = true;
     renderPublicShare({...data, assets: [...assets.values()]}, append);
     state.publicShareNextOffset = next;
-    stopGuestExpiry?.();
-    stopGuestExpiry = watchShareExpiry(data.share, () => clearGuestView('分享已过期，请联系分享者获取新链接。'));
   } catch (error) {
-    if (revision === publicShareRevision) toast(error.message || '暂时无法读取分享', true);
+    if (revision !== publicShareRevision) return;
+    if (state.publicShareData && (error.status >= 500 || error.status === 429)) {
+      toast('暂时无法更新分享，请稍后重试', true);
+    } else if (error.status) clearGuestView(error.message);
+    else toast(error.message || '暂时无法读取分享', true);
   } finally {
     if (!append && revision === publicShareRevision) publicShareRefreshing = false;
   }
@@ -9565,6 +9627,7 @@ $('#shareForm').addEventListener('submit', async event => {
     const logo = await readBrandFile(file);
     if (session !== sharePopupSession) return;
     const endpoint = `/api/projects/${projectId}/shares${scope === 'folders' ? '/folders' : ''}`;
+    const sentAt = performance.now();
     const share = await api(endpoint, {
       method: 'POST',
       body: JSON.stringify({
@@ -9595,6 +9658,9 @@ $('#shareForm').addEventListener('submit', async event => {
       }),
     });
     if (session !== sharePopupSession) return;
+    const deadline = deliveryDeadline(share, sentAt);
+    schedulePreviewExpiry(deadline);
+    if (deadline <= performance.now()) return;
     const panel = $('#shareWatermarkProgress');
     stopDeliveryProgress(panel);
     panel.hidden = !share.file_watermark;
@@ -9609,7 +9675,6 @@ $('#shareForm').addEventListener('submit', async event => {
     if (share.cloud_task_failed) toast('分享已创建，云缓存未开始。可到交付页面重试。', true);
     else if (share.watermark_task_failed) toast('链接已创建，请在水印进度中重新生成。', true);
     else toast(share.cloud_task_id ? '分享已创建，正在准备云缓存' : '安全分享已创建');
-    schedulePreviewExpiry(share);
     if (projectId === state.currentProjectId) await loadProjectWorkspace(projectId, true);
   } catch (error) { if (session === sharePopupSession) toast(error.message, true); }
   finally { if (session === sharePopupSession) button.disabled = false; }
@@ -9855,7 +9920,8 @@ $('#publicAssets').addEventListener('submit', async event => {
   button.disabled = true;
   try {
     if (Object.keys(changes).length) {
-      await api(endpoint, {method: 'PATCH', body: JSON.stringify({...changes, access_code: state.publicAccessCode})});
+      const result = await guestRequest(endpoint, {method: 'PATCH', json: {...changes, access_code: state.publicAccessCode}});
+      if (!result) return;
       toast('素材信息已保存');
     }
     await loadPublicShare(state.publicAccessCode);
@@ -10053,10 +10119,8 @@ document.addEventListener('submit', async event => {
   if (button.disabled) return;
   button.disabled = true;
   try {
-    const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}/comments`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const comment = await guestRequest(`/api/public/shares/${encodeURIComponent(token)}/comments`, {
+      json: {
         access_code: state.publicAccessCode,
         asset_id: Number(form.dataset.publicCommentForm),
         version_id: versionId || null,
@@ -10068,24 +10132,19 @@ document.addEventListener('submit', async event => {
         x: form.dataset.anchorX == null ? null : Number(form.dataset.anchorX),
         y: form.dataset.anchorY == null ? null : Number(form.dataset.anchorY),
         drawing: form.draftDrawing || [],
-      }),
+      },
     });
-    if (!response.ok) {
-      const payload = await response.json();
-      if (response.status === 404 && payload.detail === '分享版本不存在') {
-        throw new Error('这个版本已移出分享范围。请先复制草稿，刷新页面后核对当前版本。');
-      }
-      throw new Error(payload.detail || '评论发布失败');
-    }
-    const comment = await response.json();
-    if (scope !== attachmentScope()) return;
+    if (!comment || scope !== attachmentScope()) return;
     if (clearPublishedFields(form, values, selection, replyTo === form.dataset.replyTo)) {
       form.reset();
       form.elements.guest_name.value = values.guest_name;
       resetPublicCommentContext(form.closest('[data-public-asset]') || card, form);
     }
     await finishCommentUploads(comment, files, scope);
-  } catch (error) { toast(error.message, true); }
+  } catch (error) {
+    toast(error.status === 404 && error.message === '分享版本不存在'
+      ? '这个版本已移出分享范围。请先复制草稿，刷新页面后核对当前版本。' : error.message, true);
+  }
   finally { button.disabled = false; }
 });
 

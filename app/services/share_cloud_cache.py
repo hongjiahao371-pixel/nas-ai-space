@@ -18,7 +18,7 @@ from app.config import Settings
 from app.database import Database
 from app.services.proxy import LOW_BITRATE_PROFILES, generate_proxy, low_bitrate_path, usable_proxy
 from app.services.scanner import indexed_source_path
-from app.services.share_watermarks import render_watermark, watermark_copy
+from app.services.share_watermarks import render_share_watermark, watermark_copy
 from app.services.workspaces import WorkspaceService, share_expiry_utc, share_is_active, shared_versions
 
 
@@ -257,7 +257,9 @@ class ShareCloudCache:
             copy = watermark_copy(self.database, self.settings, share, version)
             if not copy:
                 raise ValueError("水印副本无法生成")
-            render_watermark(copy, cancelled, settings=self.settings, ensure_quality=quality)
+            if not render_share_watermark(self.database, self.settings, share["id"], copy, cancelled,
+                                          ensure_quality=quality):
+                raise ValueError("分享已关闭或删除")
             return low_bitrate_path(copy.destination, quality), copy.key
         result = generate_proxy(
             self.database, self.settings, version["id"], progress, cancelled,

@@ -65,7 +65,7 @@ from app.services.share_presentation import LOGO_LIMIT, POSTER_LIMIT
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
 from app.services.share_settings import ShareRemoval, ShareSettingsPatch, ShareVerification
 from app.services.share_settings import change_share_settings, remove_share, share_settings, verify_share_link
-from app.services.share_watermarks import WatermarkResolution, active_watermark_share, watermark_ready, watermark_request
+from app.services.share_watermarks import WatermarkResolution, active_watermark_share, cleanup_deleted_watermarks, watermark_ready, watermark_request
 from app.services.watermark_delivery import watermark_progress
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
 from app.services.cloud_inventory import delete_idle_object, list_cloud_objects
@@ -995,7 +995,7 @@ def _workspace_ticket(
     share_version_id: int | None = None,
     cloud_object: str = "",
     text_preview: bool = False,
-    video_comment_id: int | None = None,
+    attachment_comment_id: int | None = None,
     preview_pages: int = 0,
     watermark_revision: str = "",
 ) -> str:
@@ -1022,7 +1022,7 @@ def _workspace_ticket(
             share_version_id,
             cloud_object,
             text_preview,
-            video_comment_id,
+            attachment_comment_id,
             preview_pages,
             watermark_revision,
         )
@@ -1051,7 +1051,7 @@ def _comment_attachment_payload(
     url = _workspace_ticket(
         str(path), mime, str(attachment["original_name"] or attachment["name"]), share_token=share_token,
         share_asset_id=share_asset_id, share_version_id=share_version_id,
-        video_comment_id=attachment["comment_id"] if video else None, watermark_revision=watermark_revision,
+        attachment_comment_id=attachment["comment_id"], watermark_revision=watermark_revision,
     )
     payload = {
         "name": attachment["name"], "original_name": attachment["original_name"],
@@ -3965,6 +3965,7 @@ async def create_folder_share_link(project_id: int, payload: FolderShareCreate, 
 
 
 async def _create_share_link(project_id: int, payload: ShareCreate, principal: dict[str, Any]) -> dict[str, Any]:
+    started = datetime.now(timezone.utc)
     _project_context(project_id, principal, MANAGE_ROLES)
     folders = list(dict.fromkeys(payload.folder_ids or []))
     scopes = [payload.asset_id is not None, payload.asset_ids is not None or bool(folders),
@@ -4088,6 +4089,7 @@ async def _create_share_link(project_id: int, payload: ShareCreate, principal: d
             logger.warning("云缓存任务未能加入队列，分享已创建")
             result["cloud_task_failed"] = True
     result["expires_in_ms"] = share_expires_in_ms(share["expires_at"])
+    result["authorized_expires_in_ms"] = share_expires_in_ms(share["expires_at"], started)
     return result
 
 
@@ -4175,8 +4177,11 @@ async def _share_request(request: Request, model):
 
 @app.get("/api/shares/{share_id}/settings")
 def read_share_settings(share_id: int, principal: Auth) -> dict[str, Any]:
+    started = datetime.now(timezone.utc)
     share = _managed_share(share_id, principal, require_active=False)
-    return share_settings(state.workspaces, share["project_id"], share_id)
+    result = share_settings(state.workspaces, share["project_id"], share_id)
+    result["authorized_expires_in_ms"] = share_expires_in_ms(share["expires_at"], started)
+    return result
 
 
 @app.post("/api/shares/{share_id}/verify-link")
@@ -4198,6 +4203,7 @@ async def verify_existing_share(share_id: int, request: Request, principal: Auth
 
 @app.patch("/api/shares/{share_id}/settings")
 async def edit_share_settings(share_id: int, request: Request, principal: Auth, background: BackgroundTasks) -> dict[str, Any]:
+    started = datetime.now(timezone.utc)
     share = _managed_share(share_id, principal, require_active=False)
     payload = await _share_request(request, ShareSettingsPatch)
     changing, revision = change_share_settings(
@@ -4206,6 +4212,7 @@ async def edit_share_settings(share_id: int, request: Request, principal: Auth, 
     _audit(principal, "share.settings", "share", str(share_id),
            {"fields": sorted(payload.model_fields_set - {"revision"}), "watermark_changed": changing})
     result = share_settings(state.workspaces, share["project_id"], share_id)
+    result["authorized_expires_in_ms"] = share_expires_in_ms(share["expires_at"], started)
     result.update(watermark_reprocessing=False, cloud_reprocessing=False)
     if changing and result["active"]:
         try:
@@ -4231,6 +4238,7 @@ async def delete_existing_share(share_id: int, request: Request, principal: Auth
     share = _managed_share(share_id, principal, require_active=False)
     payload = await _share_request(request, ShareRemoval)
     remove_share(state.database, share["project_id"], share_id, payload)
+    background.add_task(cleanup_deleted_watermarks, state.database, settings, share_id)
     _audit(principal, "share.delete", "share", str(share_id), {"project_id": share["project_id"]})
     if state.tasks.share_cloud_cache.configured:
         background.add_task(state.tasks.share_cloud_cache.purge, share_id)
@@ -4389,6 +4397,7 @@ def _public_share_access(request: Request, token: str, access_code: str) -> dict
 
 @app.post("/api/public/shares/{token}")
 async def public_share(token: str, payload: PublicShareAccess, request: Request, background: BackgroundTasks) -> dict[str, Any]:
+    started = datetime.now(timezone.utc)
     share = _public_share_access(request, token, payload.access_code)
     protected = bool(share["options"].get("file_watermark"))
     limit = min(24, payload.limit) if protected else payload.limit
@@ -4439,6 +4448,7 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
             )
         } | {
             "expires_in_ms": share_expires_in_ms(share["expires_at"]),
+            "authorized_expires_in_ms": share_expires_in_ms(share["expires_at"], started),
             "file_watermark": protected,
             "brand_logo": state.workspaces.share_logo(share["id"]),
             "brand_color": share["options"].get("brand_color", "#7c8cff"),
@@ -4648,40 +4658,31 @@ def _workspace_media_entry(ticket: str):
         raise HTTPException(status_code=404, detail="媒体访问链接已失效")
     # 旧票据可能没有分享及版本标识。
     path = entry[0]
-    video_comment_id = entry[10] if len(entry) > 10 else None
+    attachment_comment_id = entry[10] if len(entry) > 10 else None
     share = None
     text_preview = len(entry) > 9 and entry[9]
     share_token = str(entry[5]) if len(entry) > 5 else ""
     if share_token:
         share = state.workspaces.share_by_token(share_token)
         asset_id = entry[6] if len(entry) > 6 else None
-        if not share or (asset_id and not state.workspaces.share_allows_asset(share, asset_id)):
+        if not share or not asset_id or not state.workspaces.share_allows_asset(share, asset_id):
             raise HTTPException(status_code=403, detail="分享已关闭、过期或素材已移出分享范围")
         if (entry[12] if len(entry) > 12 else "") != share["options"].get("watermark_revision", ""):
             raise HTTPException(status_code=403, detail="分享水印已更新，请刷新分享页面")
         if text_preview and share["options"].get("file_watermark"):
             raise HTTPException(status_code=403, detail="分享要求使用带水印的预览")
         version_id = entry[7] if len(entry) > 7 else None
-        if version_id is not None and not state.database.fetchone(
-            "SELECT id FROM asset_versions WHERE id = ? AND archived_at IS NULL", (version_id,),
-        ):
-            raise HTTPException(status_code=403, detail="分享版本已移出审阅")
-        object_key = entry[8] if len(entry) > 8 else ""
-        if (object_key or text_preview or video_comment_id or (len(entry) > 11 and entry[11])) and version_id is not None:
-            pinned = share["options"].get("version_id")
-            if pinned is None and not share["can_view_versions"]:
-                asset = state.database.fetchone("SELECT cover_version_id FROM assets WHERE id = ?", (asset_id,))
-                pinned = asset["cover_version_id"] if asset else None
-            if pinned is not None and pinned != version_id:
-                raise HTTPException(status_code=403, detail="分享的交付版本已更新")
-    if video_comment_id is not None:
+        if version_id is not None and not state.workspaces.share_allows_version(share, asset_id, version_id):
+            raise HTTPException(status_code=403, detail="分享的交付版本已更新或已移出审阅")
+    if attachment_comment_id is not None:
         row = state.database.fetchone(
-            """SELECT rc.asset_id, rc.visibility FROM comment_attachments ca
+            """SELECT rc.asset_id, rc.version_id, rc.visibility FROM comment_attachments ca
                JOIN review_comments rc ON rc.id=ca.comment_id WHERE ca.comment_id=? AND ca.name=?""",
-            (video_comment_id, Path(path).name),
+            (attachment_comment_id, Path(path).name),
         )
-        if not row or (share and (row["asset_id"] != entry[6] or row["visibility"] != "external")):
-            raise HTTPException(status_code=404, detail="评论视频已移除")
+        if not row or (share and (row["asset_id"] != entry[6] or row["version_id"] != entry[7]
+                                 or row["visibility"] != "external")):
+            raise HTTPException(status_code=404, detail="评论附件已移除")
     return entry, share
 
 
@@ -4689,7 +4690,7 @@ def _workspace_media_entry(ticket: str):
 async def prepare_comment_video(ticket: str, retry: bool = False, audio_only: bool = False) -> dict[str, str]:
     entry, _ = _workspace_media_entry(ticket)
     comment_id = entry[10] if len(entry) > 10 else None
-    if not comment_id:
+    if not comment_id or not entry[1].startswith("video/"):
         raise HTTPException(status_code=404, detail="评论视频不存在")
     source = Path(entry[0])
     try:
@@ -4727,7 +4728,7 @@ def workspace_media(ticket: str, local: bool = False, comment_preview: bool = Fa
         with zipfile.ZipFile(path) as archive:
             return Response(archive.read(f"{page}.jpg"), media_type="image/jpeg")
     if comment_preview:
-        if len(entry) <= 10 or not entry[10] or not Path(path).is_file():
+        if len(entry) <= 10 or not entry[10] or not mime_type.startswith("video/") or not Path(path).is_file():
             raise HTTPException(status_code=404, detail="评论视频不存在")
         source = Path(path)
         path = comment_video_cache(settings, source) / (comment_video_revision(source) + ".mp4")
