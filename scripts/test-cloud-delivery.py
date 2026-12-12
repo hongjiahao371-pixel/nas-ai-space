@@ -111,7 +111,18 @@ def verify(work, client, base, store, endpoint, browser):
     edit = page.locator("[data-edit-share-cloud]")
     expect(edit).to_contain_text("480p 云缓存 · 1 个就绪")
     edit.click()
-    expect(page.locator("#deliveryCloudProgress")).to_contain_text("480p · 1 / 1")
+    progress = page.locator("#deliveryCloudProgress")
+    expect(progress).to_contain_text("480p · 1 / 1")
+    # Simulate the storage provider evicting this video, without changing the application index.
+    objects = store.list_objects_v2(Bucket="review")["Contents"]
+    assert len(objects) == 1
+    key = objects[0]["Key"]
+    store.delete_object(Bucket="review", Key=key)
+    progress.locator("[data-verify-cloud]").click()
+    expect(progress).to_contain_text("云端缺失")
+    progress.locator("[data-repair-cloud-version]").click()
+    expect(progress).to_contain_text("大小一致", timeout=60000)
+    assert store.head_object(Bucket="review", Key=key)["ContentLength"] == objects[0]["Size"]
     page.set_viewport_size({"width": 390, "height": 844})
     settings = page.locator("#shareCloudForm")
     settings.locator("select").select_option("720p")
@@ -133,6 +144,27 @@ def verify(work, client, base, store, endpoint, browser):
     assert video.evaluate("v => [v.videoWidth, v.videoHeight]") == [1280, 720]
     red, _, blue = Image.open(io.BytesIO(video.screenshot())).convert("RGB").getpixel((128, 120))
     assert blue > red + 80
+    guest.close()
+    client.put("/api/settings/cloud-cache", json={"idle_days": 7}).raise_for_status()
+    page.locator("[data-toggle-delivery]").click()
+    page.locator("#dialogConfirm").click()
+    expect(page.locator("[data-toggle-delivery]")).to_have_text("重新启用")
+    page.goto(base + "/#operations")
+    page.locator("#openCloudInventory").click()
+    page.locator("#cloudInventorySearch").fill("Preview")
+    page.locator("#cloudInventoryState").select_option("idle")
+    rows = page.locator("[data-cache-row]").filter(has_text="720p")
+    expect(rows).to_have_count(1)
+    rows.locator("[data-remove-cache]").click()
+    page.locator("#dialogCancel").click()
+    expect(rows).to_have_count(1)
+    rows.locator("[data-remove-cache]").click()
+    page.locator("#dialogConfirm").click()
+    expect(rows).to_have_count(0)
+    assert not store.list_objects_v2(Bucket="review").get("Contents")
+    version = asset["cover_version_id"]
+    original = post(f"/api/asset-versions/{version}/ticket?variant=original")
+    assert client.get(original["url"]).content == (work / "blue.mp4").read_bytes()
 
 
 if __name__ == "__main__":
@@ -148,4 +180,4 @@ if __name__ == "__main__":
                 chrome = pw.chromium.launch(executable_path=args.chromium)
                 verify(folder, api, url, storage, options["NAS_AI_SHARE_CACHE_ENDPOINT"], chrome)
                 chrome.close()
-    print("Cloud retry, live status, pinned version and signed playback verified")
+    print("Cloud retry, live status, pinned version, signed playback, repair and idle cleanup verified")

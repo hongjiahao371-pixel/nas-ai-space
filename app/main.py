@@ -66,6 +66,7 @@ from app.services.share_presentation import normalize_share_logo, normalize_shar
 from app.services.share_watermarks import WatermarkResolution, active_watermark_share, watermark_ready, watermark_request
 from app.services.watermark_delivery import watermark_progress
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
+from app.services.cloud_inventory import delete_idle_object, list_cloud_objects
 from app.services.project_colors import coverage as project_color_coverage
 from app.services.project_file_filters import ProjectFileFilters
 from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService, normalize_project_tags, shared_versions as _shared_versions
@@ -4008,6 +4009,36 @@ def cloud_cache_settings(principal: Auth) -> dict[str, Any]:
     return state.tasks.share_cloud_cache.summary()
 
 
+@app.get("/api/settings/cloud-cache/objects")
+def cloud_cache_objects(
+    principal: Auth, filter_state: Literal["all", "active", "idle", "pending"] = Query("all", alias="state"),
+    q: str = Query("", max_length=200), limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    _require_admin(principal)
+    cache = state.tasks.share_cloud_cache
+    if not cache.configured:
+        raise HTTPException(status_code=409, detail="尚未配置云缓存")
+    return list_cloud_objects(cache, filter_state, q, limit, offset)
+
+
+@app.delete("/api/settings/cloud-cache/objects/{object_id}")
+def remove_cloud_cache_object(object_id: str, principal: Auth) -> dict[str, bool]:
+    _require_admin(principal)
+    cache = state.tasks.share_cloud_cache
+    if not cache.configured:
+        raise HTTPException(status_code=409, detail="尚未配置云缓存")
+    try:
+        delete_idle_object(cache, object_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    _audit(principal, "share.cloud.delete", "cloud-cache", object_id)
+    return {"ok": True}
+
+
 @app.put("/api/settings/cloud-cache")
 def update_cloud_cache_settings(payload: ShareCacheRetention, principal: Auth, background: BackgroundTasks) -> dict[str, Any]:
     _require_admin(principal)
@@ -4049,15 +4080,39 @@ async def refresh_share_watermarks(share_id: int, principal: Auth) -> dict[str, 
 
 
 @app.get("/api/shares/{share_id}/cloud-cache")
-def share_cloud_cache_progress(share_id: int, principal: Auth) -> dict[str, Any]:
+def share_cloud_cache_progress(
+    share_id: int, principal: Auth, details: bool = False, verify: bool = False,
+) -> dict[str, Any]:
     share = state.workspaces.share(share_id)
     if not share:
         raise HTTPException(status_code=404, detail="分享不存在")
     _project_context(share["project_id"], principal, MANAGE_ROLES)
     try:
-        return state.tasks.share_cloud_cache.progress(share_id)
+        return state.tasks.share_cloud_cache.progress(share_id, details=details, verify=verify)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/shares/{share_id}/cloud-cache/versions/{version_id}", status_code=202)
+async def repair_share_cloud_video(share_id: int, version_id: int, principal: Auth) -> dict[str, Any]:
+    share = state.workspaces.share(share_id)
+    if not share:
+        raise HTTPException(status_code=404, detail="分享不存在")
+    _project_context(int(share["project_id"]), principal, MANAGE_ROLES)
+    options = state.workspaces.share_options(share_id)
+    try:
+        report = state.tasks.share_cloud_cache.progress(share_id, details=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not any(item["version_id"] == version_id for item in report["videos"]):
+        raise HTTPException(status_code=404, detail="该视频已不在交付范围内")
+    task_id, existing = await state.tasks.submit_unique(
+        "share_cloud_cache", {"share_id": share_id, "revision": options.get("cloud_revision", ""),
+                              "repair_version": version_id},
+        priority=6, user_id=principal.get("user_id"),
+    )
+    _audit(principal, "share.cloud.repair", "share", str(share_id), {"version_id": version_id})
+    return {"task_id": task_id, "existing": existing}
 
 
 @app.put("/api/shares/{share_id}/cloud-cache")

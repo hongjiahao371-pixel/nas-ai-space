@@ -1783,6 +1783,7 @@ button.applied-project-tag::after { content: ' ×'; color: var(--muted); }
 
 /* ===== 阶段五（修复批量选择） ===== */
 .repair-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+#view-operations .repair-actions { max-width: 100%; flex-wrap: wrap; }
 .backup-controls { flex-wrap: wrap; margin: 12px 0 8px; }
 .backup-controls label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; }
 .backup-panel #recoveryList { margin-top: 12px; }
@@ -2265,6 +2266,35 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 .model-preview-controls button.secondary { color: #e4edfc; background: #222f42; border-color: #4e627e; }
 .model-preview-controls button[aria-pressed="true"] { color: #fff; background: #2356b4; border-color: #82acfc; }
 .cloud-retention { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+.cloud-ops, .cache-footer { flex-wrap: wrap; }
+.cache-metrics, .cache-filters, .cache-list article, .cloud-video-row { display: grid; gap: 12px; align-items: center; }
+.cache-metrics { margin: 18px 0 12px; padding: 14px; border-radius: 10px; background: var(--inset); grid-template-columns: repeat(3, minmax(0,1fr)); }
+.cache-metrics strong, .cache-list b, .cloud-video-row b { display: block; color: var(--text); }
+.cache-metrics strong { font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
+.cache-metrics span, .cache-footer, .cache-list small, .cloud-video-row small { font-size: var(--fs-sm); color: var(--muted); }
+.cache-filters { grid-template-columns: minmax(0,1fr) 132px auto; margin: 12px 0; }
+.cache-filters #cloudInventorySearch, .cache-filters #cloudInventoryState { margin: 0; min-width: 0; }
+.cache-list, .cloud-video-list { max-height: min(42vh, 352px); overflow: auto; overscroll-behavior: contain; }
+.cache-list article { grid-template-columns: minmax(0,1fr) 130px auto; padding: 14px 4px; font-size: var(--fs-sm); border-bottom: 1px solid var(--line); }
+.cache-list article > div, .cloud-video-row > div, .cache-metrics span { min-width: 0; overflow-wrap: anywhere; }
+.cache-list article > :nth-child(2) { font-variant-numeric: tabular-nums; }
+.cache-list .cache-usage { min-width: 76px; font-size: var(--fs-sm); text-align: center; color: var(--accent-ink); }
+.cache-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; }
+.cache-footer .secondary:disabled { opacity: .45; cursor: default; }
+.cloud-video-list { max-height: min(30vh, 236px); }
+.cloud-video-list:empty { display: none; }
+.cloud-video-row { grid-template-columns: minmax(0,1fr) auto; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
+.cloud-video-row[data-issue] small { color: var(--danger-ink); }
+#shareCloudModal .modal-card { width: min(490px, 100%); }
+@media(max-width: 560px) {
+  #cloudInventoryModal .modal-card, #shareCloudModal .modal-card { padding: 18px; min-width: 0; }
+  .cache-metrics { padding: 10px; gap: 6px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .cache-metrics span:first-child, .cache-filters #cloudInventorySearch { grid-column: 1 / -1; }
+  .cache-filters, .cache-list article { grid-template-columns: minmax(0,1fr) auto; gap: 6px; }
+  .cache-list article > :first-child { grid-column: 1 / -1; }
+  .cache-list, .cloud-video-list { max-height: 32vh; }
+  .cloud-video-row .secondary { padding: 0 7px; }
+}
 
 .review-comment.linked-comment { outline: 2px solid var(--accent, #8fa7ff); outline-offset: -2px; border-radius: 10px; }
 
@@ -2329,3 +2359,7 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 .project-member-row > div { min-width: 0; overflow-wrap: anywhere; }
 .project-member-row > .member-fixed { width: auto; height: auto; border-radius: 5px; padding: 4px 7px; white-space: nowrap; }
 @media (max-width: 600px) { .project-member-row { grid-template-columns: 28px minmax(0, 1fr); } .project-member-row > button, .project-member-row > .member-fixed { grid-column: 2; justify-self: end; } }
+
+.review-comment-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0 0 10px; }
+.review-comment-filters select, .review-comment-filters button { min-height: 32px; width: 100%; font-size: var(--fs-sm); }
+.review-comment-filters select { border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text-soft); padding: 0 8px; }
