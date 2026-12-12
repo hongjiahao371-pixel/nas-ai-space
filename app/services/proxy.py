@@ -453,6 +453,10 @@ def generate_proxy(
         raise
 
 
+def look_revision(file: dict[str, Any]) -> str:
+    return f"{file['id']}:{file['size']}:{file['mtime_ns']}"
+
+
 def generate_look_preview(
     database: Database,
     settings: Settings,
@@ -460,37 +464,40 @@ def generate_look_preview(
     lut_file_id: int,
     progress: Callable[[float, str], None],
     cancelled: Callable[[], bool],
+    source_revision: str | None = None,
+    lut_revision: str | None = None,
 ) -> dict[str, Any]:
     version = database.fetchone(
         """SELECT av.*, f.path, f.size AS source_size, f.mtime_ns FROM asset_versions av
            LEFT JOIN files f ON f.id = av.file_id WHERE av.id = ?""",
         (version_id,),
     )
-    lut_file = database.get_file(lut_file_id)
     if not version or not version.get("path"):
         raise FileNotFoundError("素材版本的原文件不存在")
-    if not lut_file or not lut_file.get("path"):
-        raise FileNotFoundError("LUT 文件不存在")
-    file = {"path": version["path"], "size": version["source_size"], "mtime_ns": version["mtime_ns"]}
-    source = indexed_source_path(settings, file)
+    file = {"id": version["file_id"], "path": version["path"], "size": version["source_size"], "mtime_ns": version["mtime_ns"]}
+    if source_revision is not None and source_revision != look_revision(file):
+        raise ValueError("原文件已更新，请重新打开预览")
     scope = (version_id, version["file_id"], file["size"], file["mtime_ns"])
-    lut_source = indexed_source_path(settings, lut_file)
-    if lut_source.suffix.lower() not in LUT_EXTENSIONS:
-        raise ValueError("请选择 .cube、.3dl、.look 或 .lut 格式")
-    if version["kind"] not in {"image", "video"}:
-        raise ValueError("LUT 预览仅支持图片和视频")
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("FFmpeg 不可用")
-
-    target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id) / "looks"
-    target.mkdir(parents=True, exist_ok=True)
-    preview = target / ("preview.mp4" if version["kind"] == "video" else "preview.jpg")
-    database.execute(
-        """UPDATE asset_versions SET look_status = 'processing', look_name = ?,
-           look_error = ''""" + _CURRENT_VERSION,
-        (str(lut_file["name"])[:240], *scope),
-    )
     try:
+        lut_file = database.get_file(lut_file_id)
+        if not lut_file or not lut_file.get("path") or lut_file["status"] == "missing":
+            raise FileNotFoundError("LUT 文件不存在")
+        if lut_revision is not None and lut_revision != look_revision(lut_file):
+            raise ValueError("LUT 文件已更新，请重新选择")
+        source = indexed_source_path(settings, file)
+        lut_source = indexed_source_path(settings, lut_file)
+        if lut_source.suffix.lower() not in LUT_EXTENSIONS:
+            raise ValueError("请选择 .cube、.3dl、.look 或 .lut 格式")
+        if version["kind"] not in {"image", "video"}:
+            raise ValueError("LUT 预览仅支持图片和视频")
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("FFmpeg 不可用")
+
+        # Only publish the new name together with the new bytes. The active task
+        # reports processing; cancellation needs no mutation of the prior result.
+        target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id) / "looks"
+        target.mkdir(parents=True, exist_ok=True)
+        preview = target / ("preview.mp4" if version["kind"] == "video" else "preview.jpg")
         with tempfile.TemporaryDirectory(prefix=".look-", dir=target) as work:
             staged = Path(work) / preview.name
             lut, lut_filter = prepare_lut(lut_source, staged.parent)
@@ -526,10 +533,6 @@ def generate_look_preview(
         progress(1, "LUT 预览已就绪")
         return {"version_id": version_id, "look_path": str(preview), "look_name": lut_file["name"]}
     except InterruptedError:
-        database.execute(
-            """UPDATE asset_versions SET look_status = 'not_requested', look_error = ''""" + _CURRENT_VERSION,
-            scope,
-        )
         raise
     except Exception as exc:
         database.execute(

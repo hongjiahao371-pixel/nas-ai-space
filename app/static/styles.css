@@ -1082,7 +1082,7 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .share-permissions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .share-permissions label { min-height: 38px; padding: 0 9px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--inset); }
 .share-created { margin-top: 16px; padding: 13px; border: 1px solid rgba(85,214,167,.2); border-radius: 10px; background: rgba(85,214,167,.05); }
-#shareModal, #versionModal, #versionManagerModal, #reviewExportModal, #editingProxyModal { z-index: 74; }
+#shareModal, #versionModal, #versionManagerModal, #reviewExportModal, #editingProxyModal, #lookModal { z-index: 74; }
 .version-management-list { display: grid; gap: 8px; margin-top: 12px; }
 .version-management-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .version-drag { cursor: grab; touch-action: none; user-select: none; padding: 6px; color: var(--muted); }
@@ -1096,8 +1096,8 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .share-brand-fields { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
 #shareAssetChoice { overflow-wrap: anywhere; }
 @media (min-width: 641px) { #shareAssetChoice:not(.outside-results) { display: none; } }
-.share-asset-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.share-asset-pages [role=status] { flex: 1; min-width: 8em; color: var(--muted); }
+.picker-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.picker-pages [role=status] { flex: 1; min-width: 8em; color: var(--muted); }
 .share-folder-choices { display: grid; gap: 4px; max-height: 13rem; overflow: auto; }
 #shareModal .share-folder-choices label { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 #shareModal .share-folder-choices input { flex: 0 0 auto; }
@@ -1323,6 +1323,9 @@ button.applied-project-tag::after { content: ' ×'; color: var(--muted); }
 .version-picker-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .version-picker-search input { width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; outline: 0; background: var(--field); color: var(--text); }
 .version-file-selection { min-height: 38px; padding: 9px 11px; display: flex; align-items: center; gap: 8px; border: 1px solid rgba(59,130,246,.25); border-radius: 8px; background: rgba(59,130,246,.06); color: var(--muted); font-size: var(--fs-sm); }
+#lookFileSelection b { flex: 0 0 auto; color: var(--accent-ink); }
+#lookPickerResults .asset-picker-row small { white-space: normal; overflow-wrap: anywhere; }
+#lookFileSelection span { min-width: 0; overflow-wrap: anywhere; }
 .version-file-selection b { color: var(--accent-soft); }
 .compact-results { max-height: 250px; overflow: auto; }
 
@@ -1331,7 +1334,7 @@ button.applied-project-tag::after { content: ' ×'; color: var(--muted); }
 .consistency-status span.ok { color: var(--success); }
 .consistency-status span.warning { color: var(--danger); }
 .consistency-status small { color: var(--muted); }
-.lut-file-icon { width: 42px; height: 42px; display: grid; place-items: center; border: 1px solid rgba(59,130,246,.28); border-radius: 8px; background: linear-gradient(135deg, rgba(91,224,192,.13), rgba(59,130,246,.16)); color: var(--accent-soft); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .8px; }
+.lut-file-icon { width: 42px; height: 42px; display: grid; place-items: center; border: 1px solid rgba(59,130,246,.28); border-radius: 8px; background: linear-gradient(135deg, rgba(91,224,192,.13), rgba(59,130,246,.16)); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .8px; }
 .inbox-path { margin: 16px 0 10px; padding: 11px; display: grid; gap: 6px; border: 1px solid rgba(59,130,246,.24); border-radius: 9px; background: var(--inset); }
 .inbox-path span, .inbox-note { color: var(--muted); font-size: var(--fs-xs); }
 .inbox-path code { color: var(--accent-soft); font-size: var(--fs-sm); overflow-wrap: anywhere; }

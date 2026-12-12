@@ -1555,9 +1555,14 @@ class CoreTests(unittest.TestCase):
                    id INTEGER PRIMARY KEY, library_id INTEGER, path TEXT, kind TEXT, status TEXT,
                    size INTEGER, mtime_ns INTEGER, quick_hash TEXT, scan_token TEXT)"""
             )
+            connection.execute("INSERT INTO files(id,path) VALUES(1,'/archive/grading/old.CUBE')")
         migrated = Database(legacy_path)
         migrated.initialize()
+        migrated.initialize()
         with migrated.connect() as connection:
+            row = connection.execute("SELECT name, extension, relative_path FROM files WHERE id=1").fetchone()
+            self.assertEqual(tuple(row), ("old.CUBE", ".cube", "old.CUBE"))
+            self.assertIn("idx_files_extension_library", {r[1] for r in connection.execute("PRAGMA index_list(files)")})
             columns = {row[1] for row in connection.execute("PRAGMA table_info(files)")}
             task_columns = {row[1] for row in connection.execute("PRAGMA table_info(tasks)")}
         self.assertTrue({
@@ -3510,6 +3515,125 @@ class APITests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertEqual(self.client.get(url, params=invalid).status_code, 400)
                 self.assertEqual(self.client.post(folders_url, json={"name": "无效", "filters": invalid}).status_code, 400)
+
+    def test_lut_picker_filters_formats_before_paging_and_respects_library_access(self) -> None:
+        from app.security import hash_password, token_digest
+
+        for name in ("range-a.cube", "range-b.3dl", "range-c.look", "range-d.lut", "range-noise.txt"):
+            response = self.client.post("/api/uploads", content=b"fixture", headers={"X-Filename": name})
+            self.assertEqual(response.status_code, 201)
+            item = response.json()["file"]
+            state.database.execute(
+                "UPDATE files SET name=?, relative_path=? WHERE id=?",
+                (name, "Été%_/" + name, item["id"]),
+            )
+        member = state.database.create_user("look-browser", "调色", hash_password("test-password-only"), "member", [])
+        bearer = "look-picker-membership-test"
+        until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        state.database.create_session(member["id"], token_digest(bearer), until)
+        headers = {"Authorization": f"Bearer {bearer}"}
+        params = {"q": "e\u0301te\u0301%_", "limit": 2}
+        self.assertEqual(self.client.get("/api/look-files", headers=headers, params=params).json(), {"items": [], "total": 0})
+        state.database.set_user(member["id"], "调色", "member", True, [item["library_id"]])
+        first = self.client.get("/api/look-files", headers=headers, params=params).json()
+        second = self.client.get("/api/look-files", headers=headers, params=params | {"offset": 2}).json()
+        self.assertEqual((first["total"], second["total"]), (4, 4))
+        self.assertEqual([v["name"] for v in first["items"] + second["items"]],
+                         ["range-a.cube", "range-b.3dl", "range-c.look", "range-d.lut"])
+        self.assertEqual(set(first["items"][0]), {"id", "name", "relative_path", "size", "library_name"})
+
+    def _look_fixture(self):
+        folder = SCAN_ROOT / f"looks-{time.time_ns()}"
+        folder.mkdir()
+        library = state.database.create_library(folder.name, str(folder))
+        Image.new("RGB", (32, 32), "#557799").save(folder / "source.png")
+        (folder / "first.cube").write_text("LUT_1D_SIZE 2\n0 0 0\n1 1 1\n")
+        (folder / "broken.lut").write_text("not a LUT")
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        files = {row["name"]: row for row in state.database.fetchall(
+            "SELECT * FROM files WHERE library_id=?", (library["id"],)
+        )}
+        project = state.workspaces.create_project("调色验收", "", "#123456", None)
+        asset = state.workspaces.create_asset(project["id"], files["source.png"], None, "画面", None)
+        version = asset["cover_version_id"]
+        return version, files, f"/api/asset-versions/{version}/look-preview", f"/api/assets/{asset['id']}"
+
+    def test_lut_pending_cancel_releases_review_and_orphan_can_retry(self) -> None:
+        version, files, submit, detail = self._look_fixture()
+        payload = {"lut_file_id": files["first.cube"]["id"]}
+        def current():
+            return self.client.get(detail).json()["versions"][0]
+
+        # An older server could leave processing behind after a failed or cancelled task.
+        state.database.execute("UPDATE asset_versions SET look_status='processing' WHERE id=?", (version,))
+        self.assertEqual(current()["look_status"], "not_requested")
+        with patch.object(state.tasks, "_enqueue", new_callable=AsyncMock):
+            task = self.client.post(submit, json=payload).json()["task_id"]
+            self.assertEqual(current()["look_status"], "processing")
+            self.assertEqual(self.client.post(submit, json=payload).json(), {"task_id": task, "existing": True})
+            other = {"lut_file_id": files["broken.lut"]["id"]}
+            self.assertEqual(self.client.post(submit, json=other).status_code, 409)
+            self.assertEqual(self.client.post(f"/api/tasks/{task}/cancel").status_code, 200)
+            self.assertEqual(current()["look_status"], "not_requested")
+            second = self.client.post(submit, json=payload).json()["task_id"]
+            self.assertNotEqual(second, task)
+            self.assertEqual(self.client.post(f"/api/tasks/{task}/retry").status_code, 409)
+            self.client.post(f"/api/tasks/{second}/cancel")
+            state.database.execute("UPDATE files SET status='missing' WHERE id=?", (payload["lut_file_id"],))
+            query = {"q": Path(files["first.cube"]["path"]).parent.name}
+            self.assertEqual(self.client.get("/api/look-files", params=query).json()["total"], 1)
+            self.assertEqual(self.client.post(submit, json=payload).status_code, 409)
+
+    def test_lut_render_failure_preserves_previous_preview_and_recovers(self) -> None:
+        version, files, submit, detail = self._look_fixture()
+        def render(filename, outcome):
+            response = self.client.post(submit, json={"lut_file_id": files[filename]["id"]})
+            self.assertEqual(response.status_code, 202)
+            for _ in range(150):
+                task = state.database.get_task(response.json()["task_id"])
+                if task["status"] not in {"running", "pending"}:
+                    break
+                time.sleep(.02)
+            self.assertEqual(task["status"], outcome, task.get("error"))
+            return self.client.get(detail).json()["versions"][0]
+
+        with patch("app.services.proxy.shutil.which", return_value="ffmpeg"), patch(
+            "app.services.proxy._run", side_effect=lambda cmd: Path(cmd[-1]).write_bytes(b"graded")
+        ):
+            first = render("first.cube", "completed")
+            self.assertEqual(first["look_status"], "ready")
+            for deleted in (False, True):
+                if deleted:
+                    Path(files["broken.lut"]["path"]).unlink()
+                failed = render("broken.lut", "failed")
+                self.assertEqual(failed["look_status"], "error")
+                self.assertTrue(failed["look_error"])
+                self.assertEqual((failed["look_name"], failed["look_path"]), ("first.cube", first["look_path"]))
+                self.assertEqual(Path(failed["look_path"]).read_bytes(), b"graded")
+            retried = render("first.cube", "completed")
+            self.assertEqual((retried["look_status"], retried["look_error"]), ("ready", ""))
+
+    def test_lut_queued_revisions_cannot_replace_newer_media(self) -> None:
+        version, files, submit, _ = self._look_fixture()
+        with patch.object(state.tasks, "_enqueue", new_callable=AsyncMock):
+            task = self.client.post(submit, json={"lut_file_id": files["first.cube"]["id"]}).json()["task_id"]
+        payload = state.database.get_task(task)["payload"]
+        state.database.cancel_task(task)
+        def run():
+            return generate_look_preview(state.database, settings, version, payload["lut_file_id"],
+                                         lambda *_: None, lambda: False,
+                                         payload["source_revision"], payload["lut_revision"])
+
+        state.database.execute("UPDATE files SET mtime_ns=mtime_ns+1 WHERE id=?", (files["first.cube"]["id"],))
+        with self.assertRaisesRegex(ValueError, "LUT 文件已更新"):
+            run()
+        self.assertEqual(state.workspaces.version(version)["look_status"], "error")
+        state.database.execute("UPDATE files SET mtime_ns=mtime_ns+1 WHERE id=?", (files["source.png"]["id"],))
+        state.database.execute("UPDATE asset_versions SET look_name='new.cube', look_status='ready' WHERE id=?", (version,))
+        with self.assertRaisesRegex(ValueError, "原文件已更新"):
+            run()
+        current = state.workspaces.version(version)
+        self.assertEqual((current["look_status"], current["look_name"]), ("ready", "new.cube"))
 
     def test_project_curated_shares_enforce_live_scope_and_field_visibility(self) -> None:
         project_id = state.workspaces.create_project("精选分享", "内部项目说明", "#7c8cff", None)["id"]

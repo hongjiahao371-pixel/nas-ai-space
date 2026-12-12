@@ -3071,7 +3071,22 @@ def asset_tag_options(asset_id: int, principal: Auth, q: str = Query("", max_len
 
 @app.get("/api/assets/{asset_id}")
 def asset_details(asset_id: int, principal: Auth) -> dict[str, Any]:
+    # Read the queue first. If a render finishes while the asset is being read,
+    # the client gets one more poll, never a false completion with stale bytes.
+    rendering = {row["id"] for row in state.database.fetchall(
+        """SELECT v.id FROM tasks t JOIN asset_versions v ON v.id=json_extract(t.payload_json,'$.version_id')
+           WHERE t.type='generate_look_preview' AND t.status IN ('pending','running') AND v.asset_id=?""",
+        (asset_id,),
+    )}
     asset, role = _asset_context(asset_id, principal)
+    for version in asset["versions"]:
+        # Older servers persisted the requested name before producing a preview.
+        # An interrupted job cannot reliably identify the previous cached look.
+        if version["look_status"] == "processing":
+            version["look_name"] = ""
+            version["look_status"] = "ready" if version["look_path"] else "not_requested"
+        if version["id"] in rendering:
+            version.update(look_status="processing", look_error="")
     for comment in asset["comments"]:
         comment["attachments"] = [
             payload
@@ -3279,37 +3294,82 @@ def clear_editing_proxy(version_id: int, principal: Auth, profile: Literal["720p
     return result
 
 
+@app.get("/api/look-files")
+def list_look_files(
+    principal: Auth,
+    q: str = Query(default="", max_length=512),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    allowed = _library_ids(principal)
+    if allowed == []:
+        return {"items": [], "total": 0}
+    extensions = sorted(LUT_EXTENSIONS)
+    placeholders = ",".join("?" for _ in extensions)
+    clauses = [f"f.extension COLLATE NOCASE IN ({placeholders})", "f.status <> 'missing'"]
+    params: list[Any] = list(extensions)
+    if allowed is not None:
+        slots = ",".join("?" for _ in allowed)
+        clauses.append(f"f.library_id IN ({slots})")
+        params.extend(allowed)
+    with state.database.connect() as connection:
+        if query := q.strip():
+            def folded(value: str) -> str:
+                return unicodedata.normalize("NFC", value).casefold()
+            connection.create_function("look_fold", 1, folded, deterministic=True)
+            clauses.append("""(instr(look_fold(f.name), ?) OR instr(look_fold(COALESCE(f.relative_path,'')), ?)
+                              OR instr(look_fold(l.name), ?))""")
+            params.extend([folded(query)] * 3)
+        source = "FROM files f JOIN libraries l ON l.id = f.library_id WHERE " + " AND ".join(clauses)
+        connection.execute("BEGIN")
+        total = connection.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
+        rows = connection.execute(
+            f"""SELECT f.id, f.name, f.relative_path, f.size, l.name AS library_name {source}
+                ORDER BY f.name COLLATE NOCASE, f.id LIMIT ? OFFSET ?""", [*params, limit, offset],
+        ).fetchall()
+    return {"items": [dict(row) for row in rows], "total": total}
+
+
+def _active_look_task(version_id: int) -> dict[str, Any] | None:
+    return state.database.fetchone(
+        """SELECT id, json_extract(payload_json,'$.lut_file_id') AS lut_file_id FROM tasks
+           WHERE type = 'generate_look_preview' AND status IN ('pending', 'running')
+           AND json_extract(payload_json, '$.version_id') = ?
+           ORDER BY id DESC LIMIT 1""",
+        (version_id,),
+    )
+
+
 @app.post("/api/asset-versions/{version_id}/look-preview", status_code=202)
 async def create_asset_look_preview(
     version_id: int,
     payload: LookPreviewCreate,
     principal: Auth,
 ) -> dict[str, Any]:
+    from app.services.proxy import look_revision
+
     version, _, _ = _version_context(version_id, principal, EDIT_ROLES)
     if version["kind"] not in {"image", "video"}:
         raise HTTPException(status_code=409, detail="LUT 预览仅支持图片和视频")
     lut_file = _visible_file(payload.lut_file_id, principal)
+    if lut_file["status"] == "missing":
+        raise HTTPException(status_code=409, detail="LUT 已离线，请重新选择")
     if str(lut_file.get("extension") or "").lower() not in LUT_EXTENSIONS:
         raise HTTPException(status_code=409, detail="请选择 .cube、.3dl、.look 或 .lut 格式")
-    existing = state.database.fetchone(
-        """SELECT id FROM tasks WHERE type = 'generate_look_preview'
-           AND status IN ('pending', 'running')
-           AND json_extract(payload_json, '$.version_id') = ?
-           ORDER BY id DESC LIMIT 1""",
-        (version_id,),
-    )
+    source = state.database.get_file(version["file_id"]) if version.get("file_id") else None
+    if not source or source["status"] == "missing":
+        raise HTTPException(status_code=409, detail="素材版本的原文件已离线")
+    existing = _active_look_task(version_id)
     if existing:
+        if existing["lut_file_id"] != payload.lut_file_id:
+            raise HTTPException(status_code=409, detail="该版本正在生成其他 LUT 预览，请稍后重试")
         return {"task_id": int(existing["id"]), "existing": True}
     task_id = await state.tasks.submit(
         "generate_look_preview",
-        {"version_id": version_id, "lut_file_id": payload.lut_file_id},
+        {"version_id": version_id, "lut_file_id": payload.lut_file_id,
+         "source_revision": look_revision(source), "lut_revision": look_revision(lut_file)},
         priority=8,
         user_id=principal.get("user_id"),
-    )
-    state.database.execute(
-        """UPDATE asset_versions SET look_status = 'processing', look_name = ?,
-           look_error = '' WHERE id = ?""",
-        (str(lut_file["name"])[:240], version_id),
     )
     _audit(
         principal,
@@ -4638,6 +4698,8 @@ async def retry_task(task_id: int, principal: Auth) -> dict[str, int]:
         raise HTTPException(status_code=404, detail="任务不存在")
     if task["status"] not in {"failed", "cancelled"}:
         raise HTTPException(status_code=409, detail="只有失败或已取消的任务可以重试")
+    if task["type"] == "generate_look_preview" and _active_look_task(task["payload"]["version_id"]):
+        raise HTTPException(status_code=409, detail="该版本正在生成 LUT 预览，请稍后重试")
     await state.tasks.retry(task_id)
     return {"task_id": task_id}
 
