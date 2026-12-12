@@ -260,6 +260,7 @@ function closeModal(modal) {
   }
   if (modal.id === 'reviewExportModal') {
     closeModal($('#reviewPrintModal'));
+    reviewExportForm.elements.media_folder.value = '';
     resetReviewPrompt();
     state.reviewExportTarget = null;
   }
@@ -5317,7 +5318,6 @@ function openReviewExport(filtered = false) {
   fields.media_folder.value = '';
   fields.timeline_origin.value = 'manual';
   updateReviewExportFields();
-  resetReviewPrompt();
   openModal($('#reviewExportModal'));
 }
 
@@ -9931,8 +9931,17 @@ $('#publicAssets').addEventListener('submit', async event => {
 
 const reviewExportForm = $('#reviewExportForm');
 let reviewPromptRevision = 0;
+let reviewMediaPanel = null;
+function updateReviewDownload() {
+  const field = reviewExportForm.elements.media_folder;
+  const match = !state.reviewExportTarget && !field.disabled && field.value.trim();
+  $('button.primary', reviewExportForm).textContent = reviewMediaPanel ? '确认路径并下载' : match ? '核对原片' : '导出';
+}
 function resetReviewPrompt() {
   reviewPromptRevision += 1;
+  reviewMediaPanel?.dispose();
+  reviewMediaPanel = null;
+  updateReviewDownload();
   $('#reviewPromptText').hidden = true;
   $('#reviewPromptText').value = '';
   $('#reviewPromptStatus').textContent = '';
@@ -9955,12 +9964,17 @@ function updateReviewExportFields() {
   $('#reviewExportImportHelp').textContent = importHelp[format] || '';
   const target = state.reviewExportTarget;
   const version = target && state.currentAsset?.versions?.find(item => item.id === target.version);
-  const allowFolder = version?.kind === 'video' && ['premiere', 'fcpxml'].includes(format);
+  const allowFolder = (!target || version?.kind === 'video') && ['premiere', 'fcpxml'].includes(format);
   $('#reviewExportFolder').hidden = !allowFolder;
   fields.media_folder.disabled = !allowFolder;
+  resetReviewPrompt();
 }
 reviewExportForm.elements.format.addEventListener('change', updateReviewExportFields);
 reviewExportForm.elements.timeline_origin.addEventListener('change', updateReviewExportFields);
+for (const key of ['timeline_start', 'drop_frame', 'media_folder']) {
+  reviewExportForm.elements[key].addEventListener('input', resetReviewPrompt);
+}
+$('#pickReviewFolder').addEventListener('click', () => $('#reviewMediaPlan input[type=file]').click());
 function previewReviewSheet({project, items}) {
   const target = state.reviewExportTarget;
   const context = target ? (target.number ? `当前素材 V${target.number}（含跨版本意见）` : '当前素材') : '全部素材和版本';
@@ -10004,6 +10018,8 @@ async function exportReview(action = 'download') {
   const mediaFolder = action === 'download' && !fields.media_folder.disabled ? fields.media_folder.value.trim() : '';
   const params = new URLSearchParams({format, scope: fields.scope.value,
     status: fields.status.value, sort: fields.sort.value});
+  const batch = !!mediaFolder && !state.reviewExportTarget;
+  if (batch) params.set('media_manifest', 'true');
   if (state.reviewExportTarget) {
     params.set('asset_id', state.reviewExportTarget.asset);
     if (state.reviewExportTarget.version) params.set('version_id', state.reviewExportTarget.version);
@@ -10022,9 +10038,18 @@ async function exportReview(action = 'download') {
     $('#reviewPromptStatus').textContent = action === 'print' ? '正在生成审阅单…' : '正在生成当前筛选的修改提示词…';
   }
   try {
+    const matchRevision = reviewMediaPanel?.revision;
+    const paths = batch && reviewMediaPanel ? reviewMediaPanel.paths() : null;
+    if (batch && reviewMediaPanel && !paths) return;
     const headers = state.token ? {Authorization: `Bearer ${state.token}`} : {};
     const response = await fetch(`/api/projects/${project}/review-export?${params}`, {headers});
+    if (!currentExport()) return;
     if (!response.ok) {
+      if (batch && [401, 403, 404].includes(response.status)) {
+        reviewMediaPanel?.dispose();
+        reviewMediaPanel = null;
+        updateReviewDownload();
+      }
       const body = await response.json();
       throw new Error(typeof body.detail === 'string' ? body.detail : '审阅导出失败');
     }
@@ -10053,19 +10078,43 @@ async function exportReview(action = 'download') {
     }
     const encoded = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') || '');
     let file = await response.blob();
-    if (mediaFolder) {
-      const {linkReviewMedia} = await import('./review-media-path.js?v=92');
+    let download = encoded ? decodeURIComponent(encoded[1]) : 'project-review';
+    if (batch) {
+      const {projectMediaPlan} = await import('./review-media-path.js?v=135');
+      const {showMediaPlan} = await import('./review-media-panel.js?v=135');
+      const plan = await projectMediaPlan(file, mediaFolder);
+      if (!currentExport()) return;
+      if (paths && matchRevision !== reviewMediaPanel?.revision) {
+        toast('路径已修改，请重新确认下载。', true);
+        return;
+      }
+      // Fetch again on confirmation. Permissions and the selected versions may have changed.
+      if ((paths && reviewMediaPanel.signature !== JSON.stringify(plan.manifest)) || (!paths && plan.manifest.length)) {
+        reviewMediaPanel?.dispose();
+        reviewMediaPanel = plan.manifest.length ? showMediaPlan($('#reviewMediaPlan'), {
+          manifest: plan.manifest, windows: plan.windows
+        }) : null;
+        updateReviewDownload();
+        if (paths) toast('导出范围已变化，请重新核对原片。', true);
+        return;
+      }
+      const result = plan.download(paths || []);
+      file = result.file;
+      download = result.name || download;
+    } else if (mediaFolder) {
+      const {linkReviewMedia} = await import('./review-media-path.js?v=135');
       file = await linkReviewMedia(file, mediaFolder);
     }
+    if (!currentExport()) return;
     const url = URL.createObjectURL(file);
     const link = Object.assign(document.createElement('a'), {
-      href: url, download: encoded ? decodeURIComponent(encoded[1]) : 'project-review',
+      href: url, download,
     });
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     closeModal($('#reviewExportModal'));
   } catch (error) {
-    if (action !== 'download' && !currentExport()) return;
+    if (!currentExport()) return;
     if (action !== 'download') $('#reviewPromptStatus').textContent = error.message;
     toast(error.message, true);
   }

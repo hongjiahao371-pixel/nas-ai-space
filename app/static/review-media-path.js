@@ -13,7 +13,7 @@ function folderURL(folder) {
   return 'file://localhost/' + (segments.length ? segments.join('/') + '/' : '');
 }
 
-function linkXML(text, folder) {
+function linkXML(text, folder, match = null) {
   const xml = new DOMParser().parseFromString(text, 'application/xml');
   if (xml.querySelector('parsererror')) throw new Error('无法读取导出的 XML。');
   const isPremiere = xml.documentElement.tagName === 'xmeml';
@@ -23,10 +23,12 @@ function linkXML(text, folder) {
     const parent = reference.parentElement;
     const name = isPremiere ? parent.querySelector('name')?.textContent : parent.getAttribute('name');
     if (!name || name === '.' || name === '..' || /[\\/\x00-\x1f]/.test(name)) throw new Error('无法确定导出版本的原片名称。');
-    const url = folder + encodeURIComponent(name);
+    if (match && match.name !== name) throw new Error('原片清单与时间线不一致，请重新导出。');
+    const url = folder + (match ? match.path.split('/').map(encodeURIComponent).join('/') : encodeURIComponent(name));
     if (isPremiere) reference.textContent = url;
     else reference.setAttribute('src', url);
   }
+  if (!references.length && match) throw new Error('时间线缺少原片引用。');
   if (!references.length) return text; // An asset-wide comment may be a gap with no media.
   const serialized = new XMLSerializer().serializeToString(xml);
   return serialized.startsWith('<?xml ') ? serialized : '<?xml version="1.0" encoding="UTF-8"?>\n' + serialized;
@@ -43,4 +45,29 @@ export async function linkReviewMedia(blob, directory) {
     if (/\.(xml|fcpxml)$/i.test(name)) entries[name] = strToU8(linkXML(strFromU8(bytes), folder));
   }
   return new Blob([zipSync(entries)], {type: 'application/zip'});
+}
+
+// Project exports are kept in memory until confirmation. The private manifest
+// is removed before delivery and gaps (non-video comments) stay untouched.
+export async function projectMediaPlan(blob, directory) {
+  const folder = folderURL(directory);
+  const windows = /^[A-Za-z]:/.test(directory);
+  const {unzipSync, zipSync, strFromU8, strToU8} = await import('./vendor/three/fflate.module.js');
+  const entries = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+  if (!entries['media.json']) throw new Error('未收到原片清单，请更新工作台后重试。');
+  const manifest = JSON.parse(strFromU8(entries['media.json']));
+  delete entries['media.json'];
+  function download(rows) {
+    const files = {...entries};
+    for (const row of rows) {
+      const xml = strFromU8(entries[row.entry]);
+      files[row.entry] = strToU8(linkXML(xml, folder, row));
+    }
+    const names = Object.keys(files);
+    if (names.length === 1) {
+      return {file: new Blob([files[names[0]]], {type: 'application/xml'}), name: names[0]};
+    }
+    return {file: new Blob([zipSync(files)], {type: 'application/zip'})};
+  }
+  return {manifest, windows, download};
 }

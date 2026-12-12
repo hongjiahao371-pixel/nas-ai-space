@@ -2976,15 +2976,30 @@ class APITests(unittest.TestCase):
         })
 
     def test_production_readiness_api(self) -> None:
+        from types import SimpleNamespace
+
+        # Vary both storage limits explicitly, independently of the runner's free space.
+        gib = 1024**3
         production_settings = replace(settings, api_token="production-test-token-at-least-32-bytes")
         with (
             patch("app.main.settings", production_settings),
+            patch("app.main.shutil.disk_usage") as disk,
             patch.object(state.database, "user_count", return_value=1),
             patch.object(state.database, "bootstrap_required", return_value=False),
             patch.object(state.database, "probe", return_value="ok"),
             patch.object(state.vectors, "health", return_value={"reachable": True}),
             patch.object(state.ai, "health", return_value={"reachable": True}),
         ):
+            for total, free in ((50, 1), (500, 4)):
+                with self.subTest(total=total, free=free):
+                    disk.return_value = SimpleNamespace(total=total * gib, free=free * gib)
+                    status = self.client.get("/api/ready")
+                    self.assertEqual(status.status_code, 503)
+                    self.assertFalse(status.json()["ready"])
+                    self.assertNotIn("checks", status.json())
+                    storage = next(c for c in _production_readiness()["checks"] if c["name"] == "storage")
+                    self.assertEqual(storage["level"], "error")
+            disk.return_value = SimpleNamespace(total=100 * gib, free=2 * gib)
             report = _production_readiness()
             response = self.client.get("/api/ready")
         self.assertEqual(response.status_code, 200)

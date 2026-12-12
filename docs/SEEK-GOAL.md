@@ -8,6 +8,7 @@
 
 | 项目 | 现状 | 下一步 |
 |---|---|---|
+| 批量关联剪辑原片 | 多机位同名素材可按子目录和大小匹配，保留各版本时间码 | [两种浏览器已验收](ACCEPTANCE-editor-relink.md)，Premiere 和 Final Cut 桌面待验 |
 | 创建项目与分享目录 | 建项目时可选择已授权的 NAS 位置，按完整层级移动和分享素材 | 双浏览器已核对，手动同步后导入。[记录](ACCEPTANCE-project-workflow.md) |
 | 链接复用与水印 | 复用原链接调整显示、生成二维码、更新文件水印与云缓存 | 独立数据已测回退，公网入口与第三方对象存储待独立验收。[记录](ACCEPTANCE-project-workflow.md) |
 | 访客逐帧与意见打印 | 当前版本的外部评论可定位，团队可按筛选打印 | 真实视频及 Chromium 和 Firefox 打印到 PDF 已验，实体打印机未测。[记录](ACCEPTANCE-project-workflow.md) |
