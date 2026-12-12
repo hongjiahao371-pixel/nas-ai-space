@@ -77,10 +77,11 @@ def verify(client, base, library, chrome, output):
                 (output / (name + ".pdf")).write_bytes(pdf)
             reader = PdfReader(io.BytesIO(pdf))
             pages[name] = len(reader.pages)
-            # Some macOS CJK glyphs are mapped to their equivalent radical in Chromium PDFs.
+            # Chromium PDF extraction can map CJK glyphs to radicals (macOS)
+            # or the alternate 戶 code point (Noto CJK). Keep the DOM check exact.
             parts = ["".join(unicodedata.normalize("NFKC", p.extract_text()).split()) for p in reader.pages]
             assert all(parts), "blank printed page"
-            text = "".join(parts).translate(str.maketrans("⻅⻬", "见齐"))
+            text = "".join(parts).translate(str.maketrans("⻅⻬戶", "见齐户"))
             for expected in ("产品短片", "审阅单", *include):
                 assert expected in text, (expected, text[:700])
             for hidden in ("打印预览", "返回筛选", "复制修改提示词", "导出审阅", "项目工作区", *exclude):
@@ -149,6 +150,7 @@ def verify(client, base, library, chrome, output):
         page.locator("#reviewVersionSelect").select_option(str(v1))
         page.locator("#exportFilteredReview").click()
         assert open_sheet(1)["version_id"] == [str(v1)]
+        expect(entries.first).to_contain_text("旧版客户意见")
         print_pdf("previous", ("V1", "旧版客户意见"), ("V2", "左侧留白加大", "内部回复", "已处理的意见"))
         page.goto(base + "/#projects")
         expect(form).to_be_hidden()
