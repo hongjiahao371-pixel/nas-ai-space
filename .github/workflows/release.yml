@@ -93,6 +93,39 @@ jobs:
             docker buildx imagetools inspect --raw "$IMAGE:$tag" > manifest.json
             python3 -c 'import json; p={(x["platform"]["os"],x["platform"]["architecture"]) for x in json.load(open("manifest.json"))["manifests"]}; assert {("linux","amd64"),("linux","arm64")} <= p, p'
           done
+      - name: Verify anonymous image pulls and application startup
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          printf '{"auths":{}}\n' > "$DOCKER_CONFIG/config.json"
+          for tag in "$VERSION" "$VERSION-media"; do
+            for attempt in 1 2 3; do
+              if docker pull "$IMAGE:$tag"; then break; fi
+              if [ "$attempt" = 3 ]; then exit 1; fi
+              sleep 10
+            done
+          done
+          cid=$(docker run -d --rm --pull=never --network none \
+            -e NAS_AI_WATCH_ENABLED=false -e NAS_AI_AUTO_INDEX_ENABLED=false \
+            -e NAS_AI_AUTOMATIC_BACKUP_ENABLED=false "$IMAGE:$VERSION")
+          trap 'docker stop "$cid" >/dev/null || true' EXIT
+          docker exec -i "$cid" python - "$VERSION" <<'PYTHON'
+          import json, sys, time, urllib.request
+          for attempt in range(60):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:8000/api/health", timeout=3) as r:
+                      data = json.load(r)
+                  break
+              except OSError:
+                  if attempt == 59:
+                      raise
+                  time.sleep(2)
+          assert data["ok"] and data["version"] == sys.argv[1], data
+          print("Anonymous pull and startup verified", data["version"])
+          PYTHON
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
