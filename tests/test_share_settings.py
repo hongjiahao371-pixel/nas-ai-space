@@ -183,6 +183,103 @@ class ExistingShareSettingsTests(unittest.TestCase):
         self.assertNotIn("description", asset)
         self.tasks.submit_unique.assert_not_awaited()
 
+    def test_permission_revoke_regrant_and_pinned_media_isolation(self):
+        aid = self.asset["id"]
+        url, _, token = self.link(aid, version_id=self.version, visible_fields=["rating", "metadata"],
+                                  editable_fields=["rating"])
+        self.ws.add_version(aid, self.file, "Different", "", self.owner)
+        guest = f"/api/public/shares/{token}"
+        other = f"/api/public/shares/{self.link(aid)[2]}"
+        def current(path=guest):
+            return self.client.post(path, json={}).json()["assets"][0]
+        original = current()["versions"][0]
+        separate = current(other)["versions"][0]["download_url"]
+        self.assertEqual(self.client.get(original["download_url"]).content, Path(self.file["path"]).read_bytes())
+        rights = dict(can_comment=False, can_download=False, visible_fields=["tags"], editable_fields=[])
+        before = self.read(url)
+        updated = self.edit(url, permissions=rights)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["version_id"], self.version)
+        self.assertEqual(self.edit(url, revision=before["revision"], permissions=rights).status_code, 409)
+        self.assertEqual(self.client.post(guest, json={}, headers={"X-Share-Permissions": "initial"}).status_code, 409)
+        card = current()
+        self.assertNotIn("rating", card)
+        self.assertIn("tags", card)
+        version, = card["versions"]
+        self.assertEqual(version["id"], self.version)
+        self.assertNotIn("sample", version["file_name"])
+        self.assertEqual(version["download_url"], "")
+        self.assertEqual(self.client.get(version["media_url"]).status_code, 200)
+        self.assertEqual(self.client.get(separate).status_code, 200)
+        self.assertEqual(self.client.patch(f"{guest}/assets/{aid}", json={"rating": 4}).status_code, 403)
+        comment = dict(asset_id=aid, version_id=self.version, guest_name="客户", body="通过")
+        self.assertEqual(self.client.post(guest+"/comments", json=comment).status_code, 403)
+        for field in ("media_url", "download_url"):
+            self.assertEqual(self.client.get(original[field]).status_code, 403)
+        new = dict(can_comment=True, can_download=True, visible_fields=["rating"], editable_fields=["rating"])
+        self.assertEqual(self.edit(url, permissions=new).status_code, 200)
+        self.assertEqual(self.client.get(original["download_url"]).status_code, 403)
+        self.assertEqual(self.client.post(guest+"/comments", json=comment).status_code, 201)
+        self.assertEqual(self.client.patch(f"{guest}/assets/{aid}", json={"rating": 4}).status_code, 200)
+        self.assertEqual(current()["rating"], 4)
+        self.assertEqual(self.client.get(current()["versions"][0]["download_url"]).status_code, 200)
+
+    def test_rights_validation_atomicity_and_legacy_fields(self):
+        url, sid, token = self.link(self.asset["id"])
+        before = self.read(url)
+        valid = dict(can_comment=False, can_download=True, visible_fields=before["visible_fields"], editable_fields=[])
+        for bad in (None, {}, dict(valid, can_comment="false"), dict(valid, can_view_versions=True),
+                    dict(valid, editable_fields=["tags"]), dict(valid, visible_fields=["rating", "rating"]),
+                    dict(valid, visible_fields=[], editable_fields=["rating"])):
+            self.assertEqual(self.edit(url, name="Invalid", permissions=bad).status_code, 422)
+            self.assertEqual(before, self.read(url))
+        self.assertEqual(self.edit(url, permissions=valid).status_code, 200)
+        self.assertNotIn("visible_fields", self.ws.share_by_token(token)["options"])
+        self.ws.set_share_enabled(sid, False)
+        self.assertEqual(self.edit(url, permissions=valid).status_code, 409)
+        expired = self.link(expiry="2000-01-01T00:00:00Z")[0]
+        self.assertEqual(self.edit(expired, permissions=valid).status_code, 409)
+
+    def test_visitor_write_checks_permission_again_inside_transaction(self):
+        aid = self.asset["id"]
+        url, _, token = self.link(aid, visible_fields=["rating"], editable_fields=["rating"])
+        old = self.ws.share_by_token(token)
+        rights = dict(can_comment=False, can_download=False, visible_fields=[], editable_fields=[])
+        self.assertEqual(self.edit(url, permissions=rights).status_code, 200)
+        with self.assertRaisesRegex(ValueError, "权限已变更"):
+            self.ws.edit_published_fields(self.project, aid, {"rating": 4}, guest_share=old)
+        with self.assertRaisesRegex(ValueError, "权限已变更"):
+            self.ws.add_comment(aid, self.version, "Too late", "text", None, None, None, None, [], "external",
+                                None, "Guest", guest_share=old)
+        self.assertFalse(self.ws.asset_detail(aid)["comments"])
+
+    def test_watermarked_download_after_access_change_keeps_protection_and_cache(self):
+        from app.services.share_watermarks import prepare_share_watermark
+        from app.services.watermark_delivery import plan_batch
+        url, sid, token = self.link(self.asset["id"], file_watermark=True, cloud_quality="480p", cloud_revision="same")
+        jobs, _ = plan_batch(self.db, self.settings, {"share_id": sid})
+        for job in jobs:
+            prepare_share_watermark(self.db, self.settings, **job)
+        guest = f"/api/public/shares/{token}"
+        def media():
+            return self.client.post(guest, json={}).json()["assets"][0]["versions"][0]
+        original_ticket = media()["download_url"]
+        marked = self.client.get(original_ticket).content
+        self.assertNotEqual(marked, Path(self.file["path"]).read_bytes())
+        for download in (False, True):
+            settings = dict(can_comment=True, can_download=download, visible_fields=[], editable_fields=[])
+            result = self.edit(url, permissions=settings).json()
+            self.assertFalse(result["cloud_reprocessing"] or result["watermark_reprocessing"])
+            self.assertEqual(self.ws.share_options(sid)["cloud_revision"], "same")
+            self.assertEqual(self.client.get(original_ticket).status_code, 403)
+            current = media()
+            self.assertEqual(self.client.get(current["media_url"]).content, marked)
+            if download:
+                self.assertEqual(self.client.get(current["download_url"]).content, marked)
+            else:
+                self.assertFalse(current["download_url"])
+        self.tasks.submit_unique.assert_not_awaited()
+
     def test_concurrent_edits_allow_one_winner(self):
         url, _, _ = self.link()
         revision = self.read(url)["revision"]

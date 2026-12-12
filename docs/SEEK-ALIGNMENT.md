@@ -6,6 +6,7 @@
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| [访客字段权限](https://help.fnnas.com/articles/v1/seek/seek-share) | 原链接可修改评论、下载和五个字段的权限。描述、评级、状态可授权编辑 | 两个浏览器实测收回权限、重新开放和旧表单拦截。关闭下载仍可播放。[记录](ACCEPTANCE-visitor-permissions.md) |
 | 项目审阅原片关联 | 导出 Premiere XML 或 FCPXML 时可在本机匹配不同子目录中的同名原片 | Chromium、Firefox 逐条回读通过。桌面剪辑软件导入仍待验证。[使用与验收](ACCEPTANCE-editor-relink.md) |
 | [版本与交付](https://help.fnnas.com/articles/v1/seek/seek-add-version) | 仅当前版的链接换版后重查旧预览、下载和附件。到期响应不重新显示内容，永久删除回收本地水印副本 | 已覆盖指定版与历史授权、跨版本意见、迟到的请求及在途任务。[记录](ACCEPTANCE-project-workflow.md#换版和延迟响应复测) |
 | [DNxHD 预览](https://fnnas.com/seek/features/file-management) | MOV、MXF 和裸码流自动转成 H.264 预览，逐帧往返用帧号定位 | FFmpeg 合成三组样片，实测浏览器播放、评论和原件一致性。[记录](ACCEPTANCE-project-workflow.md#换版和延迟响应复测) |

@@ -998,6 +998,7 @@ def _workspace_ticket(
     attachment_comment_id: int | None = None,
     preview_pages: int = 0,
     watermark_revision: str = "",
+    permission_revision: str = "",
 ) -> str:
     source = Path(path)
     if not source.is_file():
@@ -1025,6 +1026,7 @@ def _workspace_ticket(
             attachment_comment_id,
             preview_pages,
             watermark_revision,
+            permission_revision,
         )
     return f"/api/workspace-media/{ticket}"
 
@@ -1038,7 +1040,7 @@ def _comment_attachment_path(name: str) -> Path:
 
 def _comment_attachment_payload(
     attachment: dict[str, Any], share_token: str = "", share_asset_id: int | None = None,
-    share_version_id: int | None = None, watermark_revision: str = "",
+    share_version_id: int | None = None, watermark_revision: str = "", permission_revision: str = "",
 ) -> dict[str, Any] | None:
     try:
         path = _comment_attachment_path(attachment["name"])
@@ -1052,6 +1054,7 @@ def _comment_attachment_payload(
         str(path), mime, str(attachment["original_name"] or attachment["name"]), share_token=share_token,
         share_asset_id=share_asset_id, share_version_id=share_version_id,
         attachment_comment_id=attachment["comment_id"], watermark_revision=watermark_revision,
+        permission_revision=permission_revision,
     )
     payload = {
         "name": attachment["name"], "original_name": attachment["original_name"],
@@ -1079,7 +1082,8 @@ def _remove_comment_attachment_files(names: list[str]) -> None:
             continue
 
 
-async def _save_comment_attachment(request: Request, comment_id: int, x_filename: str) -> dict[str, Any]:
+async def _save_comment_attachment(request: Request, comment_id: int, x_filename: str,
+                                   guest_share: dict | None = None) -> dict[str, Any]:
     filename = Path(unquote((x_filename or "").replace("\x00", ""))).name.strip()
     if not filename or filename in {".", ".."}:
         raise HTTPException(status_code=400, detail="缺少有效文件名")
@@ -1131,6 +1135,7 @@ async def _save_comment_attachment(request: Request, comment_id: int, x_filename
     try:
         receipt = state.workspaces.add_comment_attachment(
             comment_id, stored_name, filename, mime, written, upload_key, digest.hexdigest() if digest else None,
+            guest_share=guest_share,
         )
         if receipt["name"] != stored_name:
             destination.unlink(missing_ok=True)
@@ -1235,6 +1240,7 @@ def _public_asset_payload(
     public_versions = []
     share_token = str(share.get("token") or "")
     watermark_revision = share["options"].get("watermark_revision", "")
+    permission_revision = share["options"].get("permission_revision", "")
     for version in versions:
         file = state.database.get_file(version["file_id"]) if version.get("file_id") else None
         image_preview = file and Path(file["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS
@@ -1303,7 +1309,8 @@ def _public_asset_payload(
         media_url = (
             _workspace_ticket(media_path, media_type, public_name, share_token=share_token,
                               share_asset_id=asset_id, share_version_id=version["id"], text_preview=text_preview,
-                              preview_pages=preview_pages, watermark_revision=watermark_revision)
+                              preview_pages=preview_pages, watermark_revision=watermark_revision,
+                              permission_revision=permission_revision)
             if media_path else ""
         )
         qualities = {}
@@ -1322,13 +1329,13 @@ def _public_asset_payload(
                     qualities[quality] = _workspace_ticket(
                         str(rendition), "video/mp4", public_name, share_token=share_token,
                         share_asset_id=asset_id, share_version_id=version["id"], cloud_object=cloud_object,
-                        watermark_revision=watermark_revision,
+                        watermark_revision=watermark_revision, permission_revision=permission_revision,
                     )
         download_url = (
             _workspace_ticket(
                 download_path, media_type if protected else str(file.get("mime_type") or ""),
                 public_name, True, share_token=share_token, share_asset_id=asset_id, share_version_id=version["id"],
-                watermark_revision=watermark_revision,
+                watermark_revision=watermark_revision, permission_revision=permission_revision,
             )
             if download_path and share["can_download"] else ""
         )
@@ -1367,7 +1374,7 @@ def _public_asset_payload(
                 payload
                 for attachment in comment.get("attachments", [])
                 if (payload := _comment_attachment_payload(
-                    attachment, share_token, asset_id, comment["version_id"], watermark_revision,
+                    attachment, share_token, asset_id, comment["version_id"], watermark_revision, permission_revision,
                 ))
             ]
         }
@@ -4371,6 +4378,12 @@ def set_share_enabled(share_id: int, enabled: bool, principal: Auth, background:
     return {"ok": True}
 
 
+def _check_guest_revision(request: Request, share: dict) -> None:
+    expected = request.headers.get("X-Share-Permissions")
+    if expected is not None and expected != share["options"].get("permission_revision", "initial"):
+        raise HTTPException(409, "访客权限已变更，请刷新分享页面")
+
+
 def _public_share_access(request: Request, token: str, access_code: str) -> dict[str, Any]:
     rate_key = _public_rate_key(request, token)
     retry_after = _rate_retry_after(
@@ -4399,6 +4412,7 @@ def _public_share_access(request: Request, token: str, access_code: str) -> dict
             )
         raise
     _clear_rate_attempts(PUBLIC_ACCESS_FAILURES, PUBLIC_RATE_LIMIT_LOCK, rate_key)
+    _check_guest_revision(request, share)
     return share
 
 
@@ -4462,6 +4476,7 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
             "version_locked": share["options"].get("version_id") is not None,
             "layout": share["options"].get("layout", "list"),
             "editable_fields": share["options"].get("editable_fields", []),
+            "permission_revision": share["options"].get("permission_revision", "initial"),
             "watermark_logo": share["options"].get("watermark_logo", False),
             "watermark_position": share["options"].get("watermark_position", "auto"),
             "watermark_scale": share["options"].get("watermark_scale", 55),
@@ -4494,7 +4509,7 @@ def edit_public_asset(token: str, asset_id: int, payload: PublicAssetEdit, reque
         raise HTTPException(status_code=429, detail="修改过于频繁，请稍后重试", headers={"Retry-After": str(retry_after)})
     _record_rate_attempt(PUBLIC_COMMENT_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 30, 3600)
     try:
-        state.workspaces.edit_published_fields(share["project_id"], asset_id, changes)
+        state.workspaces.edit_published_fields(share["project_id"], asset_id, changes, guest_share=share)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     _audit({"username": "share-guest"}, "share.asset.edit", "asset", str(asset_id),
@@ -4524,6 +4539,7 @@ def public_share_comment(
         )
     try:
         share = _share_context(token, payload.access_code)
+        _check_guest_revision(request, share)
     except HTTPException as exc:
         if exc.status_code == 401:
             _record_rate_attempt(
@@ -4571,6 +4587,7 @@ def public_share_comment(
             None,
             payload.guest_name,
             parent_id=payload.parent_id,
+            guest_share=share,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -4600,6 +4617,7 @@ async def public_share_comment_attachment(
         )
     try:
         share = _share_context(token, str(x_share_access_code or "")[:120])
+        _check_guest_revision(request, share)
     except HTTPException as exc:
         if exc.status_code == 401:
             _record_rate_attempt(
@@ -4632,7 +4650,7 @@ async def public_share_comment_attachment(
         60,
         3600,
     )
-    return await _save_comment_attachment(request, comment_id, x_filename or "")
+    return await _save_comment_attachment(request, comment_id, x_filename or "", guest_share=share)
 
 
 @app.get("/api/notifications")
@@ -4676,6 +4694,9 @@ def _workspace_media_entry(ticket: str):
             raise HTTPException(status_code=403, detail="分享已关闭、过期或素材已移出分享范围")
         if (entry[12] if len(entry) > 12 else "") != share["options"].get("watermark_revision", ""):
             raise HTTPException(status_code=403, detail="分享水印已更新，请刷新分享页面")
+        if ((entry[13] if len(entry) > 13 else "") != share["options"].get("permission_revision", "")
+                or (entry[4] and not share["can_download"])):
+            raise HTTPException(status_code=403, detail="访客权限已变更，请刷新分享页面")
         if text_preview and share["options"].get("file_watermark"):
             raise HTTPException(status_code=403, detail="分享要求使用带水印的预览")
         version_id = entry[7] if len(entry) > 7 else None
