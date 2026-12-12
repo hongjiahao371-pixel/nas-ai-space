@@ -63,6 +63,8 @@ from app.services.vectors import VectorStore
 from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
 from app.services.share_presentation import LOGO_LIMIT, POSTER_LIMIT
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
+from app.services.share_settings import ShareRemoval, ShareSettingsPatch, ShareVerification
+from app.services.share_settings import change_share_settings, remove_share, share_settings, verify_share_link
 from app.services.share_watermarks import WatermarkResolution, active_watermark_share, watermark_ready, watermark_request
 from app.services.watermark_delivery import watermark_progress
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
@@ -70,7 +72,7 @@ from app.services.cloud_inventory import delete_idle_object, list_cloud_objects
 from app.services.project_colors import coverage as project_color_coverage
 from app.services.project_file_filters import ProjectFileFilters
 from app.services.project_tags import TagConflict, list_project_tags, manage_project_tag
-from app.services.workspaces import share_expiry_utc, share_is_active
+from app.services.workspaces import share_expiry_utc, share_expires_in_ms, share_is_active
 from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService, normalize_project_tags, shared_versions as _shared_versions
 
 
@@ -244,6 +246,8 @@ class ProjectFields(BaseModel):
 
 class ProjectCreate(ProjectFields):
     all_members: bool = False
+    directory: str | None = Field(default=None, min_length=1, max_length=4096)
+    exclude_ai: bool = Field(default=False, strict=True)
 
 
 class ProjectVisibility(BaseModel):
@@ -540,7 +544,7 @@ class AppState:
     workspaces: WorkspaceService
     productivity: ProductivityService
     media_tickets: dict[str, tuple[int, float]]
-    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str, bool, int | None, int]]
+    workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str, bool, int | None, int, str]]
 
 
 state = AppState()
@@ -993,6 +997,7 @@ def _workspace_ticket(
     text_preview: bool = False,
     video_comment_id: int | None = None,
     preview_pages: int = 0,
+    watermark_revision: str = "",
 ) -> str:
     source = Path(path)
     if not source.is_file():
@@ -1019,6 +1024,7 @@ def _workspace_ticket(
             text_preview,
             video_comment_id,
             preview_pages,
+            watermark_revision,
         )
     return f"/api/workspace-media/{ticket}"
 
@@ -1032,7 +1038,7 @@ def _comment_attachment_path(name: str) -> Path:
 
 def _comment_attachment_payload(
     attachment: dict[str, Any], share_token: str = "", share_asset_id: int | None = None,
-    share_version_id: int | None = None,
+    share_version_id: int | None = None, watermark_revision: str = "",
 ) -> dict[str, Any] | None:
     try:
         path = _comment_attachment_path(attachment["name"])
@@ -1045,7 +1051,7 @@ def _comment_attachment_payload(
     url = _workspace_ticket(
         str(path), mime, str(attachment["original_name"] or attachment["name"]), share_token=share_token,
         share_asset_id=share_asset_id, share_version_id=share_version_id,
-        video_comment_id=attachment["comment_id"] if video else None,
+        video_comment_id=attachment["comment_id"] if video else None, watermark_revision=watermark_revision,
     )
     payload = {
         "name": attachment["name"], "original_name": attachment["original_name"],
@@ -1228,6 +1234,7 @@ def _public_asset_payload(
     protected = share["options"].get("file_watermark", False)
     public_versions = []
     share_token = str(share.get("token") or "")
+    watermark_revision = share["options"].get("watermark_revision", "")
     for version in versions:
         file = state.database.get_file(version["file_id"]) if version.get("file_id") else None
         image_preview = file and Path(file["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS
@@ -1296,7 +1303,7 @@ def _public_asset_payload(
         media_url = (
             _workspace_ticket(media_path, media_type, public_name, share_token=share_token,
                               share_asset_id=asset_id, share_version_id=version["id"], text_preview=text_preview,
-                              preview_pages=preview_pages)
+                              preview_pages=preview_pages, watermark_revision=watermark_revision)
             if media_path else ""
         )
         qualities = {}
@@ -1315,11 +1322,13 @@ def _public_asset_payload(
                     qualities[quality] = _workspace_ticket(
                         str(rendition), "video/mp4", public_name, share_token=share_token,
                         share_asset_id=asset_id, share_version_id=version["id"], cloud_object=cloud_object,
+                        watermark_revision=watermark_revision,
                     )
         download_url = (
             _workspace_ticket(
                 download_path, media_type if protected else str(file.get("mime_type") or ""),
                 public_name, True, share_token=share_token, share_asset_id=asset_id, share_version_id=version["id"],
+                watermark_revision=watermark_revision,
             )
             if download_path and share["can_download"] else ""
         )
@@ -1338,6 +1347,8 @@ def _public_asset_payload(
             media["cloud_quality"] = cloud_quality
         if "metadata" in visible:
             media |= {key: version.get(key) for key in ("size", "duration", "width", "height")}
+            if version["kind"] == "video" and 0 < (version.get("frame_rate") or 0) < float("inf"):
+                media["frame_rate"] = version["frame_rate"]
             if "visible_fields" not in share["options"]:
                 media |= {key: version.get(key) for key in ("label", "notes", "proxy_status", "created_at")}
         if "description" in visible:
@@ -1355,7 +1366,9 @@ def _public_asset_payload(
             "attachments": [
                 payload
                 for attachment in comment.get("attachments", [])
-                if (payload := _comment_attachment_payload(attachment, share_token, asset_id, comment["version_id"]))
+                if (payload := _comment_attachment_payload(
+                    attachment, share_token, asset_id, comment["version_id"], watermark_revision,
+                ))
             ]
         }
         for comment in asset["comments"]
@@ -2684,16 +2697,36 @@ def list_projects(principal: Auth) -> list[dict[str, Any]]:
 def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
     if principal.get("user_id") is None and principal.get("auth_type") != "local":
         raise HTTPException(status_code=409, detail="请使用本地账号创建项目")
-    if payload.all_members:
+    if payload.all_members or {"directory", "exclude_ai"} & payload.model_fields_set:
         _require_admin(principal)
-    project = state.workspaces.create_project(
-        payload.name,
-        payload.description,
-        payload.color,
-        int(principal["user_id"]) if principal.get("user_id") is not None else None,
-        all_members=payload.all_members,
-    )
-    _audit(principal, "project.create", "project", str(project["id"]), {"name": project["name"], "all_members": payload.all_members})
+    directory = None
+    if "directory" in payload.model_fields_set:
+        if not payload.directory or not Path(payload.directory).is_absolute():
+            raise HTTPException(status_code=400, detail="请选择有效的项目目录")
+        try:
+            directory = _safe_library_path(payload.directory)
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail="无法读取项目目录，请重新选择") from exc
+        if not os.access(directory, os.R_OK | os.X_OK):
+            raise HTTPException(status_code=403, detail="无法读取这个文件夹，请检查 NAS 目录权限")
+    try:
+        project = state.workspaces.create_project(
+            payload.name,
+            payload.description,
+            payload.color,
+            int(principal["user_id"]) if principal.get("user_id") is not None else None,
+            all_members=payload.all_members, directory=directory, exclude_ai=payload.exclude_ai,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, sqlite3.IntegrityError) as exc:
+        raise HTTPException(status_code=409, detail="项目创建失败，请检查项目目录后重试") from exc
+    _audit(principal, "project.create", "project", str(project["id"]), {
+        "name": project["name"], "all_members": payload.all_members,
+        "bound": directory is not None, "exclude_ai": payload.exclude_ai,
+    })
+    if directory is not None:
+        state.watcher.refresh()
     return project
 
 
@@ -3790,7 +3823,7 @@ def _fill_review_media_metadata(rows: list[dict], format: str, source_timeline: 
 def export_project_review(
     project_id: int,
     principal: Auth,
-    format: str = Query(default="csv", pattern=r"^(csv|pdf|xlsx|fcpxml|premiere|edl|prompt)$"),
+    format: str = Query(default="csv", pattern=r"^(csv|pdf|xlsx|fcpxml|premiere|edl|prompt|print)$"),
     scope: str = Query(default="all", pattern=r"^(all|external|team)$"),
     status: Literal["all", "open", "resolved"] = "all",
     sort: Literal["time", "oldest", "newest"] = "time",
@@ -3854,6 +3887,13 @@ def export_project_review(
     )
     if len(rows) > 10000:
         raise HTTPException(status_code=400, detail="单次导出最多支持 10,000 条意见，请缩小导出范围")
+    if format == "print":
+        # Only expose the review sheet, never source IDs, paths or raw media metadata.
+        fields = ("title", "file_name", "version_number", "time_start", "time_end",
+                  "body", "author", "visibility", "resolved", "created_at")
+        return JSONResponse({
+            "project": project["name"], "items": [{key: row[key] for key in fields} for row in rows],
+        }, headers={"Cache-Control": "no-store"})
     safe_name = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(project["name"])).strip("-") or "project"
     if format in {"premiere", "edl", "fcpxml"}:
         try:
@@ -4047,6 +4087,7 @@ async def _create_share_link(project_id: int, payload: ShareCreate, principal: d
         except Exception:
             logger.warning("云缓存任务未能加入队列，分享已创建")
             result["cloud_task_failed"] = True
+    result["expires_in_ms"] = share_expires_in_ms(share["expires_at"])
     return result
 
 
@@ -4117,6 +4158,83 @@ async def _submit_watermark_batch(share_id: int, principal: dict[str, Any]) -> t
     return await state.tasks.submit_unique(
         "share_watermark_batch", {"share_id": share_id}, priority=3, user_id=principal.get("user_id"),
     )
+
+
+async def _share_request(request: Request, model):
+    # A normal validation error can echo a pasted customer URL or access token.
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 4096:
+            raise HTTPException(413, "分享设置内容过长")
+        data.extend(chunk)
+    try:
+        return model.model_validate_json(data)
+    except ValueError:
+        raise HTTPException(422, "请核对分享设置及必填项") from None
+
+
+@app.get("/api/shares/{share_id}/settings")
+def read_share_settings(share_id: int, principal: Auth) -> dict[str, Any]:
+    share = _managed_share(share_id, principal, require_active=False)
+    return share_settings(state.workspaces, share["project_id"], share_id)
+
+
+@app.post("/api/shares/{share_id}/verify-link")
+async def verify_existing_share(share_id: int, request: Request, principal: Auth) -> dict[str, Any]:
+    share = _managed_share(share_id, principal)
+    payload = await _share_request(request, ShareVerification)
+    verify_share_link(state.database, share["project_id"], share_id, payload.token)
+    try:
+        origin = normalize_share_origin(payload.share_origin)
+    except ValueError:
+        raise HTTPException(400, "客户访问地址应为 HTTP 或 HTTPS 站点地址，可包含端口") from None
+    url = f"{origin}/share/{payload.token}"
+    try:
+        qr = share_qr_png(url)
+    except Exception:
+        raise HTTPException(503, "二维码生成失败，请稍后重试") from None
+    return {"ok": True, "public_url": url, "qr_image": qr}
+
+
+@app.patch("/api/shares/{share_id}/settings")
+async def edit_share_settings(share_id: int, request: Request, principal: Auth, background: BackgroundTasks) -> dict[str, Any]:
+    share = _managed_share(share_id, principal, require_active=False)
+    payload = await _share_request(request, ShareSettingsPatch)
+    changing, revision = change_share_settings(
+        state.workspaces, share["project_id"], share_id, payload, state.tasks.share_cloud_cache.configured,
+    )
+    _audit(principal, "share.settings", "share", str(share_id),
+           {"fields": sorted(payload.model_fields_set - {"revision"}), "watermark_changed": changing})
+    result = share_settings(state.workspaces, share["project_id"], share_id)
+    result.update(watermark_reprocessing=False, cloud_reprocessing=False)
+    if changing and result["active"]:
+        try:
+            await _submit_watermark_batch(share_id, principal)
+            result["watermark_reprocessing"] = True
+        except Exception:
+            result["watermark_task_failed"] = True
+        if revision:
+            background.add_task(state.tasks.share_cloud_cache.purge, share_id)
+            try:
+                await state.tasks.submit_unique(
+                    "share_cloud_cache", {"share_id": share_id, "revision": revision},
+                    priority=6, user_id=principal.get("user_id"),
+                )
+                result["cloud_reprocessing"] = True
+            except Exception:
+                result["cloud_task_failed"] = True
+    return result
+
+
+@app.delete("/api/shares/{share_id}")
+async def delete_existing_share(share_id: int, request: Request, principal: Auth, background: BackgroundTasks) -> dict[str, bool]:
+    share = _managed_share(share_id, principal, require_active=False)
+    payload = await _share_request(request, ShareRemoval)
+    remove_share(state.database, share["project_id"], share_id, payload)
+    _audit(principal, "share.delete", "share", str(share_id), {"project_id": share["project_id"]})
+    if state.tasks.share_cloud_cache.configured:
+        background.add_task(state.tasks.share_cloud_cache.purge, share_id)
+    return {"ok": True}
 
 
 @app.get("/api/shares/{share_id}/watermarks")
@@ -4320,6 +4438,7 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
                 "brand_name", "expires_at",
             )
         } | {
+            "expires_in_ms": share_expires_in_ms(share["expires_at"]),
             "file_watermark": protected,
             "brand_logo": state.workspaces.share_logo(share["id"]),
             "brand_color": share["options"].get("brand_color", "#7c8cff"),
@@ -4538,6 +4657,8 @@ def _workspace_media_entry(ticket: str):
         asset_id = entry[6] if len(entry) > 6 else None
         if not share or (asset_id and not state.workspaces.share_allows_asset(share, asset_id)):
             raise HTTPException(status_code=403, detail="分享已关闭、过期或素材已移出分享范围")
+        if (entry[12] if len(entry) > 12 else "") != share["options"].get("watermark_revision", ""):
+            raise HTTPException(status_code=403, detail="分享水印已更新，请刷新分享页面")
         if text_preview and share["options"].get("file_watermark"):
             raise HTTPException(status_code=403, detail="分享要求使用带水印的预览")
         version_id = entry[7] if len(entry) > 7 else None

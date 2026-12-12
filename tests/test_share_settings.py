@@ -1,0 +1,304 @@
+"""Edit an existing delivery without broadening its scope or recovering secrets."""
+import base64
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import cv2
+import numpy as np
+from fastapi.testclient import TestClient
+from PIL import Image
+
+
+class ExistingShareSettingsTests(unittest.TestCase):
+    def setUp(self):
+        from app import main
+        from app.config import settings
+        from app.database import Database
+        from app.services.scanner import scan_library
+        from app.services.share_cloud_cache import ShareCloudCache
+        from app.services.workspaces import WorkspaceService
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        library = root / "library"
+        library.mkdir()
+        Image.new("RGB", (240, 160), "white").save(library / "sample.png")
+        self.settings = replace(
+            settings, data_dir=root, cache_dir=root / "cache", scan_root=library, scan_roots=(library,),
+            share_cache_endpoint="http://127.0.0.1:1", share_cache_bucket="private",
+            share_cache_access_key="fixture", share_cache_secret_key="fixture",
+        )
+        self.db = Database(root / "test.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        scan_library(self.db, self.db.create_library("Test", str(library)), lambda *_: None, lambda: False)
+        self.file = self.db.fetchone("SELECT * FROM files WHERE name='sample.png'")
+        self.owner = self.db.create_user("owner", "Owner", "fixture", "owner", [])["id"]
+        self.member = self.db.create_user("member", "Member", "fixture", "member", [])["id"]
+        self.ws = WorkspaceService(self.db)
+        self.project = self.ws.create_project("Delivery", "", "#123456", self.owner)["id"]
+        self.parent = self.ws.create_folder(self.project, "A客户", None)["id"]
+        self.folder = self.ws.create_folder(self.project, "成片", self.parent)["id"]
+        self.asset = self.ws.create_asset(self.project, self.file, self.folder, "Camera", self.owner)
+        self.version = self.asset["cover_version_id"]
+        self.excluded = self.ws.create_asset(self.project, self.file, None, "Other", self.owner)
+        self.cache = ShareCloudCache(self.db, self.settings)
+        self.cache.client = Mock()
+        self.tasks = SimpleNamespace(share_cloud_cache=self.cache, quiescing=False,
+                                     submit_unique=AsyncMock(return_value=(1, False)), retry=AsyncMock())
+        self.actor = {"role": "owner", "user_id": self.owner}
+        isolated = SimpleNamespace(database=self.db, workspaces=self.ws, tasks=self.tasks, workspace_tickets={})
+        self.enterContext(patch.object(main, "state", isolated))
+        self.enterContext(patch.object(main, "settings", self.settings))
+        self.enterContext(patch.dict(main.app.dependency_overrides, {main.require_auth: lambda: self.actor}))
+        self.client = TestClient(main.app)
+        self.addCleanup(self.client.close)
+
+    def link(self, asset_id=None, code="", expiry=None, **options):
+        row, token = self.ws.create_share(
+            self.project, asset_id, "Review", code, expiry, True, True, False, "Original", "Studio", self.owner, options,
+        )
+        return f"/api/shares/{row['id']}", row["id"], token
+
+    def read(self, url):
+        response = self.client.get(url + "/settings")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        return response.json()
+
+    def edit(self, url, **fields):
+        fields.setdefault("revision", self.read(url)["revision"])
+        return self.client.patch(url + "/settings", json=fields)
+
+    def delete(self, url, revision, confirm=True):
+        return self.client.request("DELETE", url, json={"revision": revision, "confirm": confirm})
+
+    def test_manager_only_details_verify_delete_and_patch(self):
+        url, sid, token = self.link()
+        revision = self.read(url)["revision"]
+        self.actor.update(role="member", user_id=self.member)
+        for role, status in ((None, 404), ("editor", 403), ("viewer", 403)):
+            if role:
+                self.ws.set_member(self.project, self.member, role)
+            for result in (self.client.get(url + "/settings"),
+                           self.client.patch(url + "/settings", json={"revision": revision, "name": "Changed"}),
+                           self.client.post(url + "/verify-link", json={"token": token, "share_origin": "https://test.invalid"}),
+                           self.delete(url, revision)):
+                self.assertEqual(result.status_code, status)
+                self.assertNotIn(token, result.text)
+        self.ws.set_member(self.project, self.member, "manager")
+        self.assertEqual(self.read(url)["revision"], revision)
+        self.assertEqual(self.edit(url, name="Managed").status_code, 200)
+        self.assertEqual(self.ws.share(sid)["name"], "Managed")
+
+    def test_verify_original_token_no_visit_no_url_leak_and_real_local_qr(self):
+        url, sid, token = self.link(code="PRIVATE-HASH", file_watermark=True, watermark_resolution="480p")
+        _, _, other = self.link()
+        self.assertTrue(token.startswith("v2."))
+        settings = self.read(url)
+        self.assertTrue(settings["access_code_required"])
+        self.assertNotIn(token, str(settings))
+        self.assertNotIn("PRIVATE-HASH", str(settings))
+        self.assertNotIn("token_hash", str(settings))
+        path = url + "/verify-link"
+        for data, expected in [
+            ({"token": other, "share_origin": "https://test.invalid"}, 400),
+            ({"token": token}, 422),
+            ({"token": token, "share_origin": "https://user:PRIVATE@test.invalid"}, 400),
+            ({"token": token, "share_origin": "https://test.invalid/path"}, 400),
+            ({"token": token, "share_origin": None}, 422),
+            ({"token": token, "share_origin": "https://test.invalid", "name": token}, 422),
+        ]:
+            error = self.client.post(path, json=data)
+            self.assertEqual(error.status_code, expected)
+            for secret in (token, other, "PRIVATE", "test.invalid"):
+                self.assertNotIn(secret, error.text)
+        response = self.client.post(path, json={"token": token, "share_origin": "https://Review.Example:9443/"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        result = response.json()
+        self.assertEqual(set(result), {"ok", "public_url", "qr_image"})
+        self.assertEqual(result["public_url"], "https://review.example:9443/share/" + token)
+        raw = np.frombuffer(base64.b64decode(result["qr_image"].split(",")[1]), dtype=np.uint8)
+        image = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
+        self.assertEqual(cv2.QRCodeDetector().detectAndDecode(image)[0], result["public_url"])
+        self.assertIsNone(self.ws.share(sid)["last_access_at"])
+        self.assertNotIn(token, str(self.db.fetchall("SELECT * FROM audit_log")))
+        self.ws.set_share_enabled(sid, False)
+        self.assertEqual(self.client.post(path, json=data).status_code, 409)
+
+    def test_scope_paths_real_count_and_smart_folder_rule_without_expansion(self):
+        self.link(scope="folder", folder_id=self.folder)
+        self.assertEqual(self.ws.list_shares(self.project)[0]["folder_name"], "A客户 / 成片")
+        url, sid, token = self.link(scope="folders", folder_ids=[self.folder, self.parent], asset_ids=[self.asset["id"]])
+        item = self.read(url)
+        self.assertIn("A客户 / 成片", item["scope_label"])
+        self.assertEqual((item["scope"], item["asset_count"]), ("folders", 1))
+        self.assertNotIn(self.file["path"], str(item))
+        with patch.object(self.ws, "share_options", side_effect=AssertionError("separate read")):
+            self.assertEqual(self.ws.share_by_token(token)["options"]["folder_ids"], [self.folder, self.parent])
+        self.ws.batch_update_assets(self.project, [self.excluded["id"]], None, [], move=True, folder_id=self.folder)
+        self.assertEqual(self.read(url)["asset_count"], 2)
+        smart = self.db.execute("INSERT INTO project_smart_folders(project_id,name,filters_json) VALUES (?,?,?)",
+                                (self.project, "Approved", '{"query":"Camera"}'))
+        url, _, _ = self.link(scope="smart", smart_folder_id=smart)
+        self.assertEqual(self.read(url)["asset_count"], 1)
+        self.db.execute("DELETE FROM project_smart_folders WHERE id=?", (smart,))
+        self.assertEqual(self.read(url)["asset_count"], 0)
+        self.assertIn("已移除", self.read(url)["scope_label"])
+        self.assertEqual(self.edit(url, layout="grid").json()["asset_count"], 0)
+
+    def test_patch_retains_exact_access_scope_and_pinned_version(self):
+        self.ws.add_version(self.asset["id"], self.file, "Second", "", self.owner)
+        url, sid, token = self.link(self.asset["id"], version_id=self.version, visible_fields=["rating"],
+                                    editable_fields=["rating"], custom_existing="retained")
+        old = self.read(url)
+        self.assertEqual((old["version_number"], old["version_id"], old["asset_count"]), (1, self.version, 1))
+        self.assertEqual(old["scope"], "asset")
+        for fields in ({"asset_id": None}, {"can_download": False}, {"version_id": None}, {"visible_fields": []},
+                       {"scope": "project"}, {"watermark_text": None}, {"layout": "other"}, {"name": "  "}):
+            self.assertEqual(self.edit(url, **fields).status_code, 422)
+        self.assertEqual(self.edit(url, watermark_text="New").status_code, 409)
+        result = self.edit(url, name="  Review 2  ", layout="grid", sort="name")
+        self.assertEqual(result.status_code, 200, result.text)
+        item = result.json()
+        self.assertEqual((item["name"], item["sort"], item["layout"]), ("Review 2", "name", "grid"))
+        self.assertEqual(self.ws.share_options(sid)["custom_existing"], "retained")
+        self.assertFalse(item["watermark_reprocessing"])
+        self.assertNotEqual(old["revision"], item["revision"])
+        stale = self.client.patch(url + "/settings", json={"revision": old["revision"], "name": "Lost"})
+        self.assertEqual(stale.status_code, 409)
+        page = self.client.post(f"/api/public/shares/{token}", json={}).json()
+        self.assertEqual(page["share"]["layout"], "grid")
+        self.assertEqual(page["share"]["editable_fields"], ["rating"])
+        asset, = page["assets"]
+        self.assertEqual(asset["versions"][0]["id"], self.version)
+        self.assertNotIn("description", asset)
+        self.tasks.submit_unique.assert_not_awaited()
+
+    def test_concurrent_edits_allow_one_winner(self):
+        url, _, _ = self.link()
+        revision = self.read(url)["revision"]
+
+        def change(name):
+            return self.client.patch(url + "/settings", json={"revision": revision, "name": name}).status_code
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(change, ["A", "B"])), [200, 409])
+
+    def test_expired_link_requires_explicit_close_and_deleted_tasks_cannot_be_replayed(self):
+        url, sid, token = self.link(expiry="2000-01-01T00:00:00Z", file_watermark=True)
+        self.assertEqual(self.delete(url, self.read(url)["revision"]).status_code, 409)
+        self.assertEqual(self.client.post(url + "/verify-link", json={
+            "token": token, "share_origin": "https://example.invalid",
+        }).status_code, 409)
+        task = self.db.create_task("share_watermark_batch", {"share_id": sid}, user_id=self.member)
+        self.db.fail_task(task, "Failed")
+        self.actor.update(role="member", user_id=self.member)
+        self.assertEqual(self.client.post(f"/api/tasks/{task}/retry").status_code, 404)
+        self.actor.update(role="owner", user_id=self.owner)
+        self.ws.set_share_enabled(sid, False)
+        stale = self.read(url)["revision"]
+        self.db.execute("UPDATE share_links SET token_hash='new-identity' WHERE id=?", (sid,))
+        self.assertEqual(self.delete(url, stale).status_code, 409)
+        self.assertEqual(self.delete(url, self.read(url)["revision"]).status_code, 200)
+        _, replacement, _ = self.link()
+        self.assertGreater(replacement, sid)
+        self.assertEqual(self.client.post(f"/api/tasks/{task}/retry").status_code, 404)
+        self.tasks.retry.assert_not_awaited()
+
+    def test_closed_confirmed_deletion_retains_contents_and_other_delivery_copies(self):
+        url, sid, token = self.link(scope="folder", folder_id=self.folder, cloud_quality="480p")
+        other_url, other, _ = self.link(cloud_quality="480p")
+        guest = f"/api/public/shares/{token}"
+        before = self.client.post(guest, json={}).json()["assets"][0]["versions"][0]["download_url"]
+        self.assertEqual(self.client.get(before).status_code, 200)
+        response = self.client.post(guest + "/comments", json={"asset_id": self.asset["id"], "guest_name": "A", "body": "Keep"})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.cached(sid, other)
+        first = self.read(url)["revision"]
+        self.assertEqual(self.delete(url, first).status_code, 409)
+        self.ws.set_share_enabled(sid, False)
+        revision = self.read(url)["revision"]
+        self.assertEqual(self.delete(url, first).status_code, 409)
+        self.assertEqual(self.delete(url, revision, False).status_code, 422)
+        self.assertEqual(self.delete(url, revision, 1).status_code, 422)
+        self.assertEqual(self.delete(url, revision).json(), {"ok": True})
+        self.assertEqual(self.client.get(url + "/settings").status_code, 404)
+        self.assertEqual(self.client.post(guest, json={}).status_code, 404)
+        self.assertEqual(self.client.get(before).status_code, 403)
+        self.assertEqual(self.db.fetchone("SELECT body FROM review_comments")["body"], "Keep")
+        self.assertTrue(Path(self.file["path"]).is_file())
+        self.assertEqual(self.db.fetchone("SELECT count(*) AS n FROM assets")["n"], 2)
+        self.assertEqual(self.db.fetchall("SELECT share_id FROM cloud_cache_links"), [{"share_id": other}])
+        self.assertEqual(self.read(other_url)["asset_count"], 2)
+        self.cache.client.delete_object.assert_not_called()
+        self.assertFalse(self.db.fetchall("PRAGMA foreign_key_check"))
+        self.assertNotIn(token, str(self.db.fetchall("SELECT * FROM audit_log")))
+
+    def cached(self, *shares):
+        key = "nas-ai-space/video-cache/shared.mp4"
+        self.db.execute("""INSERT INTO cloud_cache_objects(object_key,backend,version_id,quality,fingerprint,size,ready)
+                         VALUES (?,?,?,'480p','fake',8,1)""", (key, self.cache.backend, self.version))
+        for sid in shares:
+            self.db.execute("INSERT INTO cloud_cache_links VALUES (?,?,'2099-01-01T00:00:00Z')", (sid, key))
+
+    def test_existing_ticket_revoked_and_new_watermarks_really_render(self):
+        from app.services.watermark_delivery import plan_batch
+        from app.services.share_watermarks import prepare_share_watermark
+        url, sid, token = self.link(self.asset["id"], file_watermark=True)
+        guest = f"/api/public/shares/{token}"
+
+        def render():
+            jobs, _ = plan_batch(self.db, self.settings, {"share_id": sid})
+            self.assertEqual(len(jobs), 1)
+            prepare_share_watermark(self.db, self.settings, **jobs[0])
+            return self.client.post(guest, json={}).json()["assets"][0]["versions"][0]
+
+        old = render()
+        old_bytes = self.client.get(old["media_url"]).content
+        self.assertEqual(self.edit(url, watermark_text="  ").status_code, 422)
+        changed = self.edit(url, watermark_text="New", watermark_position="tl")
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertTrue(changed.json()["watermark_reprocessing"])
+        self.assertEqual(self.client.get(old["media_url"]).status_code, 403)
+        self.assertEqual(self.client.get(old["download_url"]).status_code, 403)
+        pending = self.client.post(guest, json={}).json()["assets"][0]["versions"][0]
+        self.assertEqual((pending["media_url"], pending["download_url"]), ("", ""))
+        new = render()
+        self.assertEqual(self.client.get(new["media_url"]).status_code, 200)
+        self.assertNotEqual(self.client.get(new["download_url"]).content, old_bytes)
+
+    def test_watermark_cloud_revision_replaced_inflight_work_and_queue_failures(self):
+        url, sid, _ = self.link(self.asset["id"], file_watermark=True, cloud_quality="480p", cloud_revision="old")
+        _, other, _ = self.link(cloud_quality="480p")
+        self.cached(sid, other)
+        for kind in ("share_watermark_batch", "share_watermark", "share_cloud_cache"):
+            task = self.db.create_task(kind, {"share_id": sid})
+            self.assertEqual(self.edit(url, watermark_text="Changed").status_code, 409)
+            self.db.cancel_task(task)
+        self.assertEqual(self.ws.share_options(sid)["cloud_revision"], "old")
+        result = self.edit(url, watermark_text="Changed").json()
+        self.assertTrue(result["watermark_reprocessing"])
+        self.assertTrue(result["cloud_reprocessing"])
+        revision = self.ws.share_options(sid)["cloud_revision"]
+        self.assertNotEqual(revision, "old")
+        with self.assertRaises(ValueError):
+            self.cache._share(sid, "old")
+        self.assertEqual(self.tasks.submit_unique.await_args.args[1], {"share_id": sid, "revision": revision})
+        self.assertEqual(self.db.fetchall("SELECT share_id FROM cloud_cache_links"), [{"share_id": other}])
+        self.cache.client.delete_object.assert_not_called()
+        self.tasks.submit_unique.side_effect = RuntimeError("PRIVATE")
+        response = self.edit(url, watermark_text="Again")
+        self.assertTrue(response.json()["watermark_task_failed"])
+        self.assertTrue(response.json()["cloud_task_failed"])
+        self.assertNotIn("PRIVATE", response.text)
+        self.cache.settings = replace(self.cache.settings, share_cache_access_key="")
+        self.assertEqual(self.edit(url, watermark_text="Unavailable").status_code, 409)

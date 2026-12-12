@@ -107,10 +107,10 @@ class ShareCloudCache:
     def signed_url(self, share_id: int, object_key: str) -> str:
         if not self.configured or not object_key.startswith(OBJECT_PREFIX):
             return ""
-        share = self.workspaces.share(share_id)
+        share = self.workspaces.share(share_id, with_options=True)
         if not share_is_active(share):
             return ""
-        quality = self.workspaces.share_options(share_id).get("cloud_quality")
+        quality = share["options"].get("cloud_quality")
         row = self.database.fetchone(
             """SELECT l.expires_at FROM cloud_cache_links l JOIN cloud_cache_objects o USING(object_key)
                WHERE o.backend = ? AND l.share_id = ? AND l.object_key = ? AND o.quality = ?
@@ -145,10 +145,9 @@ class ShareCloudCache:
             return ""
 
     def _share(self, share_id: int, revision: str | None = None) -> dict:
-        share = self.workspaces.share(share_id)
+        share = self.workspaces.share(share_id, with_options=True)
         if not share_is_active(share):
             raise ValueError("分享已关闭或已过期")
-        share["options"] = self.workspaces.share_options(share_id)
         if revision is not None and str(share["options"].get("cloud_revision") or "") != revision:
             raise ValueError("缓存配置已更新")
         return share

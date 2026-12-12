@@ -252,11 +252,23 @@ function openModal(modal) {
 
 function closeModal(modal) {
   if (!modal?.classList.contains('open')) return;
+  if (modal.id === 'projectModal' || modal.id === 'projectNasModal') hideNasPicker();
+  if (modal.id === 'projectModal') projectCreateSession++;
+  if (modal.id === 'reviewPrintModal') {
+    document.documentElement.classList.remove('printing-review');
+    $('#reviewPrintSheet').replaceChildren();
+  }
+  if (modal.id === 'reviewExportModal') {
+    closeModal($('#reviewPrintModal'));
+    resetReviewPrompt();
+    state.reviewExportTarget = null;
+  }
   if (modal.id === 'lookModal') {
     lookPickerRequest++;
     lookPickerSession = null;
   }
   if (modal.id === 'watermarkModal') stopDeliveryProgress($('#deliveryWatermarkProgress'));
+  if (modal.id === 'deliverySettingsModal') resetDeliverySettings();
   if (modal.id === 'cloudInventoryModal') {
     clearTimeout(inventory.timer);
     inventory.request++;
@@ -273,6 +285,9 @@ function closeModal(modal) {
     if (row?.dataset.cloudQuality) cloudRows.observe(row);
   }
   if (modal.id === 'shareModal') {
+    stopCreatedExpiry?.();
+    clearShareResult($('#shareCreated'));
+    $('#shareForm').elements.access_code.value = '';
     stopDeliveryProgress($('#shareWatermarkProgress'));
     stopDeliveryProgress($('#shareCloudProgress'));
     sharePopupSession++;
@@ -2861,20 +2876,48 @@ function renderProjectGrid() {
     : '<div class="empty-state"><b>还没有项目</b><p>创建第一个项目，把素材版本、审阅和交付统一起来。</p></div>';
 }
 
-function folderDepth(folder, folders, seen = new Set()) {
-  if (!folder.parent_id || seen.has(folder.id)) return 0;
-  seen.add(folder.id);
-  const parent = folders.find(item => item.id === folder.parent_id);
-  return parent ? Math.min(2, 1 + folderDepth(parent, folders, seen)) : 0;
+// The API groups by parent ID. Keep each group in its original order while
+// walking parents before children, including old orphaned or cyclic entries.
+function projectFolderTree(folders) {
+  const children = new Map();
+  const ids = new Set(folders.map(folder => folder.id));
+  for (const folder of folders) {
+    const parent = ids.has(folder.parent_id) ? folder.parent_id : null;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(folder);
+  }
+  const visited = new Set(), paths = new Map(), entries = [];
+  const visit = root => {
+    const stack = [{folder:root, prefix:'', depth:0}];
+    while (stack.length) {
+      const {folder, prefix, depth} = stack.pop();
+      if (visited.has(folder.id)) continue;
+      visited.add(folder.id);
+      const path = prefix ? prefix + ' / ' + folder.name : folder.name;
+      const entry = {...folder, path, depth};
+      entries.push(entry);
+      if (!paths.has(path)) paths.set(path, []);
+      paths.get(path).push(entry);
+      const group = children.get(folder.id) || [];
+      for (let i = group.length - 1; i >= 0; i--) stack.push({folder:group[i], prefix:path, depth:depth+1});
+    }
+  };
+  for (const root of children.get(null) || []) visit(root);
+  for (const folder of folders) if (!visited.has(folder.id)) visit(folder);
+  for (const same of paths.values()) {
+    if (same.length > 1) for (const entry of same) entry.path += ' · #' + entry.id;
+  }
+  return entries;
+}
+
+function projectFolderOptions(folders) {
+  return folders.map(folder => `<option value="${folder.id}">${esc(folder.path)}</option>`).join('');
 }
 
 function fillFolderSelect(selector, folders, selected = '') {
   const select = $(selector);
   if (!select) return;
-  select.innerHTML = '<option value="">项目根目录</option>' + folders.map(folder => {
-    const depth = folderDepth(folder, folders);
-    return `<option value="${folder.id}">${'　'.repeat(depth)}${esc(folder.name)}</option>`;
-  }).join('');
+  select.innerHTML = '<option value="">项目根目录</option>' + projectFolderOptions(folders);
   select.value = selected == null ? '' : String(selected);
 }
 
@@ -2921,6 +2964,7 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     ]);
     if (request !== state.projectWorkspaceRequest || projectId !== state.currentProjectId) return;
     state.currentProject = details.project;
+    details.folders = projectFolderTree(details.folders);
     state.projectDetails = details;
     $('#projectTitle').textContent = details.project.name;
     $('#projectDescription').textContent = details.project.description || '项目素材、版本和审阅协作空间';
@@ -2959,7 +3003,7 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     const selectedStatus = batchStatus.value;
     batchStatus.innerHTML = '<option value="">保持原状态</option>' + statusOptions;
     batchStatus.value = [...batchStatus.options].some(option => option.value === selectedStatus) ? selectedStatus : '';
-    $('#projectFolderTree').innerHTML = details.folders.map(folder => `<button class="folder-item" data-project-folder="${folder.id}" data-depth="${folderDepth(folder, details.folders)}">${esc(folder.name)}<i>${fmtCount(folder.asset_count)}</i></button>`).join('');
+    $('#projectFolderTree').innerHTML = details.folders.map(folder => `<button class="folder-item" data-project-folder="${folder.id}" title="${esc(folder.path)}" aria-label="${esc(folder.path)}" data-depth="${Math.min(4, folder.depth)}"><span>${esc(folder.name)}</span><i>${fmtCount(folder.asset_count)}</i></button>`).join('');
     const smartFolders = details.smart_folders || [];
     if (!smartFolders.some(folder => folder.id === state.projectSmartFolderId)) state.projectSmartFolderId = null;
     $('#projectSmartFolders').innerHTML = smartFolders.length ? smartFolders.map(folder => `
@@ -2969,7 +3013,7 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     const movePicker = $('#projectBatchFolder');
     const moveTarget = movePicker.value;
     movePicker.innerHTML = '<option value="">保持原位置</option><option value="root">移动到项目根目录</option>' +
-      details.folders.map(folder => `<option value="${folder.id}">${'　'.repeat(folderDepth(folder, details.folders))}${esc(folder.name)}</option>`).join('');
+      projectFolderOptions(details.folders);
     if ([...movePicker.options].some(option => option.value === moveTarget)) movePicker.value = moveTarget;
     if (!details.folders.some(folder => folder.id === state.projectFolderId)) state.projectFolderId = null;
     updateProjectFolderSelection();
@@ -2989,16 +3033,37 @@ async function loadProjectWorkspace(projectId, quiet = false) {
 
 const projectNasForm = $('#projectNasForm');
 let projectNasPicker = {path:'', parent:'', next_offset:null};
+let directoryRequest = 0;
+let projectCreateSession = 0;
+function hideNasPicker() {
+  directoryRequest++;
+  $('#projectNasPicker').hidden = true;
+  $('#projectNasFolders').replaceChildren();
+  $('#projectNasLocation').textContent = '';
+}
+
+function showNasPicker(slot) {
+  const picker = $('#projectNasPicker');
+  $(slot).append(picker);
+  picker.hidden = false;
+  browseProjectNas();
+}
 
 async function browseProjectNas(path = '', offset = 0) {
   const list = $('#projectNasFolders');
+  const request = ++directoryRequest;
+  if (!offset) list.replaceChildren();
+  $('#projectNasLocation').textContent = '正在读取目录…';
+  $('#projectNasMore').hidden = true;
+  $('#projectNasChoose').disabled = $('#projectNasUp').disabled = true;
   try {
     const data = await api(`/api/libraries/folders?path=${encodeURIComponent(path)}&offset=${offset}`);
+    if (request !== directoryRequest) return;
     projectNasPicker = data;
+    $('#projectNasUp').disabled = !data.path;
     $('#projectNasLocation').textContent = data.label;
     $('#projectNasChoose').disabled = !data.path;
     $('#projectNasMore').hidden = data.next_offset == null;
-    if (!offset) list.replaceChildren();
     list.append(...data.folders.map(folder => {
       const item = document.createElement('button');
       item.className = 'secondary';
@@ -3007,7 +3072,9 @@ async function browseProjectNas(path = '', offset = 0) {
       item.onclick = () => browseProjectNas(folder.path);
       return item;
     }));
-  } catch (error) { toast(error.message, true); }
+  } catch (error) {
+    if (request === directoryRequest) $('#projectNasLocation').textContent = error.message;
+  }
 }
 
 $('#projectNasButton').addEventListener('click', () => {
@@ -3021,21 +3088,32 @@ $('#projectNasButton').addEventListener('click', () => {
   $('#projectNasPicker').hidden = true;
   openModal($('#projectNasModal'));
 });
-$('#browseProjectNas').addEventListener('click', () => {
-  $('#projectNasPicker').hidden = false;
-  browseProjectNas();
-});
+$('#browseProjectNas').onclick = () => showNasPicker('#projectNasSlot');
+$('#browseCreateNas').onclick = () => showNasPicker('#createNasSlot');
+$('#projectNasCancel').onclick = hideNasPicker;
+$('#clearCreateNas').onclick = () => {
+  hideNasPicker();
+  $('#projectForm').elements.directory.value = '';
+  $('#clearCreateNas').hidden = true;
+  $('#projectCreateError').hidden = true;
+};
 $('#projectNasRoot').addEventListener('click', () => browseProjectNas());
 $('#projectNasUp').addEventListener('click', () => browseProjectNas(projectNasPicker.parent || ''));
 $('#projectNasMore').addEventListener('click', () => browseProjectNas(projectNasPicker.path, projectNasPicker.next_offset));
 $('#projectNasChoose').addEventListener('click', () => {
-  projectNasForm.elements.directory.value = projectNasPicker.path;
-  $('#projectNasPicker').hidden = true;
+  const form = $('#projectNasPicker').closest('form');
+  form.elements.directory.value = projectNasPicker.path;
+  if (form.id === 'projectForm') {
+    $('#clearCreateNas').hidden = false;
+    $('#projectCreateError').hidden = true;
+  }
+  hideNasPicker();
 });
-$('#clearProjectNas').addEventListener('click', () => { projectNasForm.elements.directory.value = ''; });
+$('#clearProjectNas').addEventListener('click', () => { hideNasPicker(); projectNasForm.elements.directory.value = ''; });
 
 projectNasForm.addEventListener('submit', async event => {
   event.preventDefault();
+  if (!$('#projectNasPicker').hidden) return toast('请先使用当前目录或取消选择', true);
   const project = Number(projectNasForm.dataset.project);
   if (project !== state.currentProjectId) return;
   const button = $('button.primary', projectNasForm);
@@ -3723,7 +3801,7 @@ function renderProjectAssets() {
   const items = state.projectAssets;
   const folder = state.projectDetails?.folders?.find(item => item.id === Number(state.projectFolderId));
   const smart = state.projectDetails?.smart_folders?.find(item => item.id === state.projectSmartFolderId);
-  $('#assetBoardTitle').textContent = smart?.name || folder?.name || '全部素材';
+  $('#assetBoardTitle').textContent = smart?.name || folder?.path || '全部素材';
   const total = state.projectAssetTotal;
   const start = state.projectAssetPage * PROJECT_ASSET_PAGE_SIZE + 1;
   $('#assetBoardMeta').textContent = items.length && total > PROJECT_ASSET_PAGE_SIZE
@@ -3927,6 +4005,7 @@ function deliveryScopeLabel(link) {
 }
 
 let sharePopupSession = 0;
+let stopCreatedExpiry;
 const deliverySessions = new WeakMap();
 
 function stopDeliveryProgress(panel) {
@@ -3951,8 +4030,14 @@ function showWatermarkProgress(panel, shareId) {
   const retry = $('[data-retry-watermarks]', panel);
   const refresh = $('[data-reload-watermarks]', panel);
   function allowCopy(enabled) {
+    if (panel.id === 'settingsWatermarkProgress') {
+      $('#deliveryVerify').hidden = !enabled;
+      if (!enabled) resetVerifiedLink();
+      return;
+    }
     if (panel.id !== 'shareWatermarkProgress') return;
     $('#copyShareLink').disabled = !enabled;
+    $('#shareCreated [data-preview]').hidden = !enabled;
     $('#shareQr').hidden = !enabled || $('#shareQr').dataset.available !== 'yes';
   }
   async function update(regenerate = false) {
@@ -4151,6 +4236,255 @@ function deliveryDeadline(item) {
   return Number.isFinite(remaining) && remaining > 0 ? performance.now() + remaining : 0;
 }
 
+function clearShareResult(box) {
+  box.hidden = true;
+  $('input', box).value = '';
+  $('img', box).removeAttribute('src');
+  $$('a', box).forEach(link => link.removeAttribute('href'));
+}
+
+function watchShareExpiry(share, expire) {
+  if (!share.expires_at) return;
+  const deadline = deliveryDeadline(share);
+  let timer;
+  function stop() {
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', check);
+    window.removeEventListener('pageshow', check);
+  }
+  function check() {
+    clearTimeout(timer);
+    const left = deadline - performance.now();
+    if (left > 0) {
+      timer = setTimeout(check, Math.min(2147483647, Math.ceil(left)));
+      return;
+    }
+    stop();
+    expire();
+  }
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('pageshow', check);
+  check();
+  return stop;
+}
+
+function schedulePreviewExpiry(share) {
+  stopCreatedExpiry?.();
+  stopCreatedExpiry = watchShareExpiry(share, () => {
+    for (const panel of [$('#shareWatermarkProgress'), $('#shareCloudProgress')]) {
+      stopDeliveryProgress(panel);
+      panel.hidden = true;
+    }
+    clearShareResult($('#shareCreated'));
+    toast('链接已过期，请设置新的有效期再创建分享。', true);
+  });
+}
+
+function displayShareResult(box, share, ready = true) {
+  clearShareResult(box);
+  const url = new URL(share.public_url || share.url, location.origin);
+  $('input', box).value = url.href;
+  // Preview uses the local guest route. Never send a token to an untested customer address.
+  const preview = $('[data-preview]', box);
+  preview.href = location.origin + url.pathname;
+  preview.hidden = !ready;
+  const qr = $('.share-qr', box);
+  qr.dataset.available = share.qr_image ? 'yes' : 'no';
+  qr.hidden = !share.qr_image || !ready;
+  if (share.qr_image) {
+    $('img', qr).src = share.qr_image;
+    $('a', qr).href = share.qr_image;
+  }
+  box.hidden = false;
+}
+
+let deliveryEdit = null;
+const verifyDeliveryForm = $('#deliveryVerifyForm');
+const deliverySettingsForm = $('#deliverySettingsForm');
+const refreshDeliveryOrigin = window.NASAccessAddress.bind(verifyDeliveryForm);
+deliverySettingsForm.elements.watermark_position.replaceChildren(
+  ...Array.from($('#shareForm [name=watermark_position]').options, option => option.cloneNode(true)));
+
+function resetVerifiedLink() {
+  if (deliveryEdit) deliveryEdit.verifying = null;
+  clearShareResult($('#deliveryVerified'));
+  $('#deliveryVerifyStatus').textContent = '';
+  $('button', verifyDeliveryForm).disabled = false;
+}
+
+function resetDeliverySettings() {
+  deliveryEdit?.stopExpiry?.();
+  deliveryEdit = null;
+  stopDeliveryProgress($('#settingsWatermarkProgress'));
+  $('#settingsWatermarkProgress').hidden = true;
+  $('#deliverySettingsSummary').replaceChildren();
+  $('#deliveryVerify').open = false;
+  $('#deliveryVerify').hidden = $('#removeDelivery').hidden = $('#reloadDeliverySettings').hidden = true;
+  resetVerifiedLink();
+  verifyDeliveryForm.reset();
+  $('#deliveryOriginWarning').hidden = true;
+  deliverySettingsForm.reset();
+  deliverySettingsForm.hidden = true;
+  $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+}
+
+function renderDeliverySettings(item) {
+  resetDeliverySettings();
+  const edit = deliveryEdit = {id: item.id, item};
+  const labels = {description: '描述', status: '流程状态', rating: '评级', tags: '项目标签', metadata: '文件信息'};
+  const names = fields => fields.map(key => labels[key]).filter(Boolean).join('、') || '无';
+  const versions = item.version_id ? (item.version_number ? '指定 V' + item.version_number : '指定版本不可用')
+    : item.can_view_versions ? '含历史版本' : '仅当前版本';
+  const access = [item.access_code_required ? '需访问码' : '无需访问码', item.can_comment ? '可评论' : '不可评论',
+    item.can_download ? (item.file_watermark ? '可下载水印副本' : '可下载原件') : '不可下载',
+    item.cloud_quality ? '云缓存 ' + item.cloud_quality : ''].filter(Boolean).join(' · ');
+  const status = item.expired ? '已过期' : item.enabled ? '已启用' : '已关闭';
+  const summary = $('#deliverySettingsSummary');
+  for (const [title, value] of [
+    [status, item.expires_at ? '有效期至 ' + fmtTime(item.expires_at) : '无到期时间'],
+    ['范围', item.scope_label + ' · ' + fmtCount(item.asset_count) + ' 项 · ' + versions],
+    ['权限', access], ['可见字段', names(item.visible_fields)], ['允许编辑', names(item.editable_fields)],
+  ]) {
+    const key = document.createElement('b'), line = document.createElement('span');
+    key.textContent = title;
+    line.textContent = value;
+    summary.append(key, line);
+  }
+  $('#deliverySettingsStatus').textContent = item.watermark_task_failed || item.cloud_task_failed
+    ? '设置已保存，有任务未能启动，请检查水印进度和云缓存。' : '';
+  deliverySettingsForm.hidden = false;
+  for (const key of ['name', 'layout', 'sort', 'watermark_text', 'watermark_position']) {
+    deliverySettingsForm.elements[key].value = item[key] || '';
+  }
+  const stamp = item.active && item.file_watermark;
+  $('#deliveryStampFields').hidden = !stamp;
+  $('#deliveryStampHint').textContent = (item.watermark_logo ? '沿用原标识。' : '需保留水印文字。') + '修改后将重新生成副本。';
+  deliverySettingsForm.elements.watermark_text.required = stamp && !item.watermark_logo;
+  if (stamp) showWatermarkProgress($('#settingsWatermarkProgress'), item.id);
+  $('#removeDelivery').hidden = item.enabled;
+  verifyDeliveryForm.elements.share_origin.value = state.branding?.share_origin || location.origin;
+  refreshDeliveryOrigin();
+  $('#deliveryVerify').hidden = !item.active || stamp;
+  if (!item.active || !item.expires_at) return;
+  edit.stopExpiry = watchShareExpiry(item, () => {
+    if (deliveryEdit !== edit) return;
+    renderDeliverySettings({...item, active: false, expired: true});
+    $('#deliverySettingsStatus').textContent = '链接已过期，已清除临时预览。';
+  });
+}
+
+function deliveryEditError(error) {
+  $('#deliverySettingsStatus').textContent = error.message;
+  $('#reloadDeliverySettings').hidden = false;
+  $('#deliverySettingsStatus').scrollIntoView({block: 'nearest'});
+}
+
+async function openDeliverySettings(id) {
+  resetDeliverySettings();
+  const edit = deliveryEdit = {id};
+  $('#deliverySettingsStatus').textContent = '正在读取分享设置…';
+  openModal($('#deliverySettingsModal'));
+  try {
+    const item = await api('/api/shares/' + id + '/settings');
+    if (deliveryEdit === edit) renderDeliverySettings(item);
+  } catch (error) {
+    if (deliveryEdit === edit) deliveryEditError(error);
+  }
+}
+
+$('#reloadDeliverySettings').onclick = () => openDeliverySettings(deliveryEdit.id);
+deliverySettingsForm.onsubmit = async event => {
+  event.preventDefault();
+  const edit = deliveryEdit;
+  if (!edit?.item || edit.busy) return;
+  const item = edit.item, patch = {revision: item.revision};
+  const keys = ['name', 'layout', 'sort'];
+  if (item.active && item.file_watermark) keys.push('watermark_text', 'watermark_position');
+  for (const key of keys) {
+    const value = deliverySettingsForm.elements[key].value.trim();
+    if (value !== item[key]) patch[key] = value;
+  }
+  if (Object.keys(patch).length === 1) return toast('设置没有变化');
+  if (('watermark_text' in patch || 'watermark_position' in patch) && !await confirmDialog({
+    title: '重新生成文件水印？', confirmText: '保存并重新生成',
+    body: '原链接继续使用。新副本就绪前，访客暂时无法预览对应文件。已下载的文件无法收回。'
+      + (item.cloud_quality ? '云缓存也会重建，已签发的云端地址最多还能使用 5 分钟。' : ''),
+  })) return;
+  if (edit !== deliveryEdit) return;
+  edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
+  try {
+    const updated = await api('/api/shares/' + item.id + '/settings', {method: 'PATCH', body: JSON.stringify(patch)});
+    if (deliveryEdit === edit) {
+      renderDeliverySettings(updated);
+      toast('已保存，原链接和访问权限不变');
+    }
+    await loadDeliveries();
+  } catch (error) {
+    if (deliveryEdit === edit) deliveryEditError(error);
+  } finally {
+    if (deliveryEdit === edit) edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+  }
+};
+
+$('#removeDelivery').onclick = async () => {
+  const edit = deliveryEdit;
+  if (!edit?.item || edit.item.enabled || edit.busy || !await confirmDialog({
+    title: '永久删除已关闭的链接？', confirmText: '永久删除', danger: true,
+    body: '删除「' + edit.item.name + '」后无法重新启用。项目素材和审阅意见将保留。',
+  }) || deliveryEdit !== edit) return;
+  edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
+  try {
+    await api('/api/shares/' + edit.id, {method: 'DELETE', body: JSON.stringify({confirm: true, revision: edit.item.revision})});
+    if (deliveryEdit === edit) closeModal($('#deliverySettingsModal'));
+    await loadDeliveries();
+    toast('已删除关闭的链接');
+  } catch (error) {
+    if (deliveryEdit === edit) deliveryEditError(error);
+  } finally {
+    if (deliveryEdit === edit) edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+  }
+};
+
+verifyDeliveryForm.oninput = () => {
+  resetVerifiedLink();
+  const fields = verifyDeliveryForm.elements;
+  const warning = $('#deliveryOriginWarning');
+  try {
+    warning.hidden = new URL(fields.original.value).origin === new URL(fields.share_origin.value).origin;
+  } catch { warning.hidden = true; }
+};
+verifyDeliveryForm.onsubmit = async event => {
+  event.preventDefault();
+  const edit = deliveryEdit;
+  if (!edit?.item?.active || edit.busy || edit.verifying) return;
+  resetVerifiedLink();
+  const status = $('#deliveryVerifyStatus');
+  const raw = verifyDeliveryForm.elements.original.value.trim();
+  const match = /^https?:\/\/[^/?#@\s\\]+\/share\/((?:v2\.)?[A-Za-z0-9_-]+)\/?$/i.exec(raw);
+  const origin = window.NASAccessAddress.describe(verifyDeliveryForm.elements.share_origin.value);
+  if (!match || !origin.valid) {
+    status.textContent = '请检查原链接和客户访问地址。原链接不要包含参数或访问码。';
+    return;
+  }
+  const request = edit.verifying = {};
+  $('button', verifyDeliveryForm).disabled = true;
+  try {
+    const result = await api('/api/shares/' + edit.id + '/verify-link', {
+      method: 'POST', body: JSON.stringify({token: match[1], share_origin: origin.origin}),
+    });
+    if (deliveryEdit !== edit || edit.verifying !== request) return;
+    displayShareResult($('#deliveryVerified'), result);
+    $('#deliveryVerified').scrollIntoView({block: 'nearest'});
+  } catch (error) {
+    if (deliveryEdit === edit && edit.verifying === request) status.textContent = error.message;
+  } finally {
+    if (deliveryEdit === edit && edit.verifying === request) {
+      edit.verifying = null;
+      $('button', verifyDeliveryForm).disabled = false;
+    }
+  }
+};
+
 function renderDeliveryRow(item) {
   const active = item.enabled && !item.expired;
   const label = item.expired ? (item.enabled ? '已过期' : '已过期 · 已关闭') : active ? '已启用' : '已关闭';
@@ -4162,6 +4496,7 @@ function renderDeliveryRow(item) {
       ${item.expired ? '<small>原链接已失效。如需继续分享，请新建链接并重新确认范围。</small>' : ''}</div>
     <div class="delivery-actions">
       <span class="user-state ${active ? 'enabled' : item.expired ? 'expired' : ''}">${label}</span>
+      <button class="secondary" data-delivery-settings="${item.id}">分享设置</button>
       ${active && item.file_watermark ? `<button class="secondary" data-delivery-watermark="${item.id}">水印进度</button>` : ''}
       ${active ? cloudSettingsButton(item) : ''}
       ${item.enabled || !item.expired ? `<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button>` : ''}
@@ -4452,7 +4787,7 @@ function watchAnnotationFrames(stage, video, comments) {
   if (video?.tagName !== 'VIDEO' || !video.requestVideoFrameCallback) return;
   const cues = comments.filter(item => item.time_start != null && (item.x != null || item.drawing?.length));
   const clock = video.reviewFrameClock;
-  if (!cues.length || video.paused || video.seeking || video.ended) {
+  if ((!cues.length && !video.publicFrames) || video.paused || video.seeking || video.ended) {
     if (clock) {
       video.cancelVideoFrameCallback(clock.handle);
       delete video.reviewFrameClock;
@@ -4473,6 +4808,7 @@ function watchAnnotationFrames(stage, video, comments) {
     }
     const previous = next.time;
     next.time = frame.mediaTime;
+    if (video.publicFrames) updatePublicFrames(video, frame.mediaTime);
     next.handle = video.requestVideoFrameCallback(tick);
     // Rebuild the SVG only when crossing a cue boundary.
     if (previous != null && !next.cues.some(cue =>
@@ -4726,6 +5062,7 @@ function displayCommentList(asset) {
   const card = $('[data-public-asset="' + asset.id + '"]');
   if (!card) return;
   $('.public-comment-list', card).innerHTML = publicComments(asset, state.publicVersionIds[asset.id], state.publicShareData.share);
+  renderPublicTimeline(card);
   renderPublicPins(card);
 }
 
@@ -4934,6 +5271,7 @@ function openReviewExport(filtered = false) {
   const fields = $('#reviewExportForm').elements;
   state.reviewExportTarget = filtered ? {
     project: state.currentAsset.project_id, asset: state.currentAsset.id, version: state.currentVersionId,
+    number: state.currentAsset.versions.find(item => item.id === state.currentVersionId)?.version_number,
   } : null;
   fields.scope.value = filtered ? $('#reviewCommentScope').value : 'all';
   fields.status.value = filtered ? $('#reviewCommentStatus').value : 'all';
@@ -5448,6 +5786,7 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     const details = Number(state.projectDetails?.project.id) === Number(asset.project_id)
       ? state.projectDetails : await api(`/api/projects/${asset.project_id}`);
     if (request !== assetReviewRequest || !$('#assetReviewModal').classList.contains('open')) return;
+    details.folders = projectFolderTree(details.folders);
     state.projectDetails = details;
     state.currentAsset = asset;
     $('#reviewProjectName').textContent = asset.project_name;
@@ -5719,7 +6058,7 @@ async function refreshAssetTargetFolders() {
       ? state.projectDetails : await api(`/api/projects/${projectId}`);
     if (request !== targetRequest) return;
     const selected = current && details.folders.some(item => item.id === state.projectFolderId) ? state.projectFolderId : '';
-    fillFolderSelect('#assetTargetFolder', details.folders, selected);
+    fillFolderSelect('#assetTargetFolder', projectFolderTree(details.folders), selected);
     folder.disabled = false;
     updateAddButtons();
   } catch (error) {
@@ -5826,17 +6165,7 @@ async function loadLookPickerResults(query = '', offset = 0) {
 }
 
 function getShareFolderPaths(folders) {
-  const byId = new Map(folders.map(folder => [folder.id, folder]));
-  const choices = folders.map(folder => {
-    const names = [];
-    const seen = new Set();
-    for (let parent = folder; parent && !seen.has(parent.id); parent = byId.get(parent.parent_id)) {
-      seen.add(parent.id);
-      names.push(parent.name);
-    }
-    return [folder.id, names.reverse().join(' / ')];
-  });
-  return new Map(choices);
+  return new Map(folders.map(folder => [folder.id, folder.path]));
 }
 
 function renderShareFolderChoices(paths, currentFolderId) {
@@ -5992,8 +6321,7 @@ async function openShareCreator(assetId = '', scope = '') {
         : state.projectAssets.find(asset => asset.id === Number(assetId));
       fields.asset_id.add(new Option(chosen ? shareAssetLabel(chosen) : `素材 #${assetId}`, String(assetId), false, true));
     }
-    fields.folder_id.innerHTML = '<option value="">请选择</option>' + state.projectDetails.folders.map(folder =>
-      `<option value="${folder.id}">${'　'.repeat(folderDepth(folder, state.projectDetails.folders))}${esc(folder.name)}</option>`).join('');
+    fields.folder_id.innerHTML = '<option value="">请选择</option>' + projectFolderOptions(state.projectDetails.folders);
     fields.folder_id.value = state.projectFolderId || '';
     renderShareFolderChoices(shareAssetFolderPaths, state.projectFolderId);
     fields.scope.querySelector('[value=folders]').disabled = !state.projectDetails.folders.length;
@@ -6253,6 +6581,99 @@ function publicQuality(version) {
     `<option value="${esc(url)}"${quality === version.cloud_quality ? ' selected data-cloud-source' : ''}>${esc(labels[quality] || quality)}${quality === version.cloud_quality ? ' · 云缓存' : ''}</option>`).join('')}</select></label>`;
 }
 
+// Use the playback origin, not an embedded camera timecode. A frame number here
+// is a non-drop count at the nominal rate, even for e.g. 30000/1001 material.
+function publicFrameTime(frame, rate) {
+  const base = Math.max(1, Math.round(rate));
+  const seconds = Math.floor(frame / base);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, frame % base]
+    .map(value => String(value).padStart(2, '0')).join(':');
+}
+
+function renderPublicTimeline(card) {
+  const video = $('.public-asset-stage > video', card);
+  const bar = $('.public-frame-controls', card);
+  if (!bar || !video || !(video.duration > 0 && Number.isFinite(video.duration))) return;
+  const asset = currentPublicAsset(card);
+  const cues = commentThreads(asset.comments || [], state.publicVersionIds[asset.id])
+    .filter(item => item.time_start != null && item.time_start >= 0 && item.time_start <= video.duration)
+    .sort((a, b) => a.time_start - b.time_start || a.id - b.id);
+  const picker = $('[data-public-cue-picker]', bar);
+  const previous = picker.value;
+  const track = $('.public-comment-track', bar);
+  picker.hidden = track.hidden = !cues.length;
+  const label = item => esc(commentJumpLabel(item) + ' · ' + (item.body || '').slice(0, 80));
+  picker.innerHTML = `<option value="">按时间查看 ${cues.length} 条意见</option>` + cues.map(item =>
+    `<option value="${item.id}">${label(item)}</option>`).join('');
+  if (cues.some(item => String(item.id) === previous)) picker.value = previous;
+  // The picker also reaches overlapping markers on small screens and replies
+  // stay attached to their original thread instead of adding duplicate stops.
+  track.innerHTML = cues.map(item => {
+    const start = item.time_start / video.duration;
+    const end = Math.min(video.duration, item.time_end ?? item.time_start) / video.duration;
+    const range = end > start ? `<i style="left:${start * 100}%;width:${(end - start) * 100}%"></i>` : '';
+    return `${range}<button type="button" data-public-cue="${item.id}" style="left:${start * 100}%"
+      aria-label="${label(item)}" title="${label(item)}"></button>`;
+  }).join('');
+}
+
+function publicFrameIndex(video, seconds) {
+  const {rate, last} = video.publicFrames;
+  // Browser clocks and comment inputs may round a frame boundary to milliseconds.
+  return Math.min(last, Math.max(0, Math.floor((seconds + .001) * rate)));
+}
+
+function updatePublicFrames(video, seconds = video.currentTime) {
+  const tools = video.publicFrames;
+  if (!tools) return;
+  const {clock, rate, last, back, forward, track} = tools;
+  const frame = publicFrameIndex(video, seconds);
+  const text = tools.known ? publicFrameTime(frame, rate) : reviewTimeLabel(seconds);
+  if (clock.textContent !== text) clock.textContent = text;
+  if (back.disabled !== (frame === 0)) back.disabled = frame === 0;
+  if (forward.disabled !== (frame >= last)) forward.disabled = frame >= last;
+  if (!track.hidden) track.style.setProperty('--played', Math.min(100, seconds / video.duration * 100) + '%');
+}
+
+function initPublicFrames(card, video) {
+  if (video.readyState < 1 || !Number.isFinite(video.duration) || video.duration <= 0) return;
+  const sourceRate = Number(publicDisplayVersion(currentPublicAsset(card))?.frame_rate);
+  const known = sourceRate > 0 && sourceRate <= 240;
+  const rate = known ? sourceRate : 25;
+  const stage = video.parentElement;
+  $('.public-frame-controls', card)?.remove();
+  stage.insertAdjacentHTML('afterend', `<div class="public-frame-controls" role="group" aria-label="视频逐帧审阅">
+    <div class="public-frame-line">
+      <div class="public-frame-buttons">
+        <button class="secondary" type="button" data-public-frame-step="-1">上一帧</button>
+        <span data-public-timecode></span>
+        <button class="secondary" type="button" data-public-frame-step="1">下一帧</button>
+      </div>
+      <small title="${known ? '平均帧率 ' + rate + ' fps。' : ''}从视频开头计时，按非丢帧时码定位。可变帧率或转码视频可能有偏差。">${known
+        ? Number(rate.toFixed(3)) + ' fps · 相对时码' : '帧率未知 · 按 25 fps 估算'}</small>
+      <select data-public-cue-picker aria-label="按时间查看评论" hidden></select>
+    </div>
+    <div class="public-comment-track" role="group" aria-label="评论时间轴" hidden></div>
+  </div>`);
+  const bar = stage.nextElementSibling;
+  video.publicFrames = {
+    known, rate, last: Math.max(0, Math.ceil((video.duration - .001) * rate) - 1),
+    clock: $('[data-public-timecode]', bar), track: $('.public-comment-track', bar),
+    back: $('[data-public-frame-step="-1"]', bar), forward: $('[data-public-frame-step="1"]', bar),
+  };
+  renderPublicTimeline(card);
+  updatePublicFrames(video);
+}
+
+function stepPublicFrame(video, direction) {
+  if (!video?.publicFrames || video.readyState < 1) return;
+  const {rate, last} = video.publicFrames;
+  const index = publicFrameIndex(video, video.currentTime);
+  video.pause();
+  video.currentTime = Math.min(last, Math.max(0, index + direction)) / rate;
+  updatePublicFrames(video);
+}
+
 function publicAssetFields(asset, version) {
   const details = [
     asset.status != null ? `状态：${asset.status_label || asset.status || '无状态'}` : '',
@@ -6425,6 +6846,7 @@ function updatePublicVersion(card, asset, version, share) {
   state.publicVersionIds[asset.id] = Number(version.id);
   const stage = $('.public-asset-stage', card);
   stage.activeStroke = null;
+  $('.public-frame-controls', card)?.remove();
   stage.innerHTML = publicStageContent(version, share);
   $('.public-comment-list', card).innerHTML = publicComments(asset, version.id, share);
   for (const button of $$('[data-public-version]', card)) {
@@ -6452,8 +6874,9 @@ async function refreshPublicWatermark(button) {
     });
     const asset = data.assets[0];
     if (!asset) throw new Error('这项素材已移出分享范围');
+    if (!card.isConnected || !state.publicShareData) return;
     const index = state.publicShareData.assets.findIndex(item => item.id === id);
-    if (index < 0 || !card.isConnected) return;
+    if (index < 0) return;
     state.publicShareData.assets[index] = asset;
     const version = publicDisplayVersion(asset);
     for (const button of $$('[data-public-version]', card)) button.remove();
@@ -6525,6 +6948,46 @@ function renderPublicShare(data, append = false) {
 
 let publicShareRevision = 0;
 let publicShareRefreshing = false;
+let stopGuestExpiry;
+
+function clearGuestView(message = '') {
+  // Invalidate in-flight page loads before detaching media and guest drafts.
+  publicShareRevision++;
+  publicShareRefreshing = false;
+  stopGuestExpiry?.();
+  if (publicModelDispose) {
+    publicModelDispose();
+    publicModelDispose = null;
+  }
+  const container = $('#publicAssets');
+  for (const media of $$('video, audio', container)) {
+    media.pause();
+    media.removeAttribute('src');
+    media.replaceChildren();
+    media.load();
+  }
+  container.replaceChildren();
+  if (message) {
+    const info = document.createElement('div');
+    info.className = 'empty-state';
+    info.setAttribute('role', 'status');
+    info.textContent = message;
+    container.append(info);
+  }
+  state.publicShareData = null;
+  state.publicShareHasMore = false;
+  state.publicShareNextOffset = 0;
+  state.publicVersionIds = {};
+  state.publicAccessCode = '';
+  $('#publicAccessForm').reset();
+  $('#publicAccessForm').hidden = Boolean(message);
+  $('#publicLoadMore').hidden = true;
+  $('#publicShareTitle').textContent = '素材审阅';
+  $('#publicShareDescription').textContent = '';
+  $('#publicBrandLogo').hidden = true;
+  $('#publicBrandLogo').removeAttribute('src');
+  $('#publicBrand').textContent = 'NAS AI Space';
+}
 
 async function loadPublicShare(accessCode = '', offset = 0, append = false) {
   if (append && (publicShareRefreshing || !state.publicShareData)) return;
@@ -6546,10 +7009,7 @@ async function loadPublicShare(accessCode = '', offset = 0, append = false) {
       });
       if (revision !== publicShareRevision) return;
       if (response.status === 401) {
-        $('#publicAccessForm').hidden = false;
-        $('#publicAssets').replaceChildren();
-        $('#publicLoadMore').hidden = true;
-        state.publicShareData = null;
+        clearGuestView();
         if (accessCode) toast('访问码错误', true);
         return;
       }
@@ -6561,9 +7021,7 @@ async function loadPublicShare(accessCode = '', offset = 0, append = false) {
           toast('暂时无法更新分享，请稍后重试', true);
           return;
         }
-        state.publicShareData = null;
-        $('#publicAssets').innerHTML = `<div class="empty-state"><b>${esc(detail)}</b></div>`;
-        $('#publicLoadMore').hidden = true;
+        clearGuestView(detail);
         return;
       }
       data = await response.json();
@@ -6577,6 +7035,8 @@ async function loadPublicShare(accessCode = '', offset = 0, append = false) {
     $('#publicAccessForm').hidden = true;
     renderPublicShare({...data, assets: [...assets.values()]}, append);
     state.publicShareNextOffset = next;
+    stopGuestExpiry?.();
+    stopGuestExpiry = watchShareExpiry(data.share, () => clearGuestView('分享已过期，请联系分享者获取新链接。'));
   } catch (error) {
     if (revision === publicShareRevision) toast(error.message || '暂时无法读取分享', true);
   } finally {
@@ -7437,8 +7897,11 @@ document.addEventListener('click', async event => {
       version:comment.version_id || state.currentVersionId, comment:comment.id, time:anchor?.time_start});
   }
   if (event.target.closest('#createProject')) {
-    $('#projectCreateVisibility').hidden = !isAdmin();
-    $('#projectForm').elements.all_members.checked = false;
+    if ($('#projectForm button.primary').disabled) return;
+    $('#projectForm').reset();
+    $('#projectCreateNas').hidden = !isAdmin();
+    $('#clearCreateNas').hidden = true;
+    $('#projectCreateError').hidden = true;
     return openModal($('#projectModal'));
   }
   const project = event.target.closest('.project-card[data-project]');
@@ -7480,7 +7943,7 @@ document.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('#createProjectFolder')) {
-    fillFolderSelect('#folderForm [name=parent_id]', state.projectDetails?.folders || []);
+    fillFolderSelect('#folderForm [name=parent_id]', state.projectDetails?.folders || [], state.projectFolderId);
     return openModal($('#folderModal'));
   }
   if (event.target.closest('#projectInboxButton')) return openProjectInbox();
@@ -7782,6 +8245,8 @@ document.addEventListener('click', async event => {
     openModal($('#watermarkModal'));
     return showWatermarkProgress($('#deliveryWatermarkProgress'), progressButton.dataset.deliveryWatermark);
   }
+  const manageDelivery = event.target.closest('[data-delivery-settings]');
+  if (manageDelivery) return openDeliverySettings(manageDelivery.dataset.deliverySettings);
   const toggleDelivery = event.target.closest('[data-toggle-delivery]');
   if (toggleDelivery) {
     const enabled = toggleDelivery.dataset.deliveryEnabled !== '1';
@@ -7902,12 +8367,17 @@ document.addEventListener('click', async event => {
     } catch (error) { toast(error.message, true); }
     return;
   }
-  if (event.target.closest('#copyShareLink')) {
-    const input = $('#shareCreated input');
+  const copyLink = event.target.closest('#copyShareLink, #copyVerifiedLink');
+  if (copyLink) {
+    const input = $('input', copyLink.closest('.share-created'));
     try {
       await navigator.clipboard.writeText(input.value);
       toast('分享链接已复制');
-    } catch { input.select(); }
+    } catch {
+      input.select();
+      if (!document.execCommand('copy')) toast('链接已选中，请手动复制');
+      else toast('分享链接已复制');
+    }
     return;
   }
   const publicVersion = event.target.closest('[data-public-version]');
@@ -8536,17 +9006,35 @@ $('#userForm').addEventListener('submit', async event => {
 $('#projectForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
-  const values = Object.fromEntries(new FormData(form));
+  const button = $('button.primary', form);
+  if (button.disabled) return;
+  const errorBox = $('#projectCreateError');
+  const session = projectCreateSession;
+  errorBox.hidden = true;
+  const fields = form.elements;
+  const values = {name: fields.name.value, description: fields.description.value, color: fields.color.value};
+  if (isAdmin()) {
+    if (!$('#projectNasPicker').hidden) return toast('请先使用当前目录或取消选择', true);
+    values.all_members = fields.all_members.checked;
+    values.exclude_ai = fields.exclude_ai.checked;
+    if (fields.directory.value) values.directory = fields.directory.value;
+  }
+  button.disabled = true;
   try {
-    values.all_members = isAdmin() && form.elements.all_members.checked;
     const project = await api('/api/projects', { method: 'POST', body: JSON.stringify(values) });
+    if (session !== projectCreateSession) return loadProjects(true);
     closeModal($('#projectModal'));
     form.reset();
-    form.elements.color.value = '#7c8cff';
-    toast('项目已创建');
+    toast(values.directory ? '项目已创建，点「同步目录」导入素材' : '项目已创建');
     await loadProjects();
-    openProject(project.id);
-  } catch (error) { toast(error.message, true); }
+    await openProject(project.id);
+  } catch (error) {
+    if (session !== projectCreateSession) return;
+    errorBox.hidden = false;
+    errorBox.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 });
 
 $('#folderForm').addEventListener('submit', async event => {
@@ -9111,15 +9599,7 @@ $('#shareForm').addEventListener('submit', async event => {
     stopDeliveryProgress(panel);
     panel.hidden = !share.file_watermark;
     $('#copyShareLink').disabled = Boolean(share.file_watermark);
-    $('#shareCreated input').value = share.public_url || new URL(share.url, location.origin).href;
-    const qr = $('#shareQr');
-    qr.dataset.available = share.qr_image ? 'yes' : 'no';
-    qr.hidden = !share.qr_image || Boolean(share.file_watermark);
-    if (share.qr_image) {
-      $('img', qr).src = share.qr_image;
-      $('a', qr).href = share.qr_image;
-    }
-    $('#shareCreated').hidden = false;
+    displayShareResult($('#shareCreated'), share, !share.file_watermark);
     if (share.file_watermark) showWatermarkProgress(panel, share.id);
     const cloud = $('#shareCloudProgress');
     stopDeliveryProgress(cloud);
@@ -9129,6 +9609,7 @@ $('#shareForm').addEventListener('submit', async event => {
     if (share.cloud_task_failed) toast('分享已创建，云缓存未开始。可到交付页面重试。', true);
     else if (share.watermark_task_failed) toast('链接已创建，请在水印进度中重新生成。', true);
     else toast(share.cloud_task_id ? '分享已创建，正在准备云缓存' : '安全分享已创建');
+    schedulePreviewExpiry(share);
     if (projectId === state.currentProjectId) await loadProjectWorkspace(projectId, true);
   } catch (error) { if (session === sharePopupSession) toast(error.message, true); }
   finally { if (session === sharePopupSession) button.disabled = false; }
@@ -9168,8 +9649,13 @@ $('#shareForm [name=watermark_logo]').addEventListener('change', updateShareOpti
 for (const input of $$('#shareForm [name=visible_fields]')) input.addEventListener('change', updateShareOptions);
 
 $('#publicAssets').addEventListener('change', event => {
+  if (event.target.matches('[data-public-cue-picker]')) {
+    const id = Number(event.target.value);
+    if (id) jumpPublicComment(event.target.closest('[data-public-asset]'), id);
+    return;
+  }
   if (!event.target.matches('[data-public-quality]')) return;
-  const video = $('video', event.target.closest('.public-asset'));
+  const video = $('.public-asset-stage > video', event.target.closest('.public-asset'));
   if (!video) return;
   video.toggleAttribute('data-cloud-playback', event.target.selectedOptions[0]?.hasAttribute('data-cloud-source'));
   switchPublicPlayback(video, event.target.value);
@@ -9189,6 +9675,30 @@ function switchPublicPlayback(video, url) {
   };
   video.src = url;
 }
+
+function jumpPublicComment(card, id, focusList = false) {
+  const stage = $('.public-asset-stage', card);
+  const comment = currentPublicAsset(card)?.comments.find(item => item.id === id);
+  const media = $('video, audio', stage);
+  if (media && comment?.time_start != null) {
+    media.pause();
+    seekReviewTime(media, comment.time_start);
+  }
+  const picker = $('[data-public-cue-picker]', card);
+  if (picker) picker.value = String(id);
+  const layer = $('.comment-pin-layer', stage);
+  if (layer) layer.highlightedComment = id;
+  renderPublicPins(card);
+  if (focusList) $(`[data-public-review="${id}"]`, card)?.scrollIntoView({block: 'nearest'});
+  else stage.scrollIntoView({block: 'nearest'});
+}
+
+$('#publicAssets').addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || ![',', '.'].includes(event.key)) return;
+  if (!event.target.matches('.public-asset-stage > video, [data-public-frame-step], [data-public-cue]')) return;
+  event.preventDefault();
+  stepPublicFrame($('.public-asset-stage > video', event.target.closest('[data-public-asset]')), event.key === '.' ? 1 : -1);
+});
 
 $('#publicAssets').addEventListener('click', event => {
   const card = event.target.closest('[data-public-asset]');
@@ -9213,20 +9723,15 @@ $('#publicAssets').addEventListener('click', event => {
   const stage = $('.public-asset-stage', card);
   const reply = event.target.closest('[data-reply-public]');
   const anchor = event.target.closest('[data-public-anchor]');
-  const jump = event.target.closest('[data-jump-public-comment], [data-focus-comment]');
+  const frame = event.target.closest('[data-public-frame-step]');
+  if (frame) {
+    stepPublicFrame($('video', stage), Number(frame.dataset.publicFrameStep));
+    return;
+  }
+  const jump = event.target.closest('[data-jump-public-comment], [data-focus-comment], [data-public-cue]');
   if (jump) {
-    const id = Number(jump.dataset.jumpPublicComment || jump.dataset.focusComment);
-    const comment = currentPublicAsset(card)?.comments.find(item => item.id === id);
-    const media = $('video, audio', stage);
-    if (media && comment?.time_start != null) {
-      media.pause();
-      seekReviewTime(media, comment.time_start);
-    }
-    const layer = $('.comment-pin-layer', stage);
-    if (layer) layer.highlightedComment = id;
-    renderPublicPins(card);
-    if (jump.dataset.focusComment) $(`[data-public-review="${id}"]`, card)?.scrollIntoView({block: 'nearest'});
-    else stage.scrollIntoView({block: 'nearest'});
+    const id = Number(jump.dataset.jumpPublicComment || jump.dataset.focusComment || jump.dataset.publicCue);
+    jumpPublicComment(card, id, Boolean(jump.dataset.focusComment));
     return;
   }
   if (!form) return;
@@ -9303,9 +9808,22 @@ $('#publicAssets').addEventListener('click', event => {
 for (const name of ['load', 'loadedmetadata', 'timeupdate', 'seeking', 'seeked', 'playing', 'pause', 'ended']) {
   $('#publicAssets').addEventListener(name, event => {
     const card = event.target.closest?.('[data-public-asset]');
+    if (card && event.target.matches('.public-asset-stage > video')) {
+      const video = event.target;
+      if (name === 'loadedmetadata') initPublicFrames(card, video);
+      else updatePublicFrames(video, annotationPlaybackTime(video));
+    }
     if (card && event.target.matches('.public-asset-stage > img, .public-asset-stage > video')) renderPublicPins(card);
   }, true);
   $('#reviewCanvas').addEventListener(name, renderReviewPins, true);
+}
+for (const name of ['emptied', 'error']) {
+  $('#publicAssets').addEventListener(name, event => {
+    const video = event.target;
+    if (!video.matches('.public-asset-stage > video')) return;
+    delete video.publicFrames;
+    $('.public-frame-controls', video.closest('[data-public-asset]'))?.remove();
+  }, true);
 }
 window.addEventListener('resize', () => {
   renderReviewPins();
@@ -9377,14 +9895,47 @@ function updateReviewExportFields() {
 }
 reviewExportForm.elements.format.addEventListener('change', updateReviewExportFields);
 reviewExportForm.elements.timeline_origin.addEventListener('change', updateReviewExportFields);
-async function exportReview(copyPrompt = false) {
+function previewReviewSheet({project, items}) {
+  const target = state.reviewExportTarget;
+  const context = target ? (target.number ? `当前素材 V${target.number}（含跨版本意见）` : '当前素材') : '全部素材和版本';
+  const filters = ['scope', 'status', 'sort'].map(key => reviewExportForm.elements[key].selectedOptions[0].textContent);
+  const internal = items.filter(item => item.visibility === 'team').length;
+  const stamp = value => {
+    const ms = Math.round(value * 1000);
+    return `${fmtDuration(ms / 1000)}.${String(ms % 1000).padStart(3, '0')}`;
+  };
+  const entries = items.map((item, index) => {
+    const timing = [item.time_start, item.time_end].filter(t => t != null).map(stamp).join(' – ');
+    const version = item.version_number ? 'V' + item.version_number : '跨版本';
+    const meta = [item.author, fmtTime(item.created_at), item.visibility === 'team' ? '团队内部' : '对外可见',
+      item.resolved ? '已解决' : '待处理', item.file_name].filter(Boolean);
+    return `<article>
+      <h3><span>${String(index + 1).padStart(2, '0')}</span> ${esc(item.title)} · ${esc(version)}${timing ? ` · <time>${esc(timing)}</time>` : ''}</h3>
+      <p>${esc(meta.join(' · '))}</p>
+      <div class="review-print-body">${esc(item.body)}</div>
+    </article>`;
+  }).join('');
+  $('#reviewPrintSheet').innerHTML = `
+    <div class="review-print-heading">
+      <strong>审阅单 · ${fmtCount(items.length)} 条意见</strong>
+      <h2>${esc(project)}</h2>
+      <p>${esc([context, ...filters].join(' · '))}</p>
+      ${internal ? `<b>含 ${fmtCount(internal)} 条团队内部意见，请勿直接对外分发。</b>` : ''}
+    </div>
+    ${entries || '<p>当前筛选没有审阅意见，请返回调整筛选。</p>'}`;
+  $('#printReviewSheet').disabled = !items.length;
+  document.documentElement.classList.add('printing-review');
+  openModal($('#reviewPrintModal'));
+  $('#reviewPrintModal .modal-card').scrollTop = 0;
+}
+async function exportReview(action = 'download') {
   const fields = reviewExportForm.elements;
   const revision = reviewPromptRevision;
-  const currentPrompt = () => revision === reviewPromptRevision && $('#reviewExportModal').classList.contains('open');
+  const currentExport = () => revision === reviewPromptRevision && $('#reviewExportModal').classList.contains('open');
   const project = state.reviewExportTarget?.project || state.currentProjectId;
   if (!project) return;
-  const format = copyPrompt ? 'prompt' : fields.format.value;
-  const mediaFolder = !copyPrompt && !fields.media_folder.disabled ? fields.media_folder.value.trim() : '';
+  const format = action === 'download' ? fields.format.value : action;
+  const mediaFolder = action === 'download' && !fields.media_folder.disabled ? fields.media_folder.value.trim() : '';
   const params = new URLSearchParams({format, scope: fields.scope.value,
     status: fields.status.value, sort: fields.sort.value});
   if (state.reviewExportTarget) {
@@ -9398,11 +9949,11 @@ async function exportReview(copyPrompt = false) {
       params.set('drop_frame', String(fields.drop_frame.checked));
     }
   }
-  const buttons = [$('button.primary', reviewExportForm), $('#copyReviewPrompt')];
+  const buttons = [$('button.primary', reviewExportForm), $('#copyReviewPrompt'), $('#previewReviewPrint')];
   buttons.forEach(button => button.disabled = true);
-  if (copyPrompt) {
+  if (action !== 'download') {
     $('#reviewPromptText').value = '';$('#reviewPromptText').hidden = true;
-    $('#reviewPromptStatus').textContent = '正在生成当前筛选的修改提示词…';
+    $('#reviewPromptStatus').textContent = action === 'print' ? '正在生成审阅单…' : '正在生成当前筛选的修改提示词…';
   }
   try {
     const headers = state.token ? {Authorization: `Bearer ${state.token}`} : {};
@@ -9411,19 +9962,26 @@ async function exportReview(copyPrompt = false) {
       const body = await response.json();
       throw new Error(typeof body.detail === 'string' ? body.detail : '审阅导出失败');
     }
-    if (copyPrompt) {
+    if (action === 'print') {
+      const sheet = await response.json();
+      if (!currentExport()) return;
+      $('#reviewPromptStatus').textContent = '';
+      previewReviewSheet(sheet);
+      return;
+    }
+    if (action === 'prompt') {
       const text = await response.text();
-      if (!currentPrompt()) return;
+      if (!currentExport()) return;
       const input = $('#reviewPromptText');
       input.value = text;input.hidden = false;
       let copied = false;
       try { await navigator.clipboard.writeText(input.value);copied = true; }
       catch {
-        if (!currentPrompt()) return;
+        if (!currentExport()) return;
         input.focus();input.select();
         try { copied = document.execCommand('copy'); } catch { copied = false; }
       }
-      if (!currentPrompt()) return;
+      if (!currentExport()) return;
       $('#reviewPromptStatus').textContent = copied ? '已复制当前筛选的修改提示词。发送前可在下方核对。' : '请选中下方内容，按复制快捷键复制。';
       return;
     }
@@ -9441,8 +9999,8 @@ async function exportReview(copyPrompt = false) {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     closeModal($('#reviewExportModal'));
   } catch (error) {
-    if (copyPrompt && !currentPrompt()) return;
-    if (copyPrompt) $('#reviewPromptStatus').textContent = error.message;
+    if (action !== 'download' && !currentExport()) return;
+    if (action !== 'download') $('#reviewPromptStatus').textContent = error.message;
     toast(error.message, true);
   }
   finally { buttons.forEach(button => button.disabled = false); }
@@ -9450,7 +10008,10 @@ async function exportReview(copyPrompt = false) {
 reviewExportForm.addEventListener('submit', event => {
   event.preventDefault();exportReview();
 });
-$('#copyReviewPrompt').addEventListener('click', () => exportReview(true));
+$('#copyReviewPrompt').addEventListener('click', () => exportReview('prompt'));
+$('#previewReviewPrint').addEventListener('click', () => exportReview('print'));
+$('#printReviewSheet').addEventListener('click', () => window.print());
+window.addEventListener('hashchange', () => closeModal($('#reviewExportModal')));
 
 $('#publicAccessForm').addEventListener('submit', event => {
   event.preventDefault();
