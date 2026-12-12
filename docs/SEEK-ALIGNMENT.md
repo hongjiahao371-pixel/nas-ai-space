@@ -6,6 +6,9 @@
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| 云端视频管理 | 列出当前私有存储下的缓存和引用，按视频核对、重传，清理无引用对象 | 本地私有 S3 服务和双浏览器验收。核对存在性与字节数，不校验内容哈希。[记录](ACCEPTANCE-cache-and-projects.md) |
+| 项目标签管理与成员权限 | 搜索、合并、改名和删除未使用标签。收回访问权时清除无权限的负责人 | 已验证智能文件夹规则、客户链接范围和两条项目可见性入口。[记录](ACCEPTANCE-cache-and-projects.md) |
+| [审阅导出](https://help.fnnas.com/articles/v1/seek/seek-comment-import) | 按当前版本、范围和状态同步画面标注、列表与导出 | 浏览器核对 CSV、提示词，以及 Chromium 的 EDL 文件。[记录](ACCEPTANCE-cache-and-projects.md) |
 | [云端缓存](https://help.fnnas.com/articles/v1/seek/seek-cloud-cache) | 保存分享后自动准备所选视频代理，支持 480p、720p、查看进度、重试，带印副本缺档时从带印视频补齐 | 自备私有 S3 兼容存储。两款浏览器已测签名播放、原链接换档和关闭分享。公网性能待验。[验收](ACCEPTANCE-cloud-auto-proxy.md) |
 | 文件水印交付 | 创建时预生成，按版本显示进度、失败原因和重试入口 | 首次访问前、权限、批量生成、视频、文档与云端播放已在独立服务验证。[验收](ACCEPTANCE-delivery-preparation.md) |
 | 品牌预览 | 保存前预览登录页、新链接和工作台。GIF 标识按首帧保存 | Chromium 已测取消、保存、旧链接与权限。[验收](ACCEPTANCE-delivery-preparation.md) |

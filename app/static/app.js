@@ -261,6 +261,11 @@ function closeModal(modal) {
     clearTimeout(inventory.timer);
     inventory.request++;
   }
+  if (modal.id === 'projectTagManager') {
+    clearTimeout(tagManager.timer);
+    tagManager.request++;
+    tagManager.project = null;
+  }
   if (modal.id === 'shareCloudModal') {
     cloudEditorSession++;
     stopDeliveryProgress($('#deliveryCloudProgress'));
@@ -2770,6 +2775,7 @@ async function loadProjectMemberManagement(offset = 0) {
   }
 }
 
+const teamAccessWarning = '仅通过全员可见获得权限的成员将无法访问此项目。他们负责的素材会改为未分配。';
 $('#projectVisibilityButton').addEventListener('click', async event => {
   const button = event.currentTarget;
   const modal = $('#projectMemberModal');
@@ -2779,7 +2785,7 @@ $('#projectVisibilityButton').addEventListener('click', async event => {
   try {
     if (!await confirmDialog({
       title: allMembers ? '让所有成员查看项目？' : '收回全员查看权限？',
-      body: allMembers ? '全部已登录账号都可查看此项目的素材。' : '仅通过全员可见获得权限的成员将无法访问此项目。',
+      body: allMembers ? '全部已登录账号都可查看此项目的素材。' : teamAccessWarning,
       confirmText: allMembers ? '允许查看' : '收回权限',
     })) return;
     await api(`/api/projects/${projectId}/visibility`, {method:'PUT', body:JSON.stringify({all_members:allMembers})});
@@ -2925,6 +2931,7 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     $('#createProjectFolder').hidden = !canEdit;
     $('#projectMembersButton').hidden = !canManage;
     $('#projectStatusesButton').hidden = !canManage;
+    $('#manageProjectTags').hidden = !canManage;
     $('#projectNasButton').hidden = !isAdmin();
     $('#projectNasSync').hidden = !canEdit || !details.nas?.bound;
     $('#projectNasSync').textContent = details.nas?.online ? '同步目录' : 'NAS 目录离线';
@@ -3033,6 +3040,9 @@ projectNasForm.addEventListener('submit', async event => {
     const fields = projectNasForm.elements;
     if (fields.all_members.checked && !state.projectDetails.nas.all_members && !await openDialog({
       title: '让所有成员查看项目？', body:'当前 NAS AI Space 的全部登录账号都可查看项目已收录的素材。', confirmText:'允许查看',
+    })) return;
+    if (!fields.all_members.checked && state.projectDetails.nas.all_members && !await confirmDialog({
+      title: '收回全员查看权限？', body: teamAccessWarning, confirmText: '收回权限',
     })) return;
     const data = await api(`/api/projects/${project}/nas`, {method:'PUT', body:JSON.stringify({
       directory:fields.directory.value, all_members:fields.all_members.checked, exclude_ai:fields.exclude_ai.checked,
@@ -3159,6 +3169,132 @@ function projectTagInput(value) {
   }
   return tags;
 }
+
+const tagManager = { project: null, offset: 0, limit: 30, request: 0, timer: null };
+async function loadManagedTags(offset = 0) {
+  clearTimeout(tagManager.timer);
+  const project = tagManager.project;
+  if (!project || project !== state.currentProjectId) return;
+  const request = ++tagManager.request;
+  const list = $('#projectTagList'), status = $('#projectTagStatus');
+  const prev = $('#projectTagPrev'), next = $('#projectTagNext');
+  const params = new URLSearchParams({
+    state: $('#projectTagState').value, q: $('#projectTagSearch').value.trim(), offset, limit: tagManager.limit,
+  });
+  prev.disabled = next.disabled = true;
+  status.textContent = '正在读取标签…';
+  list.replaceChildren();
+  try {
+    const {items, total, counts} = await api(`/api/projects/${project}/tags?${params}`);
+    if (request !== tagManager.request || project !== state.currentProjectId) return;
+    if (offset > 0 && offset >= total) {
+      return loadManagedTags(Math.floor(Math.max(0, total - 1) / tagManager.limit) * tagManager.limit);
+    }
+    tagManager.offset = offset;
+    $('#projectTagCounts').textContent = `共 ${fmtCount(counts.total)} 个标签 · ${fmtCount(counts.unused)} 个未使用`;
+    list.innerHTML = items.map(({name, assets, folders}) => `
+      <article data-project-tag-row="${esc(name)}">
+        <div><b>${esc(name)}</b><small>${assets || folders ? `${fmtCount(assets)} 个素材 · ${fmtCount(folders)} 个智能文件夹` : '未使用'}</small></div>
+        <div class="tag-actions">
+          <button class="secondary" data-tag-rename>重命名</button>
+          <button class="secondary" data-tag-merge ${folders ? 'disabled title="智能文件夹正在使用该标签"' : ''}>合并</button>
+          ${assets || folders ? '' : '<button class="secondary" data-tag-delete>删除</button>'}
+        </div>
+      </article>`).join('');
+    list.scrollTop = 0;
+    status.textContent = total ? `第 ${offset+1}–${offset+items.length} 项，共 ${fmtCount(total)} 项` : '没有符合条件的标签';
+    prev.disabled = !offset;
+    next.disabled = offset + items.length >= total;
+  } catch (error) {
+    if (request === tagManager.request) status.textContent = error.message;
+  }
+}
+
+function syncProjectTagFilter({matches, target}) {
+  if (!matches?.length) return;
+  const update = tags => [...new Set(tags.map(tag => matches.includes(tag) ? target : tag))];
+  const filters = state.projectAssetFilters;
+  const selected = filters.getAll('tag');
+  if (selected.some(tag => matches.includes(tag))) {
+    filters.delete('tag');
+    for (const tag of update(selected)) filters.append('tag', tag);
+  }
+  const field = $('#projectAssetSearch').elements.tags;
+  const typed = field.value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean);
+  if (typed.some(tag => matches.includes(tag))) field.value = update(typed).join(', ');
+}
+
+$('#manageProjectTags').onclick = () => {
+  tagManager.project = state.currentProjectId;
+  $('#projectTagState').value = 'all';
+  $('#projectTagSearch').value = '';
+  $('#projectTagCounts').textContent = state.currentProject.name;
+  openModal($('#projectTagManager'));
+  loadManagedTags();
+  $('#projectTagSearch').focus();
+};
+$('#projectTagSearch').oninput = () => {
+  tagManager.request++;
+  clearTimeout(tagManager.timer);
+  tagManager.timer = setTimeout(() => loadManagedTags(), 220);
+};
+$('#projectTagSearch').onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing) loadManagedTags();
+};
+$('#projectTagState').onchange = () => loadManagedTags();
+$('#refreshProjectTags').onclick = () => loadManagedTags(tagManager.offset);
+$('#projectTagPrev').onclick = () => loadManagedTags(Math.max(0, tagManager.offset - tagManager.limit));
+$('#projectTagNext').onclick = () => loadManagedTags(tagManager.offset + tagManager.limit);
+$('#projectTagList').onclick = async event => {
+  const button = event.target.closest('button');
+  const row = button?.closest('[data-project-tag-row]');
+  const project = tagManager.project;
+  if (!row || button.disabled || project !== state.currentProjectId) return;
+  const name = row.dataset.projectTagRow;
+  const action = button.hasAttribute('data-tag-rename') ? 'rename' : button.hasAttribute('data-tag-merge') ? 'merge' : 'delete';
+  let target;
+  if (action === 'delete') {
+    if (!await confirmDialog({title: '删除未使用的标签？', body: `将从本项目删除「${name}」。`, danger: true, confirmText: '删除'})) return;
+  } else {
+    const merge = action === 'merge';
+    target = await promptDialog({
+      title: merge ? `将「${name}」合并到其他标签` : '重命名标签',
+      body: merge ? '请输入本项目中已有的标签名称。' : '会同步更新引用此标签的素材和智能文件夹。',
+      label: merge ? '合并到' : '新名称', value: merge ? '' : name, confirmText: merge ? '下一步' : '重命名',
+    });
+    if (target === null) return;
+    target = target.trim().replace(/\s+/g, ' ');
+    if (!target || [...target].length > 40 || /[,，]/.test(target)) {
+      $('#projectTagStatus').textContent = '请填写 1–40 个字符，不能包含逗号';
+      return;
+    }
+    if (merge && !await confirmDialog({
+      title: '确认合并标签？', body: `将「${name}」全部替换为「${target}」并去重。合并后无法自动拆分。`,
+      danger: true, confirmText: '确认合并',
+    })) return;
+  }
+  if (!row.isConnected || project !== state.currentProjectId || project !== tagManager.project) return;
+  row.inert = true;
+  const request = tagManager.request;
+  try {
+    const draft = $('#projectAssetSearch').elements.tags.value.split(/[,，]/).map(tag => tag.trim());
+    const filter_tags = [...new Set([...state.projectAssetFilters.getAll('tag'), ...draft])]
+      .filter(tag => tag && [...tag].length <= 120).slice(0, 24);
+    const result = await api(`/api/projects/${project}/tags/manage`, {
+      method:'POST', body:JSON.stringify({action, name, target, filter_tags}),
+    });
+    if (project !== state.currentProjectId) return;
+    if (target) syncProjectTagFilter(result);
+    toast({rename:'标签已重命名', merge:'标签已合并', delete:'已删除未使用的标签'}[action]);
+    if (project === tagManager.project) loadManagedTags(tagManager.offset);
+    await loadProjectWorkspace(project, true);
+  } catch (error) {
+    if (request === tagManager.request) $('#projectTagStatus').textContent = error.message;
+    else toast(error.message, true);
+  } finally {
+    row.inert = false;
+  }
+};
 
 function restoreProjectCreator(id) {
   if (id == null || id === '') return;
@@ -5258,6 +5394,10 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     detailForm.elements.status.innerHTML = '<option value="">无状态</option>' + asset.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
     detailForm.elements.status.value = asset.status;
     detailForm.elements.assignee_id.innerHTML = '<option value="">未分配</option>' + asset.members.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(projectRoleLabel(item.role))}</option>`).join('');
+    // A team-wide project can retain an assignee whose explicit role was removed.
+    if (asset.assignee_id && !asset.members.some(item => item.id === asset.assignee_id)) {
+      detailForm.elements.assignee_id.add(new Option(asset.assignee_name || '现有负责人', String(asset.assignee_id)));
+    }
     detailForm.elements.assignee_id.value = asset.assignee_id || '';
     fillFolderSelect('#assetDetailForm [name=folder_id]', state.projectDetails?.folders || [], asset.folder_id);
     const canEdit = ['owner', 'manager', 'editor'].includes(asset.access_role);
@@ -7269,7 +7409,7 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#projectMemberNext')) return loadProjectMemberManagement(Number($('#projectMemberModal').dataset.offset) + 100);
   const removeMember = event.target.closest('[data-remove-project-member]');
   if (removeMember) {
-    if (!(await confirmDialog({ title: '移除项目成员', body: $('#projectMemberModal').dataset.allMembers === 'true' ? '移除该用户的单独授权？项目仍为全员可见，该用户仍可查看。' : '从当前项目移除该成员？', danger: true, confirmText: '移除' }))) return;
+    if (!(await confirmDialog({ title: '移除项目成员', body: $('#projectMemberModal').dataset.allMembers === 'true' ? '移除该用户的单独授权？项目仍为全员可见，该用户仍可查看。' : '从当前项目移除该成员？如果该成员失去访问权，其负责的素材将改为未分配。', danger: true, confirmText: '移除' }))) return;
     try {
       await api(`/api/projects/${state.currentProjectId}/members/${removeMember.dataset.removeProjectMember}`, { method: 'DELETE' });
       await loadProjectWorkspace(state.currentProjectId);

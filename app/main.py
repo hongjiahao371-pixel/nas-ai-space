@@ -69,6 +69,7 @@ from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
 from app.services.cloud_inventory import delete_idle_object, list_cloud_objects
 from app.services.project_colors import coverage as project_color_coverage
 from app.services.project_file_filters import ProjectFileFilters
+from app.services.project_tags import TagConflict, list_project_tags, manage_project_tag
 from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService, normalize_project_tags, shared_versions as _shared_versions
 
 
@@ -3076,6 +3077,46 @@ def create_project_asset(
         {"project_id": project_id, "file_id": payload.file_id},
     )
     return asset
+
+
+class ProjectTagChange(BaseModel, extra="forbid"):
+    name: str = Field(min_length=1, max_length=120)
+    action: Literal["rename", "merge", "delete"]
+    target: str | None = Field(default=None, min_length=1, max_length=120)
+    filter_tags: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=24)
+
+
+@app.get("/api/projects/{project_id}/tags")
+def project_tag_list(
+    project_id: int, principal: Auth, filter_state: Literal["all", "unused"] = Query("all", alias="state"),
+    q: str = Query("", max_length=120), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100),
+) -> dict[str, Any]:
+    _project_context(project_id, principal, MANAGE_ROLES)
+    try:
+        return list_project_tags(state.database, project_id, filter_state, q, offset, limit)
+    except TagConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@app.post("/api/projects/{project_id}/tags/manage")
+def change_project_tag(project_id: int, payload: ProjectTagChange, principal: Auth) -> dict[str, Any]:
+    _project_context(project_id, principal, MANAGE_ROLES)
+    try:
+        target = manage_project_tag(state.database, project_id, payload.name, payload.action, payload.target,
+                                    _actor(principal), principal.get("user_id"))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except TagConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    if target and payload.filter_tags:
+        # An applied filter and a draft may use different spellings. The browser
+        # cannot reproduce Python's Unicode case folding with toLowerCase().
+        keys = {" ".join(payload.name.split()).casefold(), target.casefold()}
+        matches = [tag for tag in payload.filter_tags if " ".join(tag.split()).casefold() in keys]
+        return {"ok": True, "target": target, "matches": matches}
+    return {"ok": True}
 
 
 @app.get("/api/assets/{asset_id}/tag-options")

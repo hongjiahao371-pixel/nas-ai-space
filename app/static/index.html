@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=129">
+  <link rel="stylesheet" href="/assets/styles.css?v=130">
 </head>
 <body>
   <div class="app-shell">
@@ -364,6 +364,7 @@
               <div id="projectFolderTree"></div>
               <div class="rail-title"><span>团队智能文件夹</span></div>
               <div id="projectSmartFolders"></div>
+              <button type="button" class="secondary" id="manageProjectTags" hidden>标签管理</button>
               <div class="workflow-summary" id="workflowSummary"></div>
             </aside>
             <section class="asset-board">
@@ -801,6 +802,26 @@
     <span class="eyebrow">分享与交付</span><h2 id="watermarkTitle">文件水印进度</h2>
     <div id="deliveryWatermarkProgress" class="watermark-progress"></div>
   </div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="projectTagManager" aria-labelledby="projectTagTitle">
+    <div class="modal-card wide-modal">
+      <button type="button" class="modal-close" data-close aria-label="关闭">×</button>
+      <span class="eyebrow" id="projectTagCounts">项目素材</span><h2 id="projectTagTitle">标签管理</h2>
+      <p>重命名会同步更新素材和智能文件夹。为保护客户链接的可见范围，智能文件夹正在使用的标签不能参与合并。</p>
+      <div class="cache-filters">
+        <input id="projectTagSearch" type="search" placeholder="搜索项目标签" aria-label="搜索项目标签" maxlength="120">
+        <select id="projectTagState" aria-label="标签使用情况">
+          <option value="all">全部标签</option><option value="unused">未使用</option>
+        </select>
+        <button type="button" class="secondary" id="refreshProjectTags">刷新</button>
+      </div>
+      <div class="cache-list" id="projectTagList"></div>
+      <div class="cache-footer">
+        <span id="projectTagStatus" role="status"></span>
+        <div><button type="button" class="secondary" id="projectTagPrev">上一页</button>
+          <button type="button" class="secondary" id="projectTagNext">下一页</button></div>
+      </div>
+    </div>
+  </div>
   <div class="modal" role="dialog" aria-modal="true" id="cloudInventoryModal" aria-labelledby="cloudInventoryTitle">
     <div class="modal-card wide-modal">
       <button type="button" class="modal-close" data-close aria-label="关闭">×</button>
@@ -959,6 +980,6 @@
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
 <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=129"></script>
+  <script src="/assets/app.js?v=130"></script>
 </body>
 </html>
