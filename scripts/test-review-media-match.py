@@ -109,11 +109,11 @@ def verify(c, base, lib, chrome, out):
             return (page, form, panel, panel.locator(".relink-list input"),
                     form.locator("[name=media_folder]"), form.locator("button.primary"))
 
-        def select_folder():
+        def select_folder(root):
             with page.expect_file_chooser() as chooser:
                 panel.locator("#pickReviewFolder").click()
-            chooser.value.set_files(clips)
-            expect(panel.locator("[data-relink-status]")).to_contain_text(clips.name)
+            chooser.value.set_files(root)
+            expect(panel.locator("[data-relink-status]")).to_contain_text(root.name)
             assert panel.locator("input[type=file]").input_value() == ""
 
         def snapshot(name):
@@ -141,7 +141,7 @@ def verify(c, base, lib, chrome, out):
             paths.first.fill("OUTSIDE.mov")
             expect(panel.locator("[aria-invalid=true]")).to_have_count(2)
             assert len(saved) == (0 if fmt == "premiere" else 1)
-            select_folder()
+            select_folder(clips)
             expect(paths.first).to_have_value("机位 1/A001.mov")
             expect(paths.last).to_have_value("机位 2/A001.mov")
             paths.first.fill("机位 2/A001.mov")
@@ -161,25 +161,36 @@ def verify(c, base, lib, chrome, out):
             expect(paths).to_have_count(0)
             assert directory.input_value() == ""
 
-        page.context.close()
-        copy = clips / "备份"
-        shutil.copytree(clips / "机位 1", copy)
-        page, form, panel, paths, directory, submit = session(360, 820)
-        open_export("premiere", str(clips))
-        select_folder()
+        # Use a fresh picker process and two immutable directory trees. Never
+        # mutate a directory already granted to Chromium while testing rescans.
+        browser.close()
+        duplicates = clips.parent / "duplicate-camera"
+        for name in ("机位 1", "备份"):
+            shutil.copytree(clips / "机位 1", duplicates / name)
+        browser = pw.chromium.launch(executable_path=chrome)
+        page, form, panel, paths, directory, submit = session(1300, 940)
+        open_export("premiere", str(duplicates))
+        select_folder(duplicates)
+        page.set_viewport_size({"width": 360, "height": 820})
         choose = panel.locator(".relink-list select")
         expect(choose).to_be_visible()
         expect(paths.first).to_have_value("")
+        expect(paths.last).to_have_value("")
+        expect(panel).to_contain_text("文件大小不符")
         choose.select_option("机位 1/A001.mov")
         expect(paths.first).to_have_value("机位 1/A001.mov")
         snapshot("mobile")
         assert panel.evaluate("p=>p.scrollWidth<=p.clientWidth+1 && p.getBoundingClientRect().right<=innerWidth")
         form.locator("[name=status]").select_option("open")
         expect(panel).to_be_hidden()
+        directory.fill(str(clips))
+        page.set_viewport_size({"width": 1300, "height": 940})
         submit.click()
         expect(panel).to_be_visible()
-        select_folder()
-        choose.select_option("机位 1/A001.mov")
+        select_folder(clips)
+        expect(paths.first).to_have_value("机位 1/A001.mov")
+        expect(paths.last).to_have_value("机位 2/A001.mov")
+        page.set_viewport_size({"width": 360, "height": 820})
         # Add an in-scope version after the mapping was displayed.
         aid, _ = ids[0]
         src = c.get(f"/api/assets/{aid}").json()["versions"][0]["file_id"]
