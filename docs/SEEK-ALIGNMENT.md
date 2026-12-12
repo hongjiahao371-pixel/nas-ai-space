@@ -6,6 +6,8 @@
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| [客户链接到期](https://help.fnnas.com/articles/v1/seek/seek-share) | 服务器核对有效时间，页面自动更新，已过期不能重新启用 | 已测关闭与恢复、时钟偏差、旧凭证和窄屏。[记录](ACCEPTANCE-delivery-notifications.md) |
+| [项目权限](https://help.fnnas.com/articles/v1/seek/seek-project-permissions)和评论通知 | 列表、翻页、标已读和未读数都按当前授权过滤。新通知点击回到原评论版本和时间点 | 已测私有撤权、全员可见、管理员及新旧通知。旧通知无评论标识，仍按素材打开。[记录](ACCEPTANCE-delivery-notifications.md) |
 | 云端视频管理 | 列出当前私有存储下的缓存和引用，按视频核对、重传，清理无引用对象 | 本地私有 S3 服务和双浏览器验收。核对存在性与字节数，不校验内容哈希。[记录](ACCEPTANCE-cache-and-projects.md) |
 | 项目标签管理与成员权限 | 搜索、合并、改名和删除未使用标签。收回访问权时清除无权限的负责人 | 已验证智能文件夹规则、客户链接范围和两条项目可见性入口。[记录](ACCEPTANCE-cache-and-projects.md) |
 | [审阅导出](https://help.fnnas.com/articles/v1/seek/seek-comment-import) | 按当前版本、范围和状态同步画面标注、列表与导出 | 浏览器核对 CSV、提示词，以及 Chromium 的 EDL 文件。[记录](ACCEPTANCE-cache-and-projects.md) |

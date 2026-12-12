@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -20,6 +20,38 @@ PROJECT_ROLES = {"owner", "manager", "editor", "reviewer", "viewer"}
 EDIT_ROLES = {"owner", "manager", "editor"}
 COMMENT_ROLES = {"owner", "manager", "editor", "reviewer"}
 MANAGE_ROLES = {"owner", "manager"}
+
+
+def share_expiry_utc(value: object) -> datetime | None:
+    """Only NULL and the legacy empty string mean unlimited. Never infer a NAS timezone."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?"
+        r"(?:Z|[+-][0-9]{2}:[0-5][0-9])", value,
+    ):
+        raise ValueError("分享过期时间需要明确时区")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise ValueError("分享过期时间无效") from None
+
+
+def share_expires_in_ms(value: object, now: datetime | None = None) -> int | None:
+    try:
+        deadline = share_expiry_utc(value)
+    except ValueError:
+        return 0
+    if deadline is None:
+        return None
+    remaining = deadline - (now or datetime.now(timezone.utc))
+    # Round positive fractions up so the last microsecond is still usable.
+    return max(0, (remaining + timedelta(microseconds=999)) // timedelta(milliseconds=1))
+
+
+def share_is_active(share: dict[str, Any] | None) -> bool:
+    return bool(share and share["enabled"] == 1 and share_expires_in_ms(share["expires_at"]) != 0)
+
 
 def shared_versions(asset: dict[str, Any], share: dict[str, Any]) -> list[dict[str, Any]]:
     versions = asset["versions"]
@@ -763,12 +795,12 @@ class WorkspaceService:
                 if not alternative:
                     raise ValueError("请至少保留一个可用版本")
                 pinned = connection.execute(
-                    """SELECT 1 FROM share_links sl JOIN share_options so ON so.share_id = sl.id
-                       WHERE sl.asset_id = ? AND sl.enabled = 1 AND json_extract(so.options_json, '$.version_id') = ?
-                       AND (sl.expires_at IS NULL OR julianday(sl.expires_at) > julianday('now')) LIMIT 1""",
+                    """SELECT sl.expires_at FROM share_links sl JOIN share_options so ON so.share_id = sl.id
+                       WHERE sl.asset_id = ? AND sl.enabled = 1 AND json_extract(so.options_json, '$.version_id') = ?""",
                     (asset_id, version_id),
-                ).fetchone()
-                if pinned:
+                )
+                now = datetime.now(timezone.utc)
+                if any(share_expires_in_ms(row["expires_at"], now) != 0 for row in pinned):
                     raise ValueError("这个版本有生效中的交付链接，请先关闭链接")
                 connection.execute(
                     "UPDATE assets SET cover_version_id = ? WHERE id = ? AND cover_version_id = ?",
@@ -1294,34 +1326,20 @@ class WorkspaceService:
                 (asset_id, version_id, review_session_id, user_id, guest_name.strip()[:80], body, comment_type,
                  time_start, time_end, x, y, json.dumps(drawing[:200], ensure_ascii=False), visibility, now, now, parent_id),
             ).lastrowid
-        self.database.execute("UPDATE assets SET updated_at = ? WHERE id = ?", (now, asset_id))
-        self.database.execute(
-            "UPDATE projects SET updated_at = ? WHERE id = ?",
-            (now, asset["project_id"]),
-        )
-        if user_id is not None:
-            members = self.database.fetchall(
-                "SELECT user_id FROM project_members WHERE project_id = ? AND user_id != ?",
-                (asset["project_id"], user_id),
-            )
-            actor = self.database.fetchone("SELECT display_name FROM users WHERE id = ?", (user_id,))
-            actor_name = actor["display_name"] if actor else "成员"
-        else:
-            members = self.database.fetchall(
-                "SELECT user_id FROM project_members WHERE project_id = ?",
-                (asset["project_id"],),
-            )
-            actor_name = guest_name.strip()[:80] or "外部访客"
-        action = "回复了" if parent_id is not None else "评论了"
-        title = f"{actor_name} {action} {asset['title']}"
-        with self.database.transaction() as connection:
-            connection.executemany(
-                """INSERT INTO notifications(user_id, type, title, body, target_type, target_id, created_at)
-                   VALUES (?, 'review.comment', ?, ?, 'asset', ?, ?)""",
-                [
-                    (int(member["user_id"]), title, body.strip()[:240], str(asset_id), now)
-                    for member in members
-                ],
+            connection.execute("UPDATE assets SET updated_at = ? WHERE id = ?", (now, asset_id))
+            connection.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, asset["project_id"]))
+            if user_id is not None:
+                actor = connection.execute("SELECT display_name FROM users WHERE id = ?", (user_id,)).fetchone()
+                actor_name = actor["display_name"] if actor else "成员"
+            else:
+                actor_name = guest_name.strip()[:80] or "外部访客"
+            action = "回复了" if parent_id is not None else "评论了"
+            title = f"{actor_name} {action} {asset['title']}"
+            connection.execute(
+                """INSERT INTO notifications(user_id, type, title, body, target_type, target_id, comment_id, created_at)
+                   SELECT user_id, 'review.comment', ?, ?, 'asset', ?, ?, ?
+                   FROM project_members WHERE project_id = ? AND user_id IS NOT ?""",
+                (title, body[:240], str(asset_id), comment_id, now, asset["project_id"], user_id),
             )
         return self.comment(comment_id) or {}
 
@@ -1445,7 +1463,7 @@ class WorkspaceService:
         return row
 
     def list_shares(self, project_id: int) -> list[dict[str, Any]]:
-        return self.database.fetchall(
+        rows = self.database.fetchall(
             """SELECT sl.id, sl.project_id, sl.asset_id, sl.name, sl.expires_at,
                sl.can_download, sl.can_comment, sl.can_view_versions, sl.watermark_text,
                sl.brand_name, sl.enabled, sl.created_by, sl.created_at, sl.last_access_at,
@@ -1467,6 +1485,11 @@ class WorkspaceService:
                WHERE sl.project_id = ? ORDER BY sl.id DESC""",
             (project_id,),
         )
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            remaining = share_expires_in_ms(row["expires_at"], now)
+            row.update(expired=remaining == 0, active=row["enabled"] == 1 and remaining != 0, expires_in_ms=remaining)
+        return rows
 
     def share_by_token(self, token: str) -> dict[str, Any] | None:
         row = self.database.fetchone(
@@ -1476,15 +1499,8 @@ class WorkspaceService:
                WHERE sl.token_hash = ? AND sl.enabled = 1""",
             (_share_token_digest(token),),
         )
-        if not row:
+        if not share_is_active(row):
             return None
-        if row.get("expires_at"):
-            try:
-                expires = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
-                if expires.astimezone(timezone.utc) <= datetime.now(timezone.utc):
-                    return None
-            except ValueError:
-                return None
         row["options"] = self.share_options(row["id"])
         self.database.execute(
             "UPDATE share_links SET last_access_at = ? WHERE id = ?",
@@ -1494,6 +1510,10 @@ class WorkspaceService:
 
     def set_share_enabled(self, share_id: int, enabled: bool) -> None:
         with self.database.transaction() as connection:
+            if enabled:
+                row = connection.execute("SELECT expires_at FROM share_links WHERE id=?", (share_id,)).fetchone()
+                if not row or share_expires_in_ms(row["expires_at"]) == 0:
+                    raise ValueError("分享已过期或有效期无效，请新建分享链接")
             if enabled and connection.execute(
                 """SELECT 1 FROM share_options so JOIN asset_versions av
                    ON av.id = json_extract(so.options_json, '$.version_id')
@@ -1502,27 +1522,48 @@ class WorkspaceService:
                 raise ValueError("请先恢复链接指定的交付版本")
             connection.execute("UPDATE share_links SET enabled = ? WHERE id = ?", (int(enabled), share_id))
 
-    def list_notifications(self, user_id: int, limit: int = 100) -> list[dict[str, Any]]:
+    # The recipient is a historical fact, not a continuing grant. Apply current
+    # access before pagination, even to alerts created before comment_id existed.
+    _VISIBLE_NOTIFICATION = """
+        n.user_id = ? AND (
+            (n.target_type NOT IN ('asset', 'project') AND n.type <> 'review.comment' AND n.comment_id IS NULL)
+            OR EXISTS (
+                SELECT 1 FROM projects p
+                JOIN users u ON u.id = n.user_id
+                LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
+                LEFT JOIN project_nas_settings ns ON ns.project_id = p.id
+                WHERE p.id = CASE
+                    WHEN n.target_type = 'project' AND n.type <> 'review.comment' AND n.comment_id IS NULL
+                        THEN n.target_id
+                    WHEN n.target_type = 'asset' THEN (
+                        SELECT a.project_id FROM assets a
+                        LEFT JOIN review_comments rc ON rc.id = n.comment_id AND rc.asset_id = a.id
+                        LEFT JOIN asset_versions v ON v.id = rc.version_id AND v.asset_id = a.id
+                        WHERE a.id = n.target_id AND CAST(a.id AS TEXT) = n.target_id
+                          AND (n.comment_id IS NULL OR (rc.id IS NOT NULL AND
+                               (rc.version_id IS NULL OR (v.id IS NOT NULL AND v.archived_at IS NULL))))
+                    )
+                END
+                AND (u.role IN ('owner', 'admin') OR p.owner_id = u.id OR pm.user_id IS NOT NULL OR ns.all_members = 1)
+            )
+        )"""
+
+    def list_notifications(self, user_id: int, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         return self.database.fetchall(
-            "SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-            (user_id, max(1, min(500, limit))),
+            f"SELECT n.* FROM notifications n WHERE {self._VISIBLE_NOTIFICATION} ORDER BY n.id DESC LIMIT ? OFFSET ?",
+            (user_id, max(1, min(500, limit)), max(0, offset)),
         )
 
     def unread_notifications(self, user_id: int) -> int:
         row = self.database.fetchone(
-            "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND read_at IS NULL",
+            f"SELECT COUNT(*) AS count FROM notifications n WHERE {self._VISIBLE_NOTIFICATION} AND n.read_at IS NULL",
             (user_id,),
         )
         return int(row["count"]) if row else 0
 
     def read_notifications(self, user_id: int, notification_id: int | None = None) -> None:
+        query = f"UPDATE notifications AS n SET read_at = ? WHERE {self._VISIBLE_NOTIFICATION} AND n.read_at IS NULL"
         if notification_id is None:
-            self.database.execute(
-                "UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
-                (utc_now(), user_id),
-            )
+            self.database.execute(query, (utc_now(), user_id))
         else:
-            self.database.execute(
-                "UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ?",
-                (utc_now(), notification_id, user_id),
-            )
+            self.database.execute(query + " AND n.id = ?", (utc_now(), user_id, notification_id))

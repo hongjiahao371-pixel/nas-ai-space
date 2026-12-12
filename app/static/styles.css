@@ -1076,6 +1076,9 @@ fieldset.share-permissions { border: 1px solid var(--line-soft); border-radius: 
 .review-inbox-row b, .delivery-row b { font-size: var(--fs-md); }
 .review-inbox-row small, .delivery-row small { margin-top: 5px; color: var(--muted); font-size: var(--fs-xs); }
 .delivery-actions { display: flex; gap: 7px; flex-wrap: wrap; justify-content: end; }
+.delivery-actions .user-state.expired { color: var(--danger); }
+.delivery-summary .stat-copy span { white-space: normal; overflow-wrap: anywhere; }
+.delivery-row small { overflow-wrap: anywhere; }
 .delivery-row b, #watermarkTitle { overflow-wrap: anywhere; }
 .watermark-progress { display: grid; gap: 10px; margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--inset); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .watermark-progress [role="status"] { font-weight: 650; }
@@ -1528,7 +1531,8 @@ button.applied-project-tag::after { content: ' ×'; color: var(--muted); }
   .workspace-toolbar select, .workspace-toolbar > button { flex: 1; min-width: 120px; }
   .asset-grid { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
   .asset-card-preview { height: 105px; }
-  .review-inbox-row, .delivery-row { grid-template-columns: 36px 1fr; }
+  .review-inbox-row, .delivery-row { grid-template-columns: 36px minmax(0,1fr); }
+  .delivery-row > .delivery-actions { min-width: 0; max-width: 100%; }
   .review-inbox-row > button, .delivery-actions { grid-column: 1 / -1; justify-self: end; }
   .member-add-row { grid-template-columns: 1fr; }
   .share-permissions { grid-template-columns: 1fr; }

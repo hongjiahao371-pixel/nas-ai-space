@@ -709,11 +709,13 @@ CREATE TABLE IF NOT EXISTS notifications (
     body TEXT NOT NULL DEFAULT '',
     target_type TEXT NOT NULL DEFAULT '',
     target_id TEXT NOT NULL DEFAULT '',
+    comment_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE,
     read_at TEXT,
     created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_order ON notifications(user_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS knowledge_spaces (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1058,6 +1060,12 @@ class Database:
                     "ALTER TABLE review_comments ADD COLUMN parent_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE"
                 )
             connection.execute("CREATE INDEX IF NOT EXISTS idx_review_comment_parent ON review_comments(parent_id)")
+            if not any(row[1] == "comment_id" for row in connection.execute("PRAGMA table_info(notifications)")):
+                # Existing alerts identify only an asset. Never infer a comment from its truncated text.
+                connection.execute(
+                    "ALTER TABLE notifications ADD COLUMN comment_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE"
+                )
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_notifications_comment ON notifications(comment_id)")
             attachment_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(comment_attachments)").fetchall()
             }

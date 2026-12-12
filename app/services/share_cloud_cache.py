@@ -19,7 +19,7 @@ from app.database import Database
 from app.services.proxy import LOW_BITRATE_PROFILES, generate_proxy, low_bitrate_path, usable_proxy
 from app.services.scanner import indexed_source_path
 from app.services.share_watermarks import render_watermark, watermark_copy
-from app.services.workspaces import WorkspaceService, shared_versions
+from app.services.workspaces import WorkspaceService, share_expiry_utc, share_is_active, shared_versions
 
 
 logger = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ class ShareCloudCache:
         if not self.configured or not object_key.startswith(OBJECT_PREFIX):
             return ""
         share = self.workspaces.share(share_id)
-        if not share or not share["enabled"]:
+        if not share_is_active(share):
             return ""
         quality = self.workspaces.share_options(share_id).get("cloud_quality")
         row = self.database.fetchone(
@@ -123,7 +123,16 @@ class ShareCloudCache:
         )
         if not row:
             return ""
-        seconds = int((datetime.fromisoformat(row["expires_at"]) - datetime.now(timezone.utc)).total_seconds())
+        try:
+            deadline = share_expiry_utc(row["expires_at"])
+        except ValueError:
+            return ""
+        if deadline is None:
+            return ""
+        share_deadline = share_expiry_utc(share["expires_at"])
+        if share_deadline is not None:
+            deadline = min(deadline, share_deadline)
+        seconds = int((deadline - datetime.now(timezone.utc)).total_seconds())
         if seconds < 10:
             return ""
         try:
@@ -137,15 +146,8 @@ class ShareCloudCache:
 
     def _share(self, share_id: int, revision: str | None = None) -> dict:
         share = self.workspaces.share(share_id)
-        if not share or not share["enabled"]:
-            raise ValueError("分享已关闭")
-        if share.get("expires_at"):
-            try:
-                expires = datetime.fromisoformat(share["expires_at"]).astimezone(timezone.utc)
-            except ValueError:
-                raise ValueError("分享有效期无效") from None
-            if expires <= datetime.now(timezone.utc):
-                raise ValueError("分享已过期")
+        if not share_is_active(share):
+            raise ValueError("分享已关闭或已过期")
         share["options"] = self.workspaces.share_options(share_id)
         if revision is not None and str(share["options"].get("cloud_revision") or "") != revision:
             raise ValueError("缓存配置已更新")
@@ -299,8 +301,9 @@ class ShareCloudCache:
         if assets["total"] > MAX_ASSETS:
             raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材")
         expiry = datetime.now(timezone.utc) + timedelta(days=self.settings.share_cache_days)
-        if share["expires_at"]:
-            expiry = min(expiry, datetime.fromisoformat(share["expires_at"]).astimezone(timezone.utc))
+        share_deadline = share_expiry_utc(share["expires_at"])
+        if share_deadline is not None:
+            expiry = min(expiry, share_deadline)
         if repair_version is not None:
             # A one-video repair must leave every unrelated delivery reference intact.
             assets["items"] = [
@@ -451,14 +454,15 @@ class ShareCloudCache:
 
     @staticmethod
     def _check_link_revision(connection, share_id: int, revision: str, quality: str) -> None:
-        if not connection.execute(
-            """SELECT 1 FROM share_links s JOIN share_options o ON o.share_id=s.id
-               WHERE s.id=? AND s.enabled=1 AND (s.expires_at IS NULL OR s.expires_at='' OR julianday(s.expires_at)>julianday('now'))
+        row = connection.execute(
+            """SELECT s.enabled, s.expires_at FROM share_links s JOIN share_options o ON o.share_id=s.id
+               WHERE s.id=?
                  AND coalesce(json_extract(o.options_json,'$.cloud_revision'),'')=?
                  AND json_extract(o.options_json,'$.cloud_quality')=?""",
             (share_id, revision, quality),
-        ).fetchone():
-            raise ValueError("缓存配置已更新")
+        ).fetchone()
+        if not share_is_active(row):
+            raise ValueError("缓存配置已更新或分享已失效")
 
     def _upload(self, version_id: int, quality: str, path: Path,
                 identity: str, size: int, fingerprint: str) -> str:
