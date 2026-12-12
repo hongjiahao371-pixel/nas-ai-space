@@ -1,4 +1,48 @@
 /* One disposable worker per CAD file. No source data leaves this origin. */
+async function readDrawing(text,legacyModule) {
+  importScripts('./vendor/cad/dxf-parser/dxf-parser.js?v=6');
+  const {default:HatchHandler} = await import('./vendor/cad/dxf-hatch/hatch.js?v=2');
+  const {buildHatch} = await import('./dxf-hatches.js?v=3');
+  const {registerBlockAttributes} = await import('./dxf-attributes.js?v=1');
+  const {registerCadLayouts} = await import('./dxf-layouts.js?v=2');
+  const parser = new DxfParser();
+  registerCadLayouts(parser);
+  registerBlockAttributes(parser);
+  parser.registerEntityHandler(HatchHandler);
+  const savedBlocks = [];
+  if (legacyModule) parser.onBlockParsed = block => savedBlocks.push(block);
+  const dxf = parser.parseSync(text);
+  if (legacyModule && savedBlocks.some(block => block.name==='*D')) {
+    const {readLegacyBlockTable,restoreDimensionBlocks} = await import('./legacy-dwg-blocks.js?v=1');
+    const table = readLegacyBlockTable(legacyModule);
+    if (table && restoreDimensionBlocks(dxf,savedBlocks,table.names)) dxf.legacyTxtStyles=table.txtStyles;
+  }
+  const transfer = [];
+  let vertexCount = 0;
+  for (const section of [dxf, ...Object.values(dxf.blocks || {})]) {
+    for (const entity of section.entities || []) {
+      if (entity.type !== 'HATCH') continue;
+      if (!entity.hatchWarning && entity.visible !== false && dxf.tables?.layer?.layers?.[entity.layer]?.visible !== false) {
+        let geometry;
+        try { geometry = buildHatch(entity); }
+        catch (error) { entity.hatchWarning = error.message; }
+        if (geometry) {
+          vertexCount += ((geometry.vertices?.length||0)+(geometry.segments?.length||0)+(geometry.dots?.length||0))/2;
+          if (vertexCount>2000000) throw new Error('DXF 填充超过 200 万顶点，请先简化');
+          entity.hatchGeometry = geometry;
+          for (const array of Object.values(geometry)) {
+            if (ArrayBuffer.isView(array)) transfer.push(array.buffer);
+          }
+        }
+      }
+      delete entity.boundaryLoops;
+      delete entity.definitionLines;
+      delete entity.seedPoints;
+    }
+  }
+  return {dxf,transfer};
+}
+
 self.onmessage = async ({data:{format,buffer}}) => {
   try {
     let result;
@@ -48,17 +92,18 @@ self.onmessage = async ({data:{format,buffer}}) => {
         if(code!==0)throw new Error('DWG 文件无法转换，请检查文件版本或完整性');
         const size=module.FS.stat('preview.dxf').size;
         if(size>160*1024*1024)throw new Error('DWG 解码内容超过 160 MB，请先简化');
-        importScripts('./vendor/cad/dxf-parser/dxf-parser.js');
-        result={dxf:new DxfParser().parseSync(module.FS.readFile('preview.dxf',{encoding:'utf8'}))};
+        const signature=new TextDecoder().decode(new Uint8Array(buffer,0,Math.min(6,buffer.byteLength)));
+        const preR11=/^AC100[1-6]$/.test(signature);
+        result=await readDrawing(module.FS.readFile('preview.dxf',{encoding:'utf8'}),preR11?module:null);
       } finally {
         module.FS.unlink('source.dwg');
         if(module.FS.analyzePath('preview.dxf').exists)module.FS.unlink('preview.dxf');
       }
     } else if (format==='dxf') {
-      importScripts('./vendor/cad/dxf-parser/dxf-parser.js');
-      result={dxf:new DxfParser().parseSync(new TextDecoder().decode(buffer))};
+      result=await readDrawing(new TextDecoder().decode(buffer));
     } else throw new Error('未知 CAD 格式');
-    const transfer=[];
+    const transfer=result.transfer || [];
+    delete result.transfer;
     for (const mesh of result.meshes||[]) for (const key of ['positions','normals','indices']) if(mesh[key]) transfer.push(mesh[key].buffer);
     self.postMessage({result},transfer);
   } catch(error) {self.postMessage({error:error?.message||String(error)});}

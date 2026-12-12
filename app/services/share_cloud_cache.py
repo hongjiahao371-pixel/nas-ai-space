@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from threading import RLock
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
@@ -14,9 +16,10 @@ import httpx
 
 from app.config import Settings
 from app.database import Database
-from app.services.proxy import LOW_BITRATE_PROFILES, low_bitrate_path
-from app.services.share_watermarks import render_watermark, watermark_copy
-from app.services.workspaces import WorkspaceService, shared_versions
+from app.services.proxy import LOW_BITRATE_PROFILES, generate_proxy, low_bitrate_path, usable_proxy
+from app.services.scanner import indexed_source_path
+from app.services.share_watermarks import render_share_watermark, watermark_copy
+from app.services.workspaces import WorkspaceService, share_expiry_utc, share_is_active, shared_versions
 
 
 logger = logging.getLogger(__name__)
@@ -104,10 +107,10 @@ class ShareCloudCache:
     def signed_url(self, share_id: int, object_key: str) -> str:
         if not self.configured or not object_key.startswith(OBJECT_PREFIX):
             return ""
-        share = self.workspaces.share(share_id)
-        if not share or not share["enabled"]:
+        share = self.workspaces.share(share_id, with_options=True)
+        if not share_is_active(share):
             return ""
-        quality = self.workspaces.share_options(share_id).get("cloud_quality")
+        quality = share["options"].get("cloud_quality")
         row = self.database.fetchone(
             """SELECT l.expires_at FROM cloud_cache_links l JOIN cloud_cache_objects o USING(object_key)
                WHERE o.backend = ? AND l.share_id = ? AND l.object_key = ? AND o.quality = ?
@@ -120,7 +123,16 @@ class ShareCloudCache:
         )
         if not row:
             return ""
-        seconds = int((datetime.fromisoformat(row["expires_at"]) - datetime.now(timezone.utc)).total_seconds())
+        try:
+            deadline = share_expiry_utc(row["expires_at"])
+        except ValueError:
+            return ""
+        if deadline is None:
+            return ""
+        share_deadline = share_expiry_utc(share["expires_at"])
+        if share_deadline is not None:
+            deadline = min(deadline, share_deadline)
+        seconds = int((deadline - datetime.now(timezone.utc)).total_seconds())
         if seconds < 10:
             return ""
         try:
@@ -133,26 +145,156 @@ class ShareCloudCache:
             return ""
 
     def _share(self, share_id: int, revision: str | None = None) -> dict:
-        share = self.workspaces.share(share_id)
-        if not share or not share["enabled"]:
-            raise ValueError("分享已关闭")
-        if share.get("expires_at") and datetime.fromisoformat(share["expires_at"]) <= datetime.now(timezone.utc):
-            raise ValueError("分享已过期")
-        share["options"] = self.workspaces.share_options(share_id)
+        share = self.workspaces.share(share_id, with_options=True)
+        if not share_is_active(share):
+            raise ValueError("分享已关闭或已过期")
         if revision is not None and str(share["options"].get("cloud_revision") or "") != revision:
             raise ValueError("缓存配置已更新")
         return share
 
+    def _cached_version(self, share: dict, version: dict, quality: str, logo: str) -> tuple[str, Path] | None:
+        """Check the same rendition and object identity as customer playback, without rendering or signing."""
+        if not version["path"] or version["status"] == "missing":
+            return None
+        try:
+            indexed_source_path(self.settings, version)
+        except (OSError, ValueError):
+            return None
+        recipe = ""
+        if share["options"].get("file_watermark"):
+            copy = watermark_copy(self.database, self.settings, share, version,
+                                  source=Path(version["path"]), logo=logo)
+            if not copy:
+                return None
+            base, recipe = copy.destination, copy.key
+        else:
+            base = Path(version["proxy_path"] or "")
+        if not usable_proxy(base):
+            return None
+        path = low_bitrate_path(base, quality)
+        key = self.object_for(share["id"], version["id"], quality, path, recipe) if usable_proxy(path) else ""
+        return (key, path) if key else None
+
+    def _remote_state(self, cached: tuple[str, Path] | None) -> str:
+        if not cached:
+            return "absent"
+        key, path = cached
+        if not self.valid_object_key(key):
+            return "unknown"
+        try:
+            meta = self.client.head_object(Bucket=self.settings.share_cache_bucket, Key=key)
+            return "verified" if meta["ContentLength"] == path.stat().st_size else "mismatch"
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+            return "missing" if code == 404 else "unknown"
+
+    def progress(self, share_id: int, *, details: bool = False, verify: bool = False) -> dict:
+        if not self.configured:
+            raise ValueError("管理员尚未配置对象存储")
+        share = self._share(share_id)
+        options = share["options"]
+        quality = options.get("cloud_quality")
+        if quality not in LOW_BITRATE_PROFILES or share["can_view_versions"]:
+            raise ValueError("此链接未启用有效的视频云缓存")
+        page = self.workspaces.list_assets(
+            share["project_id"], **self.workspaces.share_asset_filters(share), limit=MAX_ASSETS + 1,
+        )
+        if page["total"] > MAX_ASSETS:
+            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材，请缩小分享范围")
+        # The cache supports only the current or a single pinned version.
+        # Avoid loading full histories, comment bodies, or media metadata.
+        selected = {item["id"]: options.get("version_id") or item["version_id"] for item in page["items"]}
+        rows = self.database.fetchall(
+            f"""SELECT av.id, av.asset_id, av.file_id, av.kind, av.version_number, av.proxy_path,
+                       f.path, f.status, f.size, f.mtime_ns
+                FROM asset_versions av LEFT JOIN files f ON f.id=av.file_id
+                WHERE av.id IN ({','.join('?' for _ in selected)}) AND av.archived_at IS NULL AND av.kind='video'""",
+            list(selected.values()),
+        ) if selected else []
+        videos = [v for v in rows if selected.get(v["asset_id"]) == v["id"]]
+        logo = self.workspaces.share_logo(share_id) if options.get("watermark_logo") else ""
+        cached = [self._cached_version(share, v, quality, logo) for v in videos]
+        states = ["registered" if entry else "absent" for entry in cached]
+        if verify and any(cached):
+            # Explicit manager action only. Routine polling must stay local.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                states = list(pool.map(self._remote_state, cached))
+            self._share(share_id, str(options.get("cloud_revision") or ""))
+        ready = sum(value in {"registered", "verified"} for value in states)
+        task = self.database.fetchone(
+            """SELECT status, progress FROM tasks
+               WHERE type='share_cloud_cache' AND json_valid(payload_json)
+                 AND json_extract(payload_json,'$.share_id')=?
+                 AND coalesce(json_extract(payload_json,'$.revision'),'')=?
+               ORDER BY (status='running') DESC, (status='pending') DESC,
+                        coalesce(finished_at,created_at) DESC, id DESC LIMIT 1""",
+            (share_id, str(options.get("cloud_revision") or "")),
+        )
+        status = task["status"] if task else "idle"
+        if status == "pending":
+            status = "queued"
+        elif status not in {"running", "completed", "failed", "cancelled"}:
+            status = "idle"
+        active = status in {"queued", "running"}
+        fraction = ready / len(videos) if videos else 0
+        if active:
+            fraction = task["progress"]
+        result = {"quality": quality, "total": len(videos), "ready": ready, "active": active,
+                  "status": status, "progress": max(0, min(1, fraction))}
+        if details or verify:
+            titles = {item["id"]: item["title"] for item in page["items"]}
+            result["videos"] = [
+                {"version_id": v["id"], "version_number": v["version_number"],
+                 "title": titles[v["asset_id"]], "state": value}
+                for v, value in zip(videos, states)
+            ]
+        return result
+
+    def _rendition(self, share: dict, version: dict, file: dict, quality: str,
+                   progress: Callable[[float, str], None], cancelled: Callable[[], bool]) -> tuple[Path, str]:
+        indexed_source_path(self.settings, file)
+        if share["options"].get("file_watermark"):
+            copy = watermark_copy(self.database, self.settings, share, version)
+            if not copy:
+                raise ValueError("水印副本无法生成")
+            if not render_share_watermark(self.database, self.settings, share["id"], copy, cancelled,
+                                          ensure_quality=quality):
+                raise ValueError("分享已关闭或删除")
+            return low_bitrate_path(copy.destination, quality), copy.key
+        result = generate_proxy(
+            self.database, self.settings, version["id"], progress, cancelled,
+            f"{file['size']}:{file['mtime_ns']}", ensure_quality=quality,
+        )
+        return low_bitrate_path(Path(result["proxy_path"]), quality), ""
+
+    def _still_shared(self, share_id: int, revision: str, version: dict, file: dict) -> bool:
+        # A long render may overlap a folder move, source rescan or cover change.
+        share = self._share(share_id, revision)
+        asset = self.workspaces.asset_detail(version["asset_id"])
+        if not asset or not self.workspaces.share_allows_asset(share, asset["id"]):
+            return False
+        if not any(v["id"] == version["id"] and v["file_id"] == file["id"]
+                   for v in shared_versions(asset, share)):
+            return False
+        current = self.database.get_file(file["id"])
+        if not current or any(current[k] != file[k] for k in ("path", "size", "mtime_ns")):
+            return False
+        try:
+            indexed_source_path(self.settings, current)
+        except (OSError, ValueError):
+            return False
+        return True
+
     def prepare(
         self, share_id: int, progress: Callable[[float, str], None], cancelled: Callable[[], bool],
-        expected_revision: str | None = None,
+        expected_revision: str | None = None, repair_version: int | None = None,
     ) -> dict[str, int]:
         if not self.configured:
             raise RuntimeError("云视频缓存尚未配置")
         share = self._share(share_id, expected_revision)
         revision = str(share["options"].get("cloud_revision") or "")
         quality = share["options"].get("cloud_quality")
-        if quality not in LOW_BITRATE_PROFILES:
+        if quality not in LOW_BITRATE_PROFILES or share["can_view_versions"]:
             raise ValueError("此分享没有选择云缓存画质")
         assets = self.workspaces.list_assets(
             share["project_id"], **self.workspaces.share_asset_filters(share), limit=MAX_ASSETS + 1,
@@ -160,8 +302,17 @@ class ShareCloudCache:
         if assets["total"] > MAX_ASSETS:
             raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材")
         expiry = datetime.now(timezone.utc) + timedelta(days=self.settings.share_cache_days)
-        if share["expires_at"]:
-            expiry = min(expiry, datetime.fromisoformat(share["expires_at"]))
+        share_deadline = share_expiry_utc(share["expires_at"])
+        if share_deadline is not None:
+            expiry = min(expiry, share_deadline)
+        if repair_version is not None:
+            # A one-video repair must leave every unrelated delivery reference intact.
+            assets["items"] = [
+                item for item in assets["items"]
+                if (share["options"].get("version_id") or item["version_id"]) == repair_version
+            ]
+            if not assets["items"]:
+                raise ValueError("该版本已不在交付范围内")
         uploaded = missing = covered = total_size = 0
         privacy_checked = False
         references: set[str] = set()
@@ -176,18 +327,30 @@ class ShareCloudCache:
             for version in versions:
                 if cancelled():
                     raise InterruptedError
-                if version["kind"] != "video":
+                if version["kind"] != "video" or (repair_version is not None and version["id"] != repair_version):
                     continue
-                recipe = ""
-                base = version["proxy_path"]
-                if share["options"].get("file_watermark"):
-                    copy = watermark_copy(self.database, self.settings, share, version)
-                    if copy and not copy.destination.is_file():
-                        render_watermark(copy)
-                    base = str(copy.destination) if copy else ""
-                    recipe = copy.key if copy else ""
-                path = low_bitrate_path(Path(base), quality) if base else None
-                if not path or not path.is_file():
+                file = self.database.get_file(version["file_id"]) if version.get("file_id") else None
+                if not file or file["status"] == "missing":
+                    missing += 1
+                    continue
+                try:
+                    count = len(assets["items"])
+                    path, recipe = self._rendition(
+                        share, version, file, quality,
+                        lambda pct, message: progress((index + pct * .85) / count, f"{index+1}/{count} · {message}"),
+                        cancelled,
+                    )
+                    if not usable_proxy(path):
+                        raise ValueError("未生成可播放的代理")
+                except InterruptedError:
+                    raise
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, IndexError):
+                    logger.warning("无法生成云缓存视频，分享 %s，版本 %s", share_id, version["id"])
+                    missing += 1
+                    continue
+                if cancelled():
+                    raise InterruptedError
+                if not self._still_shared(share_id, revision, version, file):
                     missing += 1
                     continue
                 size, fingerprint = self._fingerprint(path)
@@ -196,6 +359,16 @@ class ShareCloudCache:
                 total_size += size
                 with self._lock:
                     self._share(share_id, revision)
+                    if repair_version is not None:
+                        used = self.database.fetchone(
+                            """SELECT coalesce(sum(o.size), 0) AS bytes FROM cloud_cache_links l
+                               JOIN cloud_cache_objects o USING(object_key)
+                               WHERE l.share_id=? AND o.backend=? AND o.version_id<>? AND o.ready=1
+                                 AND julianday(l.expires_at)>julianday('now')""",
+                            (share_id, self.backend, repair_version),
+                        )
+                        if used["bytes"] + size > MAX_SHARE_BYTES:
+                            raise ValueError("云缓存达到单分享 4 GB 限制")
                     object_row = self.database.fetchone(
                         """SELECT object_key, ready FROM cloud_cache_objects
                            WHERE backend = ? AND version_id = ? AND quality = ? AND fingerprint = ?""",
@@ -203,16 +376,33 @@ class ShareCloudCache:
                     )
                     if object_row and object_row["ready"] == -1:
                         raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
-                    if not object_row or object_row["ready"] != 1:
+                    if repair_version is not None or not object_row or object_row["ready"] != 1:
                         if not privacy_checked:
                             self._check_bucket()
                             privacy_checked = True
+                        if cancelled():
+                            raise InterruptedError
+                        if not self._still_shared(share_id, revision, version, file):
+                            missing += 1
+                            continue
                         object_key = self._upload(version["id"], quality, path, recipe or fingerprint, size, fingerprint)
                         uploaded += 1
                     else:
                         object_key = object_row["object_key"]
+                    if cancelled():
+                        raise InterruptedError
+                    if not self._still_shared(share_id, revision, version, file):
+                        missing += 1
+                        continue
                     with self.database.transaction() as connection:
                         self._check_link_revision(connection, share_id, revision, quality)
+                        if repair_version is not None:
+                            connection.execute(
+                                """DELETE FROM cloud_cache_links WHERE share_id=? AND object_key<>?
+                                   AND object_key IN (SELECT object_key FROM cloud_cache_objects
+                                                      WHERE backend=? AND version_id=?)""",
+                                (share_id, object_key, self.backend, repair_version),
+                            )
                         if not connection.execute(
                             "SELECT 1 FROM cloud_cache_objects WHERE object_key=? AND ready=1", (object_key,),
                         ).fetchone():
@@ -227,7 +417,12 @@ class ShareCloudCache:
                     covered += 1
             progress((index + 1) / len(assets["items"]), f"已检查 {index + 1} 项，云缓存已就绪 {covered} 个视频")
         if not covered:
-            raise ValueError("找不到可缓存的视频代理，请先在项目审阅中生成该版本的代理")
+            if missing:
+                raise ValueError("视频暂时无法缓存，请检查原件、可用空间和分享范围后刷新缓存")
+            raise ValueError("当前分享范围内没有可缓存的视频")
+        result = {"uploaded": uploaded, "ready": covered, "missing": missing}
+        if repair_version is not None:
+            return result
         with self._lock, self.database.transaction() as connection:
             self._check_link_revision(connection, share_id, revision, quality)
             connection.executemany(
@@ -236,7 +431,7 @@ class ShareCloudCache:
                     "SELECT object_key FROM cloud_cache_links WHERE share_id=?", (share_id,),
                 ).fetchall() if row["object_key"] not in references),
             )
-        return {"uploaded": uploaded, "ready": covered, "missing": missing}
+        return result
 
     def _anonymous_denied(self, key: str) -> bool:
         url = f"{self.origin}/{quote(self.settings.share_cache_bucket, safe='')}/{quote(key, safe='/')}"
@@ -260,14 +455,15 @@ class ShareCloudCache:
 
     @staticmethod
     def _check_link_revision(connection, share_id: int, revision: str, quality: str) -> None:
-        if not connection.execute(
-            """SELECT 1 FROM share_links s JOIN share_options o ON o.share_id=s.id
-               WHERE s.id=? AND s.enabled=1 AND (s.expires_at IS NULL OR s.expires_at='' OR julianday(s.expires_at)>julianday('now'))
+        row = connection.execute(
+            """SELECT s.enabled, s.expires_at FROM share_links s JOIN share_options o ON o.share_id=s.id
+               WHERE s.id=?
                  AND coalesce(json_extract(o.options_json,'$.cloud_revision'),'')=?
                  AND json_extract(o.options_json,'$.cloud_quality')=?""",
             (share_id, revision, quality),
-        ).fetchone():
-            raise ValueError("缓存配置已更新")
+        ).fetchone()
+        if not share_is_active(row):
+            raise ValueError("缓存配置已更新或分享已失效")
 
     def _upload(self, version_id: int, quality: str, path: Path,
                 identity: str, size: int, fingerprint: str) -> str:
@@ -277,13 +473,16 @@ class ShareCloudCache:
                 """INSERT INTO cloud_cache_objects(object_key, backend, version_id, quality, fingerprint, size, idle_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(backend, version_id, quality, fingerprint)
-                   DO UPDATE SET size=excluded.size, idle_at=excluded.idle_at
+                   DO UPDATE SET size=CASE WHEN cloud_cache_objects.ready=1 THEN cloud_cache_objects.size ELSE excluded.size END,
+                       idle_at=CASE WHEN cloud_cache_objects.ready=1 THEN cloud_cache_objects.idle_at ELSE excluded.idle_at END
                    WHERE cloud_cache_objects.ready>=0 RETURNING object_key""",
                 (proposed_key, self.backend, version_id, quality, identity, size, datetime.now(timezone.utc).isoformat()),
             ).fetchone()
             if not row:
                 raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
             object_key = row["object_key"]
+            if not self.valid_object_key(object_key):
+                raise ValueError("视频缓存记录异常")
         try:
             with path.open("rb") as body:
                 self.client.put_object(
@@ -297,11 +496,36 @@ class ShareCloudCache:
                 raise ValueError("上传期间代理已更新")
         except Exception:
             raise RuntimeError("上传云缓存失败，请检查对象存储权限或稍后重试") from None
-        self.database.execute("UPDATE cloud_cache_objects SET ready=1 WHERE object_key=? AND ready>=0", (object_key,))
+        self.database.execute("UPDATE cloud_cache_objects SET ready=1,size=? WHERE object_key=? AND ready>=0", (size, object_key))
         return object_key
 
     def retention_days(self) -> int:
         return int(self.database.get_setting("share_cache_idle_days", 0))
+
+    @staticmethod
+    def valid_object_key(key: str) -> bool:
+        if not key.startswith(OBJECT_PREFIX) or not key.endswith(".mp4"):
+            return False
+        name = key[len(OBJECT_PREFIX):-4]
+        return bool(name) and name.isascii() and all(c.isalnum() or c in "_-" for c in name)
+
+    def remove_claimed(self, key: str) -> bool:
+        """Delete only a reserved object, leaving failed attempts for maintenance."""
+        if not self.configured or not self.valid_object_key(key) or not self.database.fetchone(
+            """SELECT 1 FROM cloud_cache_objects o WHERE o.backend=? AND o.object_key=? AND o.ready=-1
+               AND NOT EXISTS (SELECT 1 FROM cloud_cache_links l WHERE l.object_key=o.object_key)
+               AND NOT EXISTS (SELECT 1 FROM share_video_cache v WHERE v.backend=o.backend AND v.object_key=o.object_key)""",
+            (self.backend, key),
+        ):
+            return False
+        try:
+            self.client.delete_object(Bucket=self.settings.share_cache_bucket, Key=key)
+        except Exception:
+            logger.warning("云缓存清理失败，将在维护任务中重试")
+            return False
+        self.database.execute("DELETE FROM cloud_cache_objects WHERE backend=? AND object_key=? AND ready=-1",
+                              (self.backend, key))
+        return True
 
     def summary(self) -> dict:
         counts = self.database.fetchone(
@@ -345,22 +569,22 @@ class ShareCloudCache:
             removed = 0
             for row in rows:
                 key = row["object_key"]
+                if not self.valid_object_key(key):
+                    continue
                 with self.database.transaction() as connection:
                     claimed = connection.execute(
-                        """UPDATE cloud_cache_objects SET ready=-1 WHERE object_key=?
+                        """UPDATE cloud_cache_objects SET ready=-1 WHERE backend=? AND object_key=?
                            AND NOT EXISTS (SELECT 1 FROM cloud_cache_links WHERE object_key=?)
+                           AND NOT EXISTS (SELECT 1 FROM share_video_cache v WHERE v.backend=cloud_cache_objects.backend
+                                           AND v.object_key=cloud_cache_objects.object_key)
                            AND (ready=-1 OR (ready=0 AND julianday(idle_at)<=julianday('now','-1 hour'))
                                 OR (ready=1 AND ? >= 0 AND julianday(idle_at)<=julianday(?)))""",
-                        (key, key, days, cutoff),
+                        (self.backend, key, key, days, cutoff),
                     ).rowcount
                 if not claimed:
                     continue
-                try:
-                    self.client.delete_object(Bucket=self.settings.share_cache_bucket, Key=key)
-                except Exception:
-                    logger.warning("云缓存清理失败，将在维护任务中重试")
+                if not self.remove_claimed(key):
                     break
-                self.database.execute("DELETE FROM cloud_cache_objects WHERE object_key=? AND ready=-1", (key,))
                 removed += 1
             return removed + self._purge_legacy(share_id)
 
@@ -378,6 +602,13 @@ class ShareCloudCache:
         removed = 0
         for row in rows:
             key = row["object_key"]
+            if self.database.fetchone("SELECT 1 FROM cloud_cache_objects WHERE backend=? AND object_key=?",
+                                      (self.backend, key)):
+                # The managed object now owns the bytes and may have other live shares.
+                self.database.execute("DELETE FROM share_video_cache WHERE backend=? AND object_key=?", (self.backend, key))
+                continue
+            if not self.valid_object_key(key):
+                continue
             try:
                 self.client.delete_object(Bucket=self.settings.share_cache_bucket, Key=key)
             except Exception:

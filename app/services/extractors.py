@@ -26,12 +26,15 @@ from app.config import Settings, settings
 from app.services.braw import braw_preview_frame
 from app.services.hardware import ffmpeg_input_args
 from app.services.local_ai import LocalAIClient
-from app.services.scanner import RAW_IMAGE_EXTENSIONS, SVG_EXTENSIONS, TEXT_DOCUMENT_EXTENSIONS
+from app.services.gpr_preview import render_gpr
+from app.services.look_files import LUT_EXTENSIONS
+from app.services.lut_card import render_lut_card
+from app.services.scanner import RAW_IMAGE_EXTENSIONS, SVG_EXTENSIONS, is_text_source
 
 
 PSD_EXTENSIONS = {".psd", ".psb"}
 VECTOR_DESIGN_EXTENSIONS = {".ai", ".eps"} | SVG_EXTENSIONS
-DESIGN_EXTENSIONS = PSD_EXTENSIONS | VECTOR_DESIGN_EXTENSIONS
+DESIGN_EXTENSIONS = PSD_EXTENSIONS | VECTOR_DESIGN_EXTENSIONS | LUT_EXTENSIONS
 FONT_EXTENSIONS = {".ttf", ".otf", ".ttc"}
 BROWSER_IMAGE_PREVIEW_EXTENSIONS = DESIGN_EXTENSIONS | RAW_IMAGE_EXTENSIONS | FONT_EXTENSIONS | {
     ".heic", ".heif", ".hif", ".tif", ".tiff", ".jp2", ".jpx", ".jxl", ".ico", ".icns",
@@ -77,7 +80,9 @@ def quick_hash(path: Path, size: int) -> str:
 
 
 def _decode_bytes(data: bytes) -> str:
-    for encoding in ("utf-8", "utf-8-sig", "gb18030", "big5", "latin-1"):
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    for encoding in ("utf-8-sig", "gb18030", "big5", "latin-1"):
         try:
             return data.decode(encoding)
         except UnicodeDecodeError:
@@ -206,6 +211,19 @@ def _extract_pdf_sections(
     return sections, errors, ocr_pages
 
 
+def _stream_seconds(stream: dict, key: str) -> float | None:
+    try:
+        seconds = float(stream[key])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
+def _stream_integer(stream: dict, key: str) -> int:
+    value = str(stream.get(key, ""))
+    return int(value) if value.isascii() and value.isdigit() and len(value) <= 12 else 0
+
+
 def _probe_media(path: Path, *, timeout: float = 30) -> dict[str, Any]:
     if not shutil.which("ffprobe"):
         return {}
@@ -223,6 +241,24 @@ def _probe_media(path: Path, *, timeout: float = 30) -> dict[str, Any]:
     video = next((stream for stream in payload.get("streams", []) if stream.get("codec_type") == "video"), {})
     audio = next((stream for stream in payload.get("streams", []) if stream.get("codec_type") == "audio"), {})
     format_data = payload.get("format", {})
+    media_start = _stream_seconds(format_data, "start_time")
+    if media_start is None:
+        starts = [_stream_seconds(s, "start_time") for s in payload.get("streams", [])
+                  if s.get("codec_type") in {"video", "audio"}]
+        media_start = min((start for start in starts if start is not None), default=0)
+    video_start = _stream_seconds(video, "start_time")
+    audio_streams = []
+    for stream in payload.get("streams", []):
+        if stream.get("codec_type") == "audio":
+            start = _stream_seconds(stream, "start_time")
+            audio_streams.append({
+                "channels": _stream_integer(stream, "channels"),
+                "sample_rate": _stream_integer(stream, "sample_rate"),
+                "depth": _stream_integer(stream, "bits_per_raw_sample") or _stream_integer(stream, "bits_per_sample"),
+                "layout": stream.get("channel_layout", ""),
+                "offset": start - media_start if start is not None else 0,
+                "duration": _stream_seconds(stream, "duration"),
+            })
     tags = format_data.get("tags", {})
     timecodes = {str(value) for stream in payload.get("streams", [])
                  if (value := stream.get("tags", {}).get("timecode"))}
@@ -250,6 +286,10 @@ def _probe_media(path: Path, *, timeout: float = 30) -> dict[str, Any]:
             "timecode": next(iter(timecodes)) if len(timecodes) == 1 else None,
             "timecode_conflict": len(timecodes) > 1,
             "audio_codec": audio.get("codec_name"),
+            "audio_streams": audio_streams,
+            "video_frame_count": _stream_integer(video, "nb_frames") or None,
+            "video_offset": video_start - media_start if video_start is not None else 0,
+            "video_duration": _stream_seconds(video, "duration"),
             "bit_rate": int(format_data.get("bit_rate", 0) or 0),
             "format": format_data.get("format_name"),
             "tags": tags,
@@ -448,6 +488,12 @@ def _render_svg_preview(path: Path, destination: Path, size: int) -> None:
 
 def _convert_image(path: Path, destination: Path, size: int = 2048) -> str:
     extension = path.suffix.lower()
+    if extension == ".gpr" and shutil.which("gpr_tools"):
+        render_gpr(path, destination, size)
+        return "gopro-gpr"
+    if extension in LUT_EXTENSIONS:
+        render_lut_card(path, destination, size)
+        return "lut-reference-card"
     if extension == ".eip":
         from app.services.eip_preview import render_eip
         render_eip(path, destination, size)
@@ -643,7 +689,7 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
     manual_caption = str(file.get("manual_caption") or "").strip()
     manual_transcript = str(file.get("manual_transcript") or "").strip()
 
-    if extension in TEXT_DOCUMENT_EXTENSIONS:
+    if is_text_source(extension, file["kind"]):
         with path.open("rb") as handle:
             raw = handle.read(settings.max_extract_bytes)
         text = _decode_bytes(raw)
@@ -667,20 +713,32 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
         prepared_path = path
         temporary: tempfile.TemporaryDirectory[str] | None = None
         try:
-            try:
-                result.update(_image_info(path))
-            except (OSError, ValueError):
+            if extension == ".gpr" and shutil.which("gpr_tools"):
                 temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-")
                 prepared_path = Path(temporary.name) / "converted.jpg"
-                decoder = _convert_image(path, prepared_path)
-                result.update(_image_info(prepared_path))
-                result["metadata"].update({"source_format": extension.lstrip("."), "decoder": decoder})
-                source_probe = _probe_media(path)
-                result["captured_at"] = source_probe.get("captured_at") or result.get("captured_at")
-                if extension in PSD_EXTENSIONS:
-                    # 索引阶段已经完成一次全分辨率合成，直接铺好缩略图缓存，
-                    # 避免首次缩略图请求再合成一次
-                    _cache_psd_thumbnail(path, prepared_path, int(file.get("mtime_ns") or 0))
+                original_info = {}
+                width, height = render_gpr(path, prepared_path, 2048, metadata=original_info)
+                captured = (_normalize_datetime(original_info.get("DateTimeOriginal"))
+                            or _normalize_datetime(original_info.get("DateTime")))
+                result.update(width=width, height=height, latitude=original_info.pop("latitude", None),
+                              longitude=original_info.pop("longitude", None),
+                              captured_at=captured or _probe_media(path).get("captured_at"))
+                result["metadata"].update(format="GPR", source_format="gpr", decoder="gopro-gpr", exif=original_info)
+            else:
+                try:
+                    result.update(_image_info(path))
+                except (OSError, ValueError):
+                    temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-")
+                    prepared_path = Path(temporary.name) / "converted.jpg"
+                    decoder = _convert_image(path, prepared_path)
+                    result.update(_image_info(prepared_path))
+                    result["metadata"].update({"source_format": extension.lstrip("."), "decoder": decoder})
+                    source_probe = _probe_media(path)
+                    result["captured_at"] = source_probe.get("captured_at") or result.get("captured_at")
+                    if extension in PSD_EXTENSIONS:
+                        # 索引阶段已经完成一次全分辨率合成，直接铺好缩略图缓存，
+                        # 避免首次缩略图请求再合成一次
+                        _cache_psd_thumbnail(path, prepared_path, int(file.get("mtime_ns") or 0))
             if file["size"] > 24 * 1024 * 1024 and prepared_path == path:
                 temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-large-")
                 prepared_path = Path(temporary.name) / "resized.jpg"
@@ -839,9 +897,16 @@ def _cache_psd_thumbnail(source: Path, prepared: Path, mtime_ns: int) -> None:
 
 
 def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> None:
+    if path.suffix.lower() in LUT_EXTENSIONS:
+        render_lut_card(path, destination, size)
+        return
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".tmp.jpg")
     if kind == "image":
+        if path.suffix.lower() == ".gpr" and shutil.which("gpr_tools"):
+            # The decoder already publishes atomically from a request-private staging directory.
+            render_gpr(path, destination, size)
+            return
         if path.suffix.lower() in PSD_EXTENSIONS | VECTOR_DESIGN_EXTENSIONS | FONT_EXTENSIONS:
             # PSD/AI/EPS/字体等设计文件走各自的专用渲染路径
             _convert_image(path, temporary, size)
@@ -859,11 +924,14 @@ def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> Non
         braw_preview_frame(settings.braw_decoder, path, temporary, size)
     elif kind == "video" and shutil.which("ffmpeg"):
         base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-        command = base + ffmpeg_input_args() + ["-ss", "00:00:01", "-i", str(path), "-frames:v", "1", "-vf", f"scale='min({size},iw)':-2", "-q:v", "3", str(temporary)]
-        result = subprocess.run(command, check=False, capture_output=True, timeout=45)
+        output = ["-i", str(path), "-frames:v", "1", "-vf", f"scale='min({size},iw)':-2", "-q:v", "3", str(temporary)]
+        seek = ["-ss", "00:00:01"]
+        result = subprocess.run(base + ffmpeg_input_args() + seek + output, check=False, capture_output=True, timeout=45)
         if result.returncode != 0:
-            fallback = base + ["-ss", "00:00:01", "-i", str(path), "-frames:v", "1", "-vf", f"scale='min({size},iw)':-2", "-q:v", "3", str(temporary)]
-            subprocess.run(fallback, check=True, capture_output=True, timeout=45)
+            result = subprocess.run(base + seek + output, check=False, capture_output=True, timeout=45)
+        # Seeking beyond a short clip can return success without creating a frame.
+        if result.returncode != 0 or not temporary.exists() or temporary.stat().st_size == 0:
+            subprocess.run(base + output, check=True, capture_output=True, timeout=45)
     else:
         raise ValueError("该文件类型不支持缩略图")
     temporary.replace(destination)

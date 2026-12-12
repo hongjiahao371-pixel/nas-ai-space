@@ -1,25 +1,5 @@
-import { bindPreviewControls } from './model-preview-controls.js?v=1';
-
-function parseObj(text) {
-  const source = [];
-  const triangles = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line.startsWith('v ')) {
-      const values = line.slice(2).trim().split(/\s+/).slice(0, 3).map(Number);
-      if (values.length === 3 && values.every(Number.isFinite)) source.push(values);
-    } else if (line.startsWith('f ')) {
-      const indices = line.slice(2).trim().split(/\s+/).map(value => {
-        const index = Number(value.split('/')[0]);
-        return index < 0 ? source.length + index : index - 1;
-      }).filter(index => Number.isInteger(index) && source[index]);
-      for (let index = 1; index + 1 < indices.length; index += 1) {
-        triangles.push(source[indices[0]], source[indices[index]], source[indices[index + 1]]);
-      }
-    }
-  }
-  return triangles;
-}
+import { bindPreviewControls, bindModelGestures } from './model-preview-controls.js?v=2';
+import { decodeModelText, parseObj, prepareGeometry } from './obj-geometry.js?v=1';
 
 function parsePly(text) {
   const lines = text.split(/\r?\n/);
@@ -43,45 +23,10 @@ function parsePly(text) {
     const values = line.trim().split(/\s+/).map(Number);
     const indices = values.slice(1, 1 + values[0]).filter(index => vertices[index]);
     for (let index = 1; index + 1 < indices.length; index += 1) {
-      triangles.push(vertices[indices[0]], vertices[indices[index]], vertices[indices[index + 1]]);
+      triangles.push(indices[0], indices[index], indices[index + 1]);
     }
   }
-  return triangles;
-}
-
-function normalizeTriangles(triangles) {
-  if (!triangles.length) throw new Error('模型中没有可显示的三角面');
-  const minimum = [Infinity, Infinity, Infinity];
-  const maximum = [-Infinity, -Infinity, -Infinity];
-  for (const vertex of triangles) {
-    for (let axis = 0; axis < 3; axis += 1) {
-      minimum[axis] = Math.min(minimum[axis], vertex[axis]);
-      maximum[axis] = Math.max(maximum[axis], vertex[axis]);
-    }
-  }
-  const center = minimum.map((value, axis) => (value + maximum[axis]) / 2);
-  const scale = Math.max(...maximum.map((value, axis) => value - minimum[axis])) || 1;
-  const positions = [];
-  const normals = [];
-  for (let index = 0; index < triangles.length; index += 3) {
-    const points = triangles.slice(index, index + 3).map(vertex => vertex.map((value, axis) => (
-      (value - center[axis]) * 2 / scale
-    )));
-    const left = points[1].map((value, axis) => value - points[0][axis]);
-    const right = points[2].map((value, axis) => value - points[0][axis]);
-    const normal = [
-      left[1] * right[2] - left[2] * right[1],
-      left[2] * right[0] - left[0] * right[2],
-      left[0] * right[1] - left[1] * right[0],
-    ];
-    const length = Math.hypot(...normal) || 1;
-    normal.forEach((value, axis) => { normal[axis] = value / length; });
-    for (const point of points) {
-      positions.push(...point);
-      normals.push(...normal);
-    }
-  }
-  return { positions: new Float32Array(positions), normals: new Float32Array(normals) };
+  return {vertices, triangles};
 }
 
 function shader(gl, type, source) {
@@ -97,6 +42,10 @@ function program(gl) {
   gl.attachShader(value, shader(gl, gl.VERTEX_SHADER, `
     attribute vec3 position;
     attribute vec3 normal;
+    attribute vec3 color;
+    uniform float pointSize;
+    uniform vec2 pan;
+    uniform bool lit;
     uniform mat4 transform;
     uniform mat4 rotation;
     uniform float ambient;
@@ -105,15 +54,17 @@ function program(gl) {
       vec3 n = normalize((rotation * vec4(normal, 0.0)).xyz);
       vec3 key = normalize(vec3(0.45, 0.8, 0.6));
       float diffuse = max(dot(n, key), 0.0);
-      lighting = vec3(0.23 * ambient) + vec3(0.72, 0.76, 1.0) * diffuse;
+      lighting = lit ? color * (vec3(0.23 * ambient) + vec3(0.72, 0.76, 1.0) * diffuse) : color;
       gl_Position = transform * vec4(position, 1.0);
+      gl_Position.xy += pan * gl_Position.w;
+      gl_PointSize = pointSize;
     }
   `));
   gl.attachShader(value, shader(gl, gl.FRAGMENT_SHADER, `
     precision mediump float;
     varying vec3 lighting;
     void main() {
-      gl_FragColor = vec4(vec3(0.48, 0.56, 0.96) * lighting, 1.0);
+      gl_FragColor = vec4(lighting, 1.0);
     }
   `));
   gl.linkProgram(value);
@@ -169,9 +120,15 @@ export async function mountModelViewer(canvas, url, fileName) {
   if (Number(response.headers.get('content-length') || 0) > 80 * 1024 * 1024) {
     throw new Error('浏览器预览暂时限制为 80 MB 以内的模型');
   }
-  const text = await response.text();
-  const triangles = /\.ply$/i.test(fileName) ? parsePly(text) : parseObj(text);
-  const geometry = normalizeTriangles(triangles);
+  const text = decodeModelText(await response.arrayBuffer());
+  const primitives = /\.ply$/i.test(fileName) ? parsePly(text) : parseObj(text);
+  const geometry = prepareGeometry(primitives);
+  if (primitives.hasFreeform) {
+    const note = document.createElement('span');
+    note.className = 'model-format-notice';
+    note.textContent = '仅显示已有网格、折线和点。自由曲线与曲面请先在建模软件中转换。';
+    canvas.parentElement?.append(note);
+  }
   const gl = canvas.getContext('webgl', { antialias: true, alpha: false });
   if (!gl) throw new Error('当前浏览器不支持 WebGL');
   const pipeline = program(gl);
@@ -183,13 +140,30 @@ export async function mountModelViewer(canvas, url, fileName) {
     gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
     return buffer;
   }
-  const attributes = ['position', 'normal'].map(name => gl.getAttribLocation(pipeline, name));
-  function selectBuffers(mesh) {
-    [mesh.positions, mesh.normals].forEach((buffer, index) => {
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.enableVertexAttribArray(attributes[index]);
-      gl.vertexAttribPointer(attributes[index], 3, gl.FLOAT, false, 0, 0);
+  const attributes = ['position', 'normal', 'color'].map(name => gl.getAttribLocation(pipeline, name));
+  function uploadBatch(batch) {
+    if (!batch.positions.length) return null;
+    return {
+      count: batch.positions.length / 3,
+      buffers: [batch.positions, batch.normals, batch.colors].map(values => values ? upload(values) : null),
+    };
+  }
+  function renderBatch(batch, mode, lit) {
+    if (!batch) return;
+    batch.buffers.forEach((buffer, index) => {
+      const location = attributes[index];
+      if (buffer) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.enableVertexAttribArray(location);
+        gl.vertexAttribPointer(location, 3, gl.FLOAT, false, 0, 0);
+      } else {
+        gl.disableVertexAttribArray(location);
+        if (index === 1) gl.vertexAttrib3f(location, 0, 0, 1);
+        else gl.vertexAttrib3f(location, 0.48, 0.56, 0.96);
+      }
     });
+    gl.uniform1i(gl.getUniformLocation(pipeline, 'lit'), lit);
+    gl.drawArrays(mode, 0, batch.count);
   }
   function makeWire(values) {
     const edges = new Float32Array(values.length * 2);
@@ -202,17 +176,19 @@ export async function mountModelViewer(canvas, url, fileName) {
         edges[offset++] = values[source + 2];
       }
     }
-    return upload(edges);
+    return edges;
   }
   gl.useProgram(pipeline);
-  const surface = {positions: upload(geometry.positions), normals: upload(geometry.normals),
-    count: geometry.positions.length / 3};
+  const surface = uploadBatch(geometry.surface);
+  const lines = uploadBatch(geometry.lines);
+  const points = uploadBatch(geometry.points);
   gl.enable(gl.DEPTH_TEST);
-  gl.enable(gl.CULL_FACE);
+  gl.depthFunc(gl.LEQUAL);
+  let pointSize = 3;
+  let panX = 0, panY = 0;
   let angleX = -0.25;
   let angleY = 0.55;
   let distance = 4.5;
-  let drag = null;
   let ambient = 1;
   let wire = false;
   let wireMesh = null;
@@ -235,46 +211,69 @@ export async function mountModelViewer(canvas, url, fileName) {
       multiply(projection(width / height, distance), modelRotation),
     );
     gl.uniform1f(gl.getUniformLocation(pipeline, 'ambient'), ambient);
-    const mesh = wire ? wireMesh : surface;
-    selectBuffers(mesh);
-    gl.drawArrays(wire ? gl.LINES : gl.TRIANGLES, 0, mesh.count);
+    gl.uniform2f(gl.getUniformLocation(pipeline, 'pan'), panX, panY);
+    gl.uniform1f(gl.getUniformLocation(pipeline, 'pointSize'), pointSize * ratio);
+    renderBatch(wire ? wireMesh : surface, wire ? gl.LINES : gl.TRIANGLES, true);
+    renderBatch(lines, gl.LINES, false);
+    renderBatch(points, gl.POINTS, false);
   };
-  canvas.addEventListener('pointerdown', event => {
-    drag = { x: event.clientX, y: event.clientY, angleX, angleY };
-    canvas.setPointerCapture(event.pointerId);
-  });
-  canvas.addEventListener('pointermove', event => {
-    if (!drag) return;
-    angleY = drag.angleY + (event.clientX - drag.x) * 0.01;
-    angleX = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, drag.angleX + (event.clientY - drag.y) * 0.01));
+  const controller = new AbortController();
+  const {signal} = controller;
+  const gestures = bindModelGestures(canvas, (dx, dy) => {
+    angleY += dx * 0.01;
+    angleX = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, angleX + dy * 0.01));
+    draw();
+  }, (dx, dy, zoom, anchor) => {
+    const previous = distance;
+    distance = Math.max(2.6, Math.min(9, distance / zoom));
+    const scale = previous / distance;
+    const x = 2 / canvas.clientWidth, y = -2 / canvas.clientHeight;
+    panX = panX * scale + x * (anchor.x * (1 - scale) + dx);
+    panY = panY * scale + y * (anchor.y * (1 - scale) + dy);
     draw();
   });
-  canvas.addEventListener('pointerup', () => { drag = null; });
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
     distance = Math.max(2.6, Math.min(9, distance + event.deltaY * 0.003));
     draw();
-  }, { passive: false });
+  }, { passive: false, signal });
   const observer = new ResizeObserver(draw);
   observer.observe(canvas);
   draw();
   const disposeControls = bindPreviewControls(canvas, (enabled, intensity) => {
     wire = enabled;
     ambient = intensity;
-    if (wire && !wireMesh) {
-      wireMesh = {positions: makeWire(geometry.positions), normals: makeWire(geometry.normals),
-        count: geometry.positions.length / 3 * 2};
+    if (wire && surface && !wireMesh) {
+      const data = geometry.surface;
+      wireMesh = uploadBatch({
+        positions: makeWire(data.positions),
+        normals: makeWire(data.normals),
+        colors: data.colors ? makeWire(data.colors) : null,
+      });
     }
     draw();
   }, amount => {
-    if (!drag) { angleY += amount; draw(); }
+    if (!gestures.active) { angleY += amount; draw(); }
   });
+
+  const controls = canvas.parentElement?.querySelector('.model-preview-controls');
+  if (controls) {
+    controls.querySelector('[data-model-wire]').parentElement.hidden = !surface;
+    controls.querySelector('[data-model-light]').parentElement.hidden = !surface;
+    const slider = controls.querySelector('[data-model-points]');
+    if (slider) {
+      slider.parentElement.hidden = !points;
+      slider.addEventListener('input', () => { pointSize = Number(slider.value); draw(); }, {signal});
+    }
+  }
 
   // 返回释放函数：原生 WebGL 没有 renderer，删 buffer/program 后借 WEBGL_lose_context 主动丢上下文
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
+    controller.abort();
+    gestures.dispose();
     disposeControls();
     observer.disconnect();
     buffers.forEach(buffer => gl.deleteBuffer(buffer));

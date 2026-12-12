@@ -8,6 +8,7 @@ required=(
   LICENSE THIRD_PARTY_NOTICES.md SECURITY.md CONTRIBUTING.md CHANGELOG.md
   README.md .env.example requirements.txt requirements.lock.txt
   scripts/nas-ai scripts/manage.py scripts/setup-web.py scripts/setup.html install.sh
+  compose.backups.yml scripts/backup-location-copy.py
   compose.media.yml docker/multimodal-runtime.Dockerfile docker/prepare-multimodal.py
 )
 for path in "${required[@]}"; do

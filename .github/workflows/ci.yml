@@ -25,14 +25,43 @@ jobs:
           node-version: "22"
       - name: Install media test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          # Dependencies come from Ubuntu. Ignore unrelated package feeds on the hosted runner.
+          sources=()
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${sources[@]}" update
+          sudo apt-get "${sources[@]}" install -y --no-install-recommends ffmpeg poppler-utils fonts-noto-cjk
       - name: Install Python dependencies
         run: python -m pip install -r requirements.lock.txt
       - name: Verify Python environment
         run: python -m pip check
       - name: Run unit and API tests
         run: python -m unittest discover -s tests -v
+      - name: Check review and project filters in Chrome
+        run: |
+          python -m pip install 'playwright>=1.50,<2'
+          python scripts/test-audio-review-cues.py --chromium "$(command -v google-chrome)"
+          python scripts/test-review-filter-sync.py --chromium "$(command -v google-chrome)"
+          python scripts/test-review-notifications.py --chromium "$(command -v google-chrome)"
+          python scripts/test-delivery-expiry.py --chromium "$(command -v google-chrome)"
+          python scripts/test-guest-access.py --chromium "$(command -v google-chrome)"
+          python scripts/test-project-setup.py --chromium "$(command -v google-chrome)"
+          python scripts/test-delivery-settings.py --chromium "$(command -v google-chrome)"
+          python scripts/test-delivery-rights.py --chromium "$(command -v google-chrome)"
+          python scripts/test-watermark-settings.py --chromium "$(command -v google-chrome)"
+          python scripts/test-guest-frame-review.py --chromium "$(command -v google-chrome)"
+          python scripts/test-review-print.py --chromium "$(command -v google-chrome)"
+          python scripts/test-review-media-match.py --chromium "$(command -v google-chrome)"
+          python scripts/test-project-filters.py --chromium "$(command -v google-chrome)"
+          python scripts/test-delivery-picker.py --chromium "$(command -v google-chrome)"
+          python scripts/test-look-picker.py --chromium "$(command -v google-chrome)"
+          python scripts/test-brand-preview.py --chromium "$(command -v google-chrome)"
+          python scripts/test-delivery-watermarks.py --chromium "$(command -v google-chrome)"
+          python scripts/test-project-colors.py --chromium "$(command -v google-chrome)"
+          python scripts/test-review-tags.py --chromium "$(command -v google-chrome)"
+          python scripts/test-project-tag-manager.py --chromium "$(command -v google-chrome)"
+          python scripts/test-card-workflow.py --chromium "$(command -v google-chrome)"
       - name: Verify static assets and scripts
         run: |
           node --check app/static/app.js

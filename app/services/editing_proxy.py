@@ -15,6 +15,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from app.services.multimodal import MultimodalService
+from app.services.mov_display import IDENTITY, display_matrix, scaled_matrix, set_proxy_matrix
 from app.services.workspaces import EDIT_ROLES, WorkspaceService
 
 _CACHE_LOCK = threading.Lock()
@@ -74,21 +75,24 @@ def _run(command, cancelled, stdout=subprocess.DEVNULL, storage=None):
                 raise RuntimeError("剪辑代理处理失败：" + log.read().decode(errors="replace"))
 
 
-def probe(path, cancelled=lambda: False):
+def _streams(path, cancelled):
     with tempfile.TemporaryFile() as output:
         _run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)], cancelled, output)
         output.seek(0); data = json.load(output)
     videos = [s for s in data.get("streams", []) if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")]
     if len(videos) != 1:
         raise ValueError("剪辑代理需要恰好一条视频轨道")
-    video = videos[0]
+    return data, videos[0]
+
+
+def probe(path, cancelled=lambda: False):
+    data, video = _streams(path, cancelled)
+    matrix = display_matrix(video)
     rate = Fraction(video.get("avg_frame_rate", "0/1"))
     if rate <= 0 or rate > 240 or rate != Fraction(video.get("r_frame_rate", "0/1")):
         raise ValueError("此素材为可变帧率或帧率无效，请先在剪辑软件转换为恒定帧率")
     if video.get("field_order", "progressive") not in {"progressive", "unknown"}:
         raise ValueError("隔行素材请先在剪辑软件转换为逐行视频")
-    if any(float(s.get("rotation", 0)) % 360 for s in video.get("side_data_list", [])):
-        raise ValueError("此素材包含旋转元数据，请先在剪辑软件规范画面方向")
     # Check every decoded frame timestamp, not only average/nominal metadata.
     step = 1 / float(rate); first = previous = None; frames = 0
     with tempfile.TemporaryFile() as output:
@@ -108,11 +112,18 @@ def probe(path, cancelled=lambda: False):
     timecodes = {s.get("tags", {}).get("timecode") for s in data["streams"]}
     timecodes.add(data.get("format", {}).get("tags", {}).get("timecode")); timecodes.discard(None)
     if len(timecodes) > 1: raise ValueError("素材中有互相冲突的时间码")
-    return {"fps": str(rate), "frames": frames, "duration": previous - first + step,
+    return {"video_index": video["index"], **({"display_matrix": list(matrix)} if matrix != IDENTITY else {}),
+            "fps": str(rate), "frames": frames, "duration": previous - first + step,
             "timecode": next(iter(timecodes), None), "width": video["width"], "height": video["height"],
             "audio": [{"channels": s["channels"], "sample_rate": int(s["sample_rate"])}
                       for s in data["streams"] if s["codec_type"] == "audio"],
             "sample_aspect_ratio": video.get("sample_aspect_ratio", "1:1")}
+
+
+def _display_aspect(props):
+    sar = props.get("sample_aspect_ratio")
+    pixel_aspect = Fraction(sar.replace(":", "/")) if sar and sar not in {"N/A", "0:1"} else 1
+    return Fraction(props["width"], props["height"]) * pixel_aspect
 
 
 def ready(database, settings, version_id, profile, user_id=None):
@@ -149,8 +160,10 @@ def _generate(database, settings, version_id, profile, expected_revision, user_i
         if cancelled():
             raise InterruptedError("剪辑代理已取消")
         width, height = PROFILES[profile]
+        if original["height"] > original["width"]:
+            width, height = height, width
         command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-noautorotate",
-                   "-i", str(source), "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
+                   "-i", str(source), "-map", f"0:{original['video_index']}", "-map", "0:a?", "-map_metadata", "0",
                    "-vf", f"scale='min(iw,{width})':'min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2",
                    "-c:v", "prores_ks", "-profile:v", "0", "-pix_fmt", "yuv422p10le", "-threads", "2",
                    "-fps_mode", "passthrough", "-c:a", "pcm_s24le", "-movflags", "+faststart"]
@@ -161,6 +174,18 @@ def _generate(database, settings, version_id, profile, expected_revision, user_i
         _run(command, cancelled, storage=work)
         progress(.85, "逐项核对代理与原片")
         actual = probe(target, cancelled)
+        if abs(_display_aspect(actual) / _display_aspect(original) - 1) > Fraction(1, 10000):
+            raise ValueError("代理与原片的显示宽高比不匹配")
+        expected_matrix = scaled_matrix(original, actual["height"])
+        if tuple(actual.get("display_matrix", IDENTITY)) != expected_matrix:
+            set_proxy_matrix(target, expected_matrix)
+            _, stream = _streams(target, cancelled)
+            if display_matrix(stream) != expected_matrix:
+                raise ValueError("代理与原片的显示方向不匹配")
+            if expected_matrix != IDENTITY:
+                actual["display_matrix"] = list(expected_matrix)
+            else:
+                actual.pop("display_matrix", None)
         for name in ("fps", "frames", "timecode", "audio"):
             if original[name] != actual[name]:
                 raise ValueError("代理与原片不匹配：" + name)
@@ -180,7 +205,7 @@ def _generate(database, settings, version_id, profile, expected_revision, user_i
                         "Resolve：媒体池选中原片 → 链接代理媒体 → 选择同名 MOV；播放菜单选择优先使用代理。\n"
                         "Premiere：项目面板选中原片 → Proxy → Attach Proxies；用 Toggle Proxies 核对。\n"
                         "Final Cut Pro：Relink Files → Proxy Media，按兼容性提示关联。\n"
-                        "包内清单已核对帧数、帧率、时间码、音频轨道和声道；请在自己的剪辑软件检查画面与声音。\n"
+                        "包内清单已核对画面方向、帧数、帧率、时间码、音频轨道和声道；请在自己的剪辑软件检查画面与声音。\n"
                         "代理采用 ProRes Proxy / PCM，侧重剪辑响应速度，体积可能大于高度压缩的原片。\n")
         if shutil.disk_usage(work).free < target.stat().st_size + MIN_FREE_BYTES:
             raise OSError("剩余空间不足，无法打包剪辑代理，请先清理缓存")

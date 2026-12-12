@@ -88,13 +88,13 @@ def run(*args, capture=False):
                           text=True, stdout=subprocess.PIPE if capture else None)
 
 
-def request(path, method='GET'):
+def request(path, method='GET', *, timeout=900):
     config = configuration()
     req = urllib.request.Request('http://127.0.0.1:' + config.get('NAS_AI_PORT', '8766') + path,
                                  headers={'Authorization': 'Bearer ' + config.get('NAS_AI_API_TOKEN', '')},
                                  method=method)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=900) as response:
+    with opener.open(req, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -242,6 +242,7 @@ def update(args):
             fetch(base + 'SHA256SUMS', checksums)
         candidate = stage / 'source'
         names = unpack_release(archive, candidate, version, checksums)
+        check_backup_support(names)
         if shutil.disk_usage(ROOT).free < 2 * 1024**3 + archive.stat().st_size * 5:
             raise ValueError('升级需要至少2GB空闲空间并容纳新旧源码')
         previous_names = code_files()
@@ -280,6 +281,7 @@ def update(args):
 def restore_code(snapshot):
     state = json.loads((snapshot / 'state.json').read_text())
     require_supported_architecture(state['old_version'])
+    check_backup_support(state['old_files'])
     for name in set(state['new_files']) - set(state['old_files']):
         if safe_member(name):
             (ROOT / name).unlink(missing_ok=True)
@@ -290,23 +292,140 @@ def restore_code(snapshot):
     (ROOT / '.nas-ai-release-files.json').write_text(json.dumps({name: sha(ROOT / name) for name in state['old_files']}))
 
 
+def check_backup_support(files):
+    if configuration().get('NAS_AI_BACKUP_PATH') and 'compose.backups.yml' not in files:
+        raise ValueError('目标版本仅支持默认备份位置。请先在维护向导中换回默认位置，再切换版本。')
+
+
+def backup_directory(config):
+    return Path(config['NAS_AI_BACKUP_PATH']) if config.get('NAS_AI_BACKUP_PATH') else (
+        ROOT / config.get('NAS_AI_DATA_PATH', 'data') / 'backups')
+
+
+def backup_storage(parent, config):
+    parent = Path(parent).expanduser()
+    if not parent.is_absolute() or not parent.is_dir():
+        raise ValueError('请选择已挂载的存储空间或已有文件夹')
+    parent = parent.resolve()
+    identity = hashlib.sha256(config.get('COMPOSE_PROJECT_NAME', str(ROOT)).encode()).hexdigest()[:16]
+    directory_name = 'nas-ai-space-backups-' + identity
+    existing_store = next((p for p in (parent, *parent.parents)
+                           if p.name.startswith('nas-ai-space-backups-') and (p / '.nas-ai-backup-store').is_file()), None)
+    if existing_store and (existing_store != parent or existing_store.name != directory_name):
+        raise ValueError('请在备份专用目录之外选择存储位置，或直接选择本安装的备份目录')
+    target = parent if parent.name == directory_name else parent / directory_name
+    protected = [ROOT, ROOT / config.get('NAS_AI_DATA_PATH', 'data')]
+    for key, default in [('NAS_LIBRARY_PATH', 'library'), ('NAS_UPLOAD_PATH', 'uploads'), ('NAS_RECYCLE_PATH', 'recycle')]:
+        protected.append(ROOT / config.get(key, default))
+    if target.is_symlink() or any(p.resolve() == target or p.resolve() in target.parents
+                                  or target in p.resolve().parents for p in protected):
+        raise ValueError('备份位置须独立于程序、数据、素材、上传和回收目录')
+    active = backup_directory(config)
+    if active in target.parents or target in active.parents:
+        raise ValueError('请选择与当前备份文件夹独立的位置')
+    marker = target / '.nas-ai-backup-store'
+    if target.exists():
+        if marker.is_symlink() or not marker.is_file() or marker.read_text() != identity:
+            raise ValueError('目标已有其他文件夹，请选择另一个位置')
+    else:
+        target.mkdir(mode=0o700)
+        try:
+            with marker.open('x') as f:
+                f.write(identity)
+        except Exception:
+            if not marker.exists():
+                target.rmdir()
+            raise
+    return target
+
+
+def change_backup_location(parent):
+    if not (ROOT / '.nas-ai-profile').is_file():
+        raise ValueError('手工部署实例请通过原有容器配置选择备份路径')
+    config = configuration()
+    previous = config.get('NAS_AI_BACKUP_PATH', '')
+    if parent is None and not previous:
+        print('已经在使用默认备份位置', flush=True)
+        return
+    target = backup_storage(parent, config) if parent is not None else None
+    if target and str(target) == previous:
+        print('已经在使用选中的备份位置', flush=True)
+        return
+    data = (ROOT / config.get('NAS_AI_DATA_PATH', 'data')).resolve()
+    mount = str(target if target else data) + ':/backup-target'
+    destination = '/backup-target' if target else '/backup-target/backups'
+    helper = ['compose-exec', 'run', '--rm', '-T', '--no-deps', '-v', mount, '--entrypoint', 'python', 'app', '-c']
+    # A failed permission check must not interrupt the running app.
+    probe = ('from pathlib import Path; import sys,tempfile; p=Path(sys.argv[1]); '
+             'p.mkdir(exist_ok=True,mode=0o700); tempfile.TemporaryFile(dir=p).close()')
+    run(*helper, probe, destination)
+    if not previous:
+        run(*helper, 'from pathlib import Path; Path("/app/data/backups").mkdir(mode=0o700,exist_ok=True)')
+    running = bool(run('compose-exec', 'ps', '--status', 'running', '-q', 'app', capture=True).stdout.strip())
+    config_changed = False
+    try:
+        if running:
+            run('compose-exec', 'stop', 'app')
+        copy = Path(__file__).with_name('backup-location-copy.py').read_text()
+        run(*helper, copy, '/app/data/backups', destination)
+        set_config({'NAS_AI_BACKUP_PATH': str(target or '')})
+        config_changed = True
+        if running:
+            run('compose-exec', 'up', '-d', '--no-deps', 'app')
+            wait_app_health()
+    except BaseException:
+        if config_changed:
+            set_config({'NAS_AI_BACKUP_PATH': previous})
+        if running:
+            run('compose-exec', 'up', '-d', '--no-deps', 'app')
+            wait_app_health()
+        raise
+    print('备份位置已切换到 ' + str(target or data / 'backups') + '。原位置的恢复点已保留。', flush=True)
+
+
+def wait_app_health():
+    for _ in range(90):
+        try:
+            if request('/api/health', timeout=2).get('ok'):
+                return
+        except OSError:
+            pass
+        time.sleep(1)
+    raise RuntimeError('应用启动后未能通过健康检查')
+
+
 def restore(args):
     if not (ROOT / '.nas-ai-profile').is_file():
         raise ValueError('手工部署目录请使用原恢复流程')
     config = configuration()
-    source = (ROOT / config.get('NAS_AI_DATA_PATH', 'data')).resolve()
+    source = backup_directory(config)
     name = args.name
     if Path(name).name != name or not re.fullmatch(r'recovery-[A-Za-z0-9-]+\.tar', name):
         raise ValueError('完整素材方案请选择 recovery- 开头的完整恢复包（.tar）')
-    if not (source / 'backups/recovery' / name).is_file():
-        raise ValueError('恢复包不存在')
     if not args.yes and input('输入 RESTORE ' + name + ' 确认恢复：') != 'RESTORE ' + name:
         raise ValueError('已取消恢复')
+    identifier = uuid.uuid4().hex[:12]
+    held = source / ('.restore-input-' + identifier)
+    helper = Path(__file__).with_name('restore-input.py').read_text()
+
+    def hold_input(action):
+        run('compose-exec', 'run', '--rm', '--no-deps', '-v', str(source) + ':/original/backups',
+            '--entrypoint', 'python', 'app', '-c', helper, action, '/original', identifier, name)
+
+    hold_input('hold')
+    try:
+        restore_bundle(name, identifier, held, config)
+    except BaseException:
+        hold_input('failure')
+        raise
+    hold_input('success')
+
+
+def restore_bundle(name, identifier, held, config):
     # Verify before changing mounts or stopping services.
     check = 'from app.config import settings; from app.database import Database; from app.services.recovery import RecoveryService; import sys; print(RecoveryService(Database(settings.database_path),settings).verify(sys.argv[1])["verified"])'
-    run('compose-exec', 'run', '--rm', '--no-deps', '--entrypoint', 'python', 'app', '-c', check, name)
+    run('compose-exec', 'run', '--rm', '--no-deps', '--entrypoint', 'python', '-e', 'NAS_AI_DATA_DIR=/app/data/backups/.restore-input-' + identifier, 'app', '-c', check, name)
     request('/api/operations/backups', 'POST')
-    identifier = uuid.uuid4().hex[:12]
     recovery = ROOT / '.nas-ai-restores' / identifier
     target = recovery / 'data'
     target.mkdir(parents=True, mode=0o700)
@@ -318,16 +437,23 @@ def restore(args):
     run('compose-exec', 'stop', *services)
     try:
         project = config.get('COMPOSE_PROJECT_NAME', 'nas-ai-space')
-        set_config({'NAS_AI_DATA_PATH': str(target), 'NAS_AI_QDRANT_VOLUME': project + '_restore_' + identifier})
+        # Docker creates nested bind mount points when it starts a one-shot app container.
+        # Keep its ordinary data mount on the old directory until /target is restored.
+        set_config({'NAS_AI_QDRANT_VOLUME': project + '_restore_' + identifier})
         run('compose-exec', 'up', '-d', '--no-deps', 'qdrant')
         for _ in range(30):
             probe = run('compose-exec', 'ps', '--format', 'json', 'qdrant', capture=True).stdout
             if 'healthy' in probe and 'unhealthy' not in probe:
                 break
             time.sleep(2)
-        run('compose-exec', 'run', '--rm', '--no-deps', '-v', str(source) + ':/source:ro',
+        run('compose-exec', 'run', '--rm', '--no-deps', '-v', str(held) + ':/source:ro',
             '-v', str(target) + ':/target', '-e', 'NAS_AI_DATA_DIR=/source', '--entrypoint', 'python',
             'app', 'scripts/restore-recovery.py', name, '--confirm', name, '--target', '/target', '--qdrant-url', 'http://qdrant:6333')
+        # Otherwise Docker creates a root-owned mount point hidden behind the external disk.
+        # When the user returns to this default location the app must be able to write here.
+        if config.get('NAS_AI_BACKUP_PATH'):
+            (target / 'backups').mkdir(mode=0o700)
+        set_config({'NAS_AI_DATA_PATH': str(target)})
         checked_start()
     except Exception:
         (ROOT / '.env').write_bytes(original)
@@ -381,6 +507,10 @@ def main():
     commands.add_parser('rollback')
     mode = commands.add_parser('mode')
     mode.add_argument('mode', choices=['media', 'text'])
+    location = commands.add_parser('backup-location')
+    choice = location.add_mutually_exclusive_group(required=True)
+    choice.add_argument('folder', nargs='?')
+    choice.add_argument('--default', action='store_true')
     network = commands.add_parser('download-proxy')
     network.add_argument('url')
     args = parser.parse_args()
@@ -393,6 +523,8 @@ def main():
         restore(args)
     elif args.command == 'mode':
         change_mode(args.mode)
+    elif args.command == 'backup-location':
+        change_backup_location(args.folder)
     elif args.command == 'download-proxy':
         if not (ROOT / '.nas-ai-profile').is_file():
             raise ValueError('手工部署目录请使用原网络配置流程')

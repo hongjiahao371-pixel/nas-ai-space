@@ -20,6 +20,10 @@ headers; the upstream MIT license applies to the vendored files.
 
 ## Runtime components and models
 
+The GoPro photo preview build uses [`gopro/gpr`](https://github.com/gopro/gpr) revision `446c736a38fb14f51343605c0780d347dc602f89`. The matching buildable source, build instructions, GoPro license, and Adobe DNG/XMP license notices are under [`third_party/gopro-gpr`](third_party/gopro-gpr/) and `/usr/local/share/nas-ai-space/gopro-gpr` in candidate images. The project does not redistribute the camera samples used for validation.
+
+Standalone LUT reference previews use [OpenColorIO](https://github.com/AcademySoftwareFoundation/OpenColorIO) 2.6.0 (BSD-3-Clause). The Python distribution includes its license. The [upstream QA files](https://github.com/AcademySoftwareFoundation/OpenColorIO/tree/22dd9c4faa0d1b7cfb3d64d1a6e9cb454acc6cfd/tests/data/files) used for compatibility checks are not bundled with NAS AI Space.
+
 The default Compose stack downloads or runs external components such as
 Ollama, Qdrant and Speaches. It also downloads the models selected in `.env`
 (by default Qwen3 Embedding, Qwen3-VL and faster-whisper). These artifacts are
@@ -64,7 +68,7 @@ USDZ image URLs for disposal. No external decoder CDN is used.
 
 - occt-import-js 0.0.23 and its OCCT dependency retain LGPL-2.1 and the upstream OCCT exception. Original notices and complete corresponding wrapper / OCCT source with build scripts are distributed under `app/static/vendor/cad/`, including `occt-corresponding-source.tar.gz`. The JavaScript Embind invoker modifications are provided as `occt-csp-invoker.js` under LGPL-2.1-or-later. WASM is unmodified. Compatible replacement builds can be installed in the same directory; reverse engineering for debugging those modifications is permitted.
 - web-ifc 0.0.81 is MPL-2.0. Unmodified JS / WASM, its license, and corresponding source archive `web-ifc-corresponding-source.tar.gz` are distributed in the same directory. Only the separate upstream test-fixture data corpus is omitted from that archive.
-- rhino3dm 8.4.0 and dxf-parser 1.1.2 are MIT licensed. Their original licenses are retained. Rhino JavaScript dynamic-function bindings are adapted to closures / Reflect.construct; the readable adapter is included as `rhino-csp-invoker.js`. Rhino WASM and dxf-parser are unmodified.
+- rhino3dm 8.4.0 and dxf-parser 1.1.2 are MIT licensed. Their original licenses are retained. Rhino JavaScript dynamic-function bindings are adapted to closures / Reflect.construct; the readable adapter is included as `rhino-csp-invoker.js`. Rhino WASM is unmodified. In the dxf-parser SPLINE entity reader, the local case for DXF group 41 retains the ordered control-point weights as an array. Additional changes retain DIMENSION extrusion and text style names and provide an optional callback before storing each parsed block. The local parser also passes the header to entity handlers and allows a callback to read attributes directly following their INSERT. An optional OBJECTS section reader and layer handles support layout ownership and per-viewport layer visibility.
 - Three.js r180 3DMLoader and EXRLoader retain the existing MIT license. Imports use local modules; 3DMLoader uses the application's loading manager for textures and rejects worker errors through its pending promises.
 
 Exact upstream revisions, package integrity, source links, modifications and rebuild / replacement instructions are recorded in [`app/static/vendor/cad/README.md`](app/static/vendor/cad/README.md), `packages.json` and `source-pins.json`. All decoders are served from the application origin, without a CDN. These component licenses apply to their respective files and do not replace the application's Apache-2.0 license.
@@ -78,3 +82,5 @@ Exact upstream revisions, package integrity, source links, modifications and reb
 - Scribus and libcdr-tools are distribution packages used as separate executables. Their GPL notices and component-specific copyright files remain under `/usr/share/doc/scribus*/copyright` and `/usr/share/doc/libcdr*/copyright`; their corresponding Debian source packages are available through the Debian source archive for the installed package versions. LibreOffice Draw is also installed under the existing LibreOffice component terms.
 
 Design previews are compatibility renderings, not proprietary vendor runtimes. Originals are preserved; external linked content is removed before IDML layout rendering. These components retain their own licenses.
+
+The CAD fill reader and geometry helpers in app/static/vendor/cad/dxf-hatch come from [dxf-viewer](https://github.com/vagran/dxf-viewer/tree/8faf151086e2e1d116edee3f08d300c1c29d3160) under MPL-2.0. Its license and modified source are distributed in that directory.

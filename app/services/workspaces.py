@@ -1,21 +1,99 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
-from datetime import datetime, timezone
+import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.config import settings
 from app.database import Database, utc_now
 from app.security import token_digest
+from app.services.eagle_import import EagleAsset
+from app.services.project_colors import CURRENT_COVER, CURRENT_PALETTE
+from app.services.project_file_filters import ProjectFileFilters
 
 
 PROJECT_ROLES = {"owner", "manager", "editor", "reviewer", "viewer"}
 EDIT_ROLES = {"owner", "manager", "editor"}
 COMMENT_ROLES = {"owner", "manager", "editor", "reviewer"}
 MANAGE_ROLES = {"owner", "manager"}
+
+
+def share_expiry_utc(value: object) -> datetime | None:
+    """Only NULL and the legacy empty string mean unlimited. Never infer a NAS timezone."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?"
+        r"(?:Z|[+-][0-9]{2}:[0-5][0-9])", value,
+    ):
+        raise ValueError("分享过期时间需要明确时区")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise ValueError("分享过期时间无效") from None
+
+
+def share_expires_in_ms(value: object, now: datetime | None = None) -> int | None:
+    try:
+        deadline = share_expiry_utc(value)
+    except ValueError:
+        return 0
+    if deadline is None:
+        return None
+    remaining = deadline - (now or datetime.now(timezone.utc))
+    # Round positive fractions up so the last microsecond is still usable.
+    return max(0, (remaining + timedelta(microseconds=999)) // timedelta(milliseconds=1))
+
+
+def share_is_active(share: dict[str, Any] | None) -> bool:
+    return bool(share and share["enabled"] == 1 and share_expires_in_ms(share["expires_at"]) != 0)
+
+
+def _check_guest_write(connection: sqlite3.Connection, share: dict | None, fields: dict | None = None) -> None:
+    """Recheck guest rights inside the same write transaction, including slow uploads."""
+    if share is None:
+        return
+    row = connection.execute(
+        """SELECT s.enabled, s.expires_at, s.can_comment, o.options_json
+           FROM share_links s LEFT JOIN share_options o ON o.share_id=s.id
+           WHERE s.id=? AND s.token_hash=? AND s.project_id=?""",
+        (share["id"], share["token_hash"], share["project_id"]),
+    ).fetchone()
+    if not share_is_active(row):
+        raise ValueError("分享不存在、已关闭或已过期")
+    options = json.loads(row["options_json"] or "{}")
+    permitted = row["can_comment"] if fields is None else fields.keys() <= set(options.get("editable_fields", []))
+    if not permitted or options.get("permission_revision") != share["options"].get("permission_revision"):
+        raise ValueError("访客权限已变更，请刷新分享页面")
+
+
+def share_folder_paths(folders: dict) -> dict[int, str]:
+    """Build labels once per project. Only chains reaching a real root are valid."""
+    children: dict[int | None, list[int]] = {}
+    for fid, folder in folders.items():
+        children.setdefault(folder["parent_id"], []).append(fid)
+    # A stored name may itself contain " / ". Compare full paths before
+    # adding suffixes, so a parent's disambiguator never leaks into a child.
+    matches: dict[str, list[int]] = {}
+    stack = [(fid, "") for fid in children.get(None, ())]
+    while stack:
+        fid, prefix = stack.pop()
+        name = folders[fid]["name"]
+        path = f"{prefix} / {name}" if prefix else name
+        matches.setdefault(path, []).append(fid)
+        stack.extend((child, path) for child in children.get(fid, ()))
+    return {fid: f"{path} · #{fid}" if len(ids) > 1 else path
+            for path, ids in matches.items() for fid in ids}
+
+
+def share_folder_path(folders: dict, folder_id: int) -> str | None:
+    return share_folder_paths(folders).get(folder_id)
+
 
 def shared_versions(asset: dict[str, Any], share: dict[str, Any]) -> list[dict[str, Any]]:
     versions = asset["versions"]
@@ -25,6 +103,12 @@ def shared_versions(asset: dict[str, Any], share: dict[str, Any]) -> list[dict[s
     if not versions or share["can_view_versions"]:
         return versions
     return [next((version for version in versions if version["id"] == asset["cover_version_id"]), versions[0])]
+
+
+def _share_token_digest(token: str) -> str:
+    digest = token_digest(token)
+    # Older servers only match a plain hex digest. They cannot enforce a resolution cap.
+    return "v2:" + digest if token.startswith("v2.") else digest
 
 
 def normalize_project_tags(names: list[str]) -> dict[str, str]:
@@ -124,10 +208,27 @@ class WorkspaceService:
         return {"items": rows, "total": total, "limit": limit, "offset": offset}
 
     def set_visibility(self, project_id: int, all_members: bool) -> None:
-        self.database.execute(
-            """INSERT INTO project_nas_settings(project_id, all_members) VALUES (?, ?)
-               ON CONFLICT(project_id) DO UPDATE SET all_members=excluded.all_members""",
-            (project_id, int(all_members)),
+        with self.database.transaction() as connection:
+            if not all_members:
+                self._unassign_team_viewers(connection, project_id)
+            connection.execute(
+                """INSERT INTO project_nas_settings(project_id, all_members) VALUES (?, ?)
+                   ON CONFLICT(project_id) DO UPDATE SET all_members=excluded.all_members""",
+                (project_id, int(all_members)),
+            )
+
+    @staticmethod
+    def _unassign_team_viewers(connection, project_id: int) -> None:
+        # Called before switching off team access. Users with another access
+        # path keep their assignments. Editing unrelated NAS options is a no-op.
+        connection.execute(
+            """UPDATE assets SET assignee_id=NULL
+               WHERE project_id=:project AND assignee_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM project_nas_settings WHERE project_id=:project AND all_members=1)
+               AND EXISTS (SELECT 1 FROM users WHERE id=assets.assignee_id AND role='member')
+               AND NOT EXISTS (SELECT 1 FROM projects WHERE id=:project AND owner_id=assets.assignee_id)
+               AND NOT EXISTS (SELECT 1 FROM project_members WHERE project_id=:project AND user_id=assets.assignee_id)""",
+            {"project": project_id},
         )
 
     def nas_settings(self, project_id: int) -> dict[str, Any]:
@@ -136,32 +237,37 @@ class WorkspaceService:
             (project_id,),
         ) or {"all_members": 0, "exclude_ai": 0, "library_id": None, "directory": ""}
 
+    @staticmethod
+    def _project_library(connection, directory: Path) -> tuple[int, Path]:
+        """Reuse the closest enclosing library or register a new, non-overlapping root."""
+        libraries = connection.execute("SELECT id,path,enabled FROM libraries").fetchall()
+        candidates = [row for row in libraries if directory.is_relative_to(Path(row["path"]))]
+        if candidates:
+            picked = max(candidates, key=lambda row: len(Path(row["path"]).parts))
+            if not picked["enabled"]:
+                raise ValueError("所选目录的媒体库已停用")
+            return picked["id"], Path(picked["path"])
+        if any(Path(row["path"]).is_relative_to(directory) for row in libraries):
+            raise ValueError("请选中已有媒体库或它的子目录")
+        library_id = connection.execute(
+            "INSERT INTO libraries(name,path,created_at) VALUES(?,?,?)",
+            (directory.name or "项目目录", str(directory), utc_now()),
+        ).lastrowid
+        return library_id, directory
+
     def update_nas_settings(
         self, project_id: int, directory: Path | None, all_members: bool, exclude_ai: bool,
     ) -> int:
         relocated = 0
         with self.database.transaction() as connection:
+            if not all_members:
+                self._unassign_team_viewers(connection, project_id)
             previous = connection.execute(
                 "SELECT library_id,directory FROM project_nas_settings WHERE project_id=?", (project_id,),
             ).fetchone()
             library_id = None
             if directory is not None:
-                libraries = connection.execute("SELECT id,path,enabled FROM libraries").fetchall()
-                candidates = [row for row in libraries if directory.is_relative_to(Path(row["path"]))]
-                if candidates:
-                    picked = max(candidates, key=lambda row: len(Path(row["path"]).parts))
-                    if not picked["enabled"]:
-                        raise ValueError("所选目录的媒体库已停用")
-                    library_id = picked["id"]
-                    library_root = Path(picked["path"])
-                else:
-                    if any(Path(row["path"]).is_relative_to(directory) for row in libraries):
-                        raise ValueError("请选中已有媒体库或它的子目录")
-                    library_id = connection.execute(
-                        "INSERT INTO libraries(name,path,created_at) VALUES(?,?,?)",
-                        (directory.name or "项目目录", str(directory), utc_now()),
-                    ).lastrowid
-                    library_root = directory
+                library_id, library_root = self._project_library(connection, directory)
                 old = Path(previous["directory"]) if previous and previous["directory"] else None
                 if old and previous["library_id"] and old != directory and not old.exists():
                     prefix = str(old).rstrip("/") + "/"
@@ -240,7 +346,7 @@ class WorkspaceService:
         description: str,
         color: str,
         user_id: int | None,
-        *, all_members: bool = False,
+        *, all_members: bool = False, directory: Path | None = None, exclude_ai: bool = False,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.database.transaction() as connection:
@@ -250,8 +356,17 @@ class WorkspaceService:
                 (name.strip(), description.strip(), color, user_id, user_id, now, now),
             )
             project_id = int(cursor.lastrowid)
-            if all_members:
-                connection.execute("INSERT INTO project_nas_settings(project_id, all_members) VALUES (?, 1)", (project_id,))
+            if directory is not None or all_members or exclude_ai:
+                library_id = None
+                if directory is not None:
+                    if not directory.is_dir() or directory.resolve() != directory:
+                        raise ValueError("目录已变更，请重新选择项目目录")
+                    library_id, _ = self._project_library(connection, directory)
+                connection.execute(
+                    """INSERT INTO project_nas_settings(project_id,all_members,exclude_ai,library_id,directory)
+                       VALUES (?,?,?,?,?)""",
+                    (project_id, int(all_members), int(exclude_ai), library_id, str(directory) if directory else ""),
+                )
             if user_id is not None:
                 connection.execute(
                     """INSERT INTO project_members(project_id, user_id, role, created_at)
@@ -346,13 +461,28 @@ class WorkspaceService:
         )
 
     def remove_member(self, project_id: int, user_id: int) -> None:
-        project = self.database.fetchone("SELECT owner_id FROM projects WHERE id = ?", (project_id,))
-        if project and project["owner_id"] == user_id:
-            raise ValueError("不能移除项目所有者")
-        self.database.execute(
-            "DELETE FROM project_members WHERE project_id = ? AND user_id = ?",
-            (project_id, user_id),
-        )
+        with self.database.transaction() as connection:
+            grant = connection.execute(
+                """SELECT p.owner_id, ns.all_members, u.role AS system_role
+                   FROM projects p LEFT JOIN project_nas_settings ns ON ns.project_id=p.id
+                   JOIN users u ON u.id=? WHERE p.id=?""",
+                (user_id, project_id),
+            ).fetchone()
+            if not grant:
+                return
+            if grant["owner_id"] == user_id:
+                raise ValueError("不能移除项目所有者")
+            removed = connection.execute(
+                "DELETE FROM project_members WHERE project_id = ? AND user_id = ?",
+                (project_id, user_id),
+            ).rowcount
+            # Preserve assignments when another access path remains. Do not change
+            # asset timestamps or the membership of date-based smart folders.
+            if removed and not grant["all_members"] and grant["system_role"] == "member":
+                connection.execute(
+                    "UPDATE assets SET assignee_id=NULL WHERE project_id=? AND assignee_id=?",
+                    (project_id, user_id),
+                )
 
     def list_folders(self, project_id: int) -> list[dict[str, Any]]:
         return self.database.fetchall(
@@ -363,27 +493,23 @@ class WorkspaceService:
         )
 
     def create_folder(self, project_id: int, name: str, parent_id: int | None) -> dict[str, Any]:
-        if parent_id is not None:
-            parent = self.database.fetchone(
-                "SELECT id FROM project_folders WHERE id = ? AND project_id = ?",
-                (parent_id, project_id),
-            )
-            if not parent:
-                raise ValueError("上级文件夹不存在")
-        duplicate = self.database.fetchone(
-            """SELECT id FROM project_folders WHERE project_id = ? AND
-               ((parent_id = ?) OR (parent_id IS NULL AND ? IS NULL)) AND name = ? COLLATE NOCASE""",
-            (project_id, parent_id, parent_id, name.strip()),
-        )
-        if duplicate:
-            raise ValueError("同级文件夹名称已存在")
         now = utc_now()
-        folder_id = self.database.execute(
-            """INSERT INTO project_folders(project_id, parent_id, name, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (project_id, parent_id, name.strip(), now, now),
-        )
-        return self.database.fetchone("SELECT * FROM project_folders WHERE id = ?", (folder_id,)) or {}
+        name = name.strip()
+        with self.database.transaction() as connection:
+            if parent_id is not None and not connection.execute(
+                "SELECT id FROM project_folders WHERE id=? AND project_id=?", (parent_id, project_id)
+            ).fetchone():
+                raise ValueError("上级文件夹不存在")
+            if connection.execute(
+                "SELECT 1 FROM project_folders WHERE project_id=? AND parent_id IS ? AND name=? COLLATE NOCASE",
+                (project_id, parent_id, name),
+            ).fetchone():
+                raise ValueError("同级文件夹名称已存在")
+            folder_id = connection.execute(
+                """INSERT INTO project_folders(project_id, parent_id, name, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?)""", (project_id, parent_id, name, now, now),
+            ).lastrowid
+            return dict(connection.execute("SELECT * FROM project_folders WHERE id=?", (folder_id,)).fetchone())
 
     def delete_folder(self, project_id: int, folder_id: int) -> None:
         with self.database.transaction() as connection:
@@ -427,7 +553,7 @@ class WorkspaceService:
             placeholders = ",".join("?" for _ in keys)
             selection = (project_id, *sorted(keys))
             removed_in_use = connection.execute(
-                f"SELECT 1 FROM assets WHERE project_id = ? AND status NOT IN ({placeholders}) LIMIT 1",
+                f"SELECT 1 FROM assets WHERE project_id = ? AND status <> '' AND status NOT IN ({placeholders}) LIMIT 1",
                 selection,
             ).fetchone()
             if removed_in_use and not replacement:
@@ -441,7 +567,7 @@ class WorkspaceService:
             if replacement:
                 connection.execute(
                     f"""UPDATE assets SET status = ?, updated_at = ? WHERE project_id = ?
-                        AND status NOT IN ({placeholders})""",
+                        AND status <> '' AND status NOT IN ({placeholders})""",
                     (replacement, utc_now(), *selection),
                 )
         return self.list_statuses(project_id)
@@ -522,28 +648,116 @@ class WorkspaceService:
                 (project_id, file["id"]),
             ).fetchone():
                 return []
-            added = []
-            for path in dict.fromkeys(folder_paths or [()]):
-                parent = base_folder_id
-                for name in path:
-                    row = connection.execute(
-                        "SELECT id FROM project_folders WHERE project_id = ? AND parent_id IS ? AND name = ?",
-                        (project_id, parent, name),
-                    ).fetchone()
-                    parent = row["id"] if row else connection.execute(
-                        "INSERT INTO project_folders(project_id, parent_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                        (project_id, parent, name, now, now),
-                    ).lastrowid
-                asset_id = self._insert_asset(
-                    connection, project_id, file, parent, title, user_id, now,
-                    description=description, rating=rating, tags=normalized,
-                )
-                added.append(asset_id)
-                if colors:
-                    connection.execute(
-                        "INSERT INTO asset_palettes (asset_id, colors_json) VALUES (?, ?)", (asset_id, json.dumps(colors)),
-                    )
+            return self._insert_imported_asset(connection, project_id, file, user_id, title, now,
+                                               folder_paths or [()], {(): base_folder_id},
+                                               description, rating, normalized, colors)
+
+    @staticmethod
+    def _import_folder(connection, project_id, folders, path, now):
+        for length in range(1, len(path) + 1):
+            part = path[:length]
+            if part in folders:
+                continue
+            parent = folders[part[:-1]]
+            row = connection.execute(
+                "SELECT id FROM project_folders WHERE project_id=? AND parent_id IS ? AND name=?",
+                (project_id, parent, part[-1]),
+            ).fetchone()
+            folders[part] = row["id"] if row else connection.execute(
+                "INSERT INTO project_folders(project_id,parent_id,name,created_at,updated_at) VALUES (?,?,?,?,?)",
+                (project_id, parent, part[-1], now, now),
+            ).lastrowid
+        return folders[path]
+
+    def _insert_imported_asset(self, connection, project_id, file, user_id, title, now, paths,
+                               folders, description, rating, tags, colors):
+        added = []
+        for path in dict.fromkeys(paths):
+            folder_id = self._import_folder(connection, project_id, folders, path, now)
+            asset_id = self._insert_asset(connection, project_id, file, folder_id, title, user_id, now,
+                                          description=description, rating=rating, tags=tags)
+            if colors:
+                connection.execute("INSERT INTO asset_palettes(asset_id, colors_json) VALUES (?,?)",
+                                   (asset_id, json.dumps(colors)))
+            added.append(asset_id)
         return added
+
+    def import_eagle_package(
+        self, project_id: int, user_id: int | None, parent_id: int | None, source_key: str,
+        name: str, declared: list[tuple[str, ...]], items: list[tuple[dict, EagleAsset | None]],
+        cancelled: Callable[[], bool],
+    ) -> int:
+        if not items:
+            raise ValueError("Eagle 素材包中没有可导入的原件")
+        now = utc_now()
+        with self.database.transaction() as connection:
+            if user_id is not None:
+                user = self.database.get_user(user_id)
+                if not user or not user["enabled"] or self.access_role(
+                    project_id, user_id, user["role"] in {"admin", "owner"}
+                ) not in EDIT_ROLES:
+                    raise PermissionError("需要项目编辑权限")
+            if parent_id is not None and not connection.execute(
+                "SELECT id FROM project_folders WHERE id=? AND project_id=?", (parent_id, project_id),
+            ).fetchone():
+                raise ValueError("导入目标文件夹已移除")
+            existing = {row[0] for row in connection.execute(
+                """SELECT DISTINCT v.file_id FROM asset_versions v JOIN assets a ON a.id=v.asset_id
+                   WHERE a.project_id=? AND v.file_id IS NOT NULL""", (project_id,),
+            )}
+            owned = connection.execute(
+                """SELECT f.id, f.parent_id FROM project_eagle_imports e
+                   JOIN project_folders f ON f.id=e.folder_id WHERE e.project_id=? AND e.source_key=?""",
+                (project_id, source_key),
+            ).fetchone()
+            # Old imports put assets directly in the chosen folder. Leave that layout intact on retry.
+            legacy = not owned and any(file["id"] in existing for file, _ in items)
+            if all(file["id"] in existing for file, _ in items):
+                return 0
+            if owned:
+                if owned["parent_id"] != parent_id:
+                    raise ValueError("已导入的素材包文件夹已移动，请检查目标位置")
+                root = owned["id"]
+            elif legacy:
+                root = parent_id
+            else:
+                if connection.execute(
+                    "SELECT 1 FROM project_folders WHERE project_id=? AND parent_id IS ? AND name=? COLLATE NOCASE",
+                    (project_id, parent_id, name),
+                ).fetchone():
+                    raise ValueError("目标位置已有同名文件夹，请更换导入位置或给素材包改名")
+                root = connection.execute(
+                    "INSERT INTO project_folders(project_id,parent_id,name,created_at,updated_at) VALUES (?,?,?,?,?)",
+                    (project_id, parent_id, name, now, now),
+                ).lastrowid
+                connection.execute("INSERT INTO project_eagle_imports(project_id, source_key, folder_id) VALUES (?,?,?)",
+                                   (project_id, source_key, root))
+            folders = {(): root}
+            if not legacy:
+                roots = {path[0] for path in declared if path}
+                if len(roots) == 1:
+                    exported_root = roots.pop()
+                    if exported_root.casefold() == name.casefold():
+                        folders[(exported_root,)] = root
+                for path in declared:
+                    if cancelled():
+                        raise InterruptedError
+                    self._import_folder(connection, project_id, folders, path, now)
+            added = 0
+            for file, entry in items:
+                if cancelled():
+                    raise InterruptedError
+                if file["id"] in existing:
+                    continue
+                added += len(self._insert_imported_asset(
+                    connection, project_id, file, user_id, entry.title if entry else file["name"], now,
+                    entry.folder_paths if entry else [()], folders, entry.description if entry else "",
+                    entry.rating if entry else 0, normalize_project_tags(entry.tags) if entry else {},
+                    entry.colors if entry else None,
+                ))
+            if cancelled():
+                raise InterruptedError
+            return added
 
     def add_version(
         self,
@@ -552,12 +766,24 @@ class WorkspaceService:
         label: str,
         notes: str,
         user_id: int | None,
+        request_key: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.database.transaction() as connection:
             asset = connection.execute("SELECT project_id FROM assets WHERE id = ?", (asset_id,)).fetchone()
             if not asset:
                 raise ValueError("素材不存在")
+            if request_key:
+                payload = json.dumps([file["id"], label.strip(), notes.strip(), user_id])
+                payload_hash = hashlib.sha256(payload.encode()).digest()
+                saved = connection.execute(
+                    "SELECT version_id, payload_hash FROM asset_version_submissions WHERE asset_id = ? AND request_key = ?",
+                    (asset_id, request_key),
+                ).fetchone()
+                if saved:
+                    if saved["payload_hash"] != payload_hash:
+                        raise ValueError("上一次添加已完成，请在版本列表核对后再编辑或添加")
+                    return {**self.version(saved["version_id"]), "replayed": True}
             current = connection.execute(
                 "SELECT COALESCE(MAX(version_number), 0) AS number FROM asset_versions WHERE asset_id = ?",
                 (asset_id,),
@@ -580,6 +806,11 @@ class WorkspaceService:
                 ),
             )
             version_id = int(cursor.lastrowid)
+            if request_key:
+                connection.execute(
+                    "INSERT INTO asset_version_submissions(asset_id, request_key, payload_hash, version_id) VALUES (?, ?, ?, ?)",
+                    (asset_id, request_key, payload_hash, version_id),
+                )
             connection.execute(
                 "UPDATE assets SET cover_version_id = ?, updated_at = ? WHERE id = ?",
                 (version_id, now, asset_id),
@@ -618,12 +849,12 @@ class WorkspaceService:
                 if not alternative:
                     raise ValueError("请至少保留一个可用版本")
                 pinned = connection.execute(
-                    """SELECT 1 FROM share_links sl JOIN share_options so ON so.share_id = sl.id
-                       WHERE sl.asset_id = ? AND sl.enabled = 1 AND json_extract(so.options_json, '$.version_id') = ?
-                       AND (sl.expires_at IS NULL OR julianday(sl.expires_at) > julianday('now')) LIMIT 1""",
+                    """SELECT sl.expires_at FROM share_links sl JOIN share_options so ON so.share_id = sl.id
+                       WHERE sl.asset_id = ? AND sl.enabled = 1 AND json_extract(so.options_json, '$.version_id') = ?""",
                     (asset_id, version_id),
-                ).fetchone()
-                if pinned:
+                )
+                now = datetime.now(timezone.utc)
+                if any(share_expires_in_ms(row["expires_at"], now) != 0 for row in pinned):
                     raise ValueError("这个版本有生效中的交付链接，请先关闭链接")
                 connection.execute(
                     "UPDATE assets SET cover_version_id = ? WHERE id = ? AND cover_version_id = ?",
@@ -679,6 +910,9 @@ class WorkspaceService:
         include_tags: bool = False,
         asset_ids: list[int] | None = None,
         recursive_folder: bool = False,
+        folder_selection: tuple[list[int], list[int]] | None = None,
+        file_filters: ProjectFileFilters | None = None,
+        external_comments_only: bool = False,
     ) -> dict[str, Any]:
         clauses = ["a.project_id = ?"]
         params: list[Any] = [project_id]
@@ -687,18 +921,28 @@ class WorkspaceService:
                 return {"total": 0, "items": []}
             clauses.append(f"a.id IN ({','.join('?' for _ in asset_ids)})")
             params.extend(asset_ids)
-        if folder_id is not None:
-            if recursive_folder:
-                clauses.append("""a.folder_id IN (
-                    WITH RECURSIVE tree(id) AS (
-                        SELECT id FROM project_folders WHERE id = ? AND project_id = ?
-                        UNION SELECT f.id FROM project_folders f JOIN tree t ON f.parent_id = t.id WHERE f.project_id = ?
-                    ) SELECT id FROM tree
-                )""")
-                params.extend((folder_id, project_id, project_id))
-            else:
-                clauses.append("a.folder_id = ?")
-                params.append(folder_id)
+        if folder_id is not None and recursive_folder:
+            folder_selection = ([folder_id], [])
+        if folder_selection is not None:
+            roots, separate_assets = folder_selection
+            if not roots:
+                return {"total": 0, "items": []}
+            slots = ",".join("?" for _ in roots)
+            in_folders = f"""a.folder_id IN (
+                WITH RECURSIVE tree(id) AS (
+                    SELECT id FROM project_folders WHERE project_id = ? AND id IN ({slots})
+                    UNION SELECT f.id FROM project_folders f JOIN tree t ON f.parent_id = t.id WHERE f.project_id = ?
+                ) SELECT id FROM tree
+            )"""
+            params.extend([project_id, *roots, project_id])
+            if separate_assets:
+                slots = ",".join("?" for _ in separate_assets)
+                in_folders = f"({in_folders} OR a.id IN ({slots}))"
+                params.extend(separate_assets)
+            clauses.append(in_folders)
+        elif folder_id is not None:
+            clauses.append("a.folder_id = ?")
+            params.append(folder_id)
         if status:
             clauses.append("a.status = ?")
             params.append(status)
@@ -726,14 +970,14 @@ class WorkspaceService:
         if max_duration is not None:
             clauses.append(f"{duration_sql} <= ?")
             params.append(max_duration)
+        if file_filters is not None:
+            file_filters.normalized().apply(clauses, params, external_comments_only=external_comments_only)
         for key in normalize_project_tags(tags or []):
             clauses.append("EXISTS (SELECT 1 FROM project_asset_tags t WHERE t.asset_id = a.id AND t.tag_key = ?)")
             params.append(key)
         where = " AND ".join(clauses)
-        source = """FROM assets a
-                LEFT JOIN asset_versions av ON av.id = COALESCE(
-                  a.cover_version_id, (SELECT id FROM asset_versions WHERE asset_id = a.id AND archived_at IS NULL
-                                       ORDER BY version_number DESC LIMIT 1))
+        source = f"""FROM assets a
+                LEFT JOIN asset_versions av ON {CURRENT_COVER}
                 LEFT JOIN files f ON f.id = av.file_id"""
         order_by = "a.title COLLATE NOCASE, a.id" if sort == "name" else "a.updated_at DESC, a.id DESC"
         with self.database.connect() as connection:
@@ -768,11 +1012,39 @@ class WorkspaceService:
                     by_id[tag["asset_id"]]["tags"].append(tag["name"])
         return {"total": total, "items": rows}
 
+    def asset_creators(self, project_id: int) -> list[dict[str, Any]]:
+        return self.database.fetchall(
+            """SELECT DISTINCT COALESCE(a.created_by, 0) AS id,
+                   COALESCE(NULLIF(u.display_name, ''), u.username, '未署名') AS name
+               FROM assets a LEFT JOIN users u ON u.id = a.created_by
+               WHERE a.project_id = ? ORDER BY name, id""", (project_id,),
+        )
+
     def asset_status_counts(self, project_id: int) -> dict[str, int]:
         rows = self.database.fetchall(
             "SELECT status, COUNT(*) AS count FROM assets WHERE project_id = ? GROUP BY status", (project_id,),
         )
         return {row["status"]: row["count"] for row in rows}
+
+    def asset_tag_options(self, project_id: int, asset_id: int, query: str, after: str, limit: int) -> dict[str, Any]:
+        term = " ".join(query.split())
+        key = term.casefold()
+        with self.database.connect() as connection:
+            connection.execute("BEGIN")
+            assigned = [dict(row) for row in connection.execute(
+                "SELECT tag_key, name FROM project_asset_tags WHERE asset_id=? ORDER BY tag_key", (asset_id,),
+            )]
+            rows = [dict(row) for row in connection.execute(
+                """SELECT tag_key, name FROM project_tags WHERE project_id=? AND tag_key>?
+                   AND instr(tag_key, ?)>0 ORDER BY tag_key LIMIT ?""", (project_id, after, key, limit + 1),
+            )]
+            new_name = None
+            if term and len(term) <= 40 and "," not in term and "，" not in term:
+                if not connection.execute("SELECT 1 FROM project_tags WHERE project_id=? AND tag_key=?",
+                                          (project_id, key)).fetchone():
+                    new_name = term
+        return {"assigned": assigned, "items": rows[:limit], "new_name": new_name,
+                "next_cursor": rows[limit - 1]["tag_key"] if len(rows) > limit else None}
 
     def smart_folders(self, project_id: int) -> list[dict[str, Any]]:
         rows = self.database.fetchall(
@@ -784,16 +1056,25 @@ class WorkspaceService:
         row = self.database.fetchone(
             "SELECT filters_json FROM project_smart_folders WHERE project_id = ? AND id = ?", (project_id, folder_id),
         )
-        return json.loads(row["filters_json"]) if row else None
+        if not row:
+            return None
+        rules = json.loads(row["filters_json"])
+        media = {key: rules.pop(key) for key in ProjectFileFilters.model_fields if key in rules}
+        if media:
+            rules["file_filters"] = ProjectFileFilters.model_validate(media)
+        return rules
 
     def batch_update_assets(
         self, project_id: int, asset_ids: list[int], status: str | None, names: list[str],
-        *, remove_tags: list[str] | None = None, move: bool = False, folder_id: int | None = None,
+        *, rating: int | None = None, remove_tags: list[str] | None = None, move: bool = False,
+        folder_id: int | None = None,
     ) -> int:
         asset_ids = list(dict.fromkeys(asset_ids))
         tags = normalize_project_tags(names)
         removed = normalize_project_tags(remove_tags or [])
-        if not move and status is None and not tags and not removed:
+        if rating is not None and not 0 <= rating <= 5:
+            raise ValueError("评分必须在 0 到 5 之间")
+        if not move and status is None and rating is None and not tags and not removed:
             raise ValueError("请填写至少一项素材修改")
         if tags.keys() & removed.keys():
             raise ValueError("同一个标签不能同时添加和移除")
@@ -802,12 +1083,12 @@ class WorkspaceService:
         updated = 0
         with self.database.transaction() as connection:
             rows = connection.execute(
-                f"SELECT id, status, folder_id FROM assets WHERE project_id = ? AND id IN ({slots})",
+                f"SELECT id, status, rating, folder_id FROM assets WHERE project_id = ? AND id IN ({slots})",
                 [project_id, *asset_ids],
             ).fetchall()
             if len(rows) != len(asset_ids):
                 raise ValueError("部分素材已移除或不属于当前项目，请刷新后重选")
-            if status is not None and not connection.execute(
+            if status and not connection.execute(
                 "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project_id, status),
             ).fetchone():
                 raise ValueError("素材状态不存在")
@@ -828,10 +1109,11 @@ class WorkspaceService:
                 ).rowcount if removed else 0
                 target = status if status is not None else row["status"]
                 target_folder = folder_id if move else row["folder_id"]
-                if added or deleted or target != row["status"] or target_folder != row["folder_id"]:
+                target_rating = row["rating"] if rating is None else rating
+                if added or deleted or (target, target_rating, target_folder) != (row["status"], row["rating"], row["folder_id"]):
                     connection.execute(
-                        "UPDATE assets SET status = ?, folder_id = ?, updated_at = ? WHERE id = ?",
-                        (target, target_folder, now, asset_id),
+                        "UPDATE assets SET status = ?, rating = ?, folder_id = ?, updated_at = ? WHERE id = ?",
+                        (target, target_rating, target_folder, now, asset_id),
                     )
                     updated += 1
         return updated
@@ -869,8 +1151,15 @@ class WorkspaceService:
         for comment in comments:
             comment["drawing"] = self._loads(comment.pop("drawing_json", "[]"), [])
         asset["versions"] = versions
-        palette = self.database.fetchone("SELECT colors_json FROM asset_palettes WHERE asset_id = ?", (asset_id,))
-        asset["colors"] = self._loads(palette["colors_json"], []) if palette else []
+        # An Eagle import describes the asset; measured swatches follow the current cover.
+        palette = self.database.fetchone(f"""SELECT ap.colors_json AS imported, pc.palette_json AS measured
+            FROM assets a LEFT JOIN asset_palettes ap ON ap.asset_id = a.id
+            LEFT JOIN asset_versions av ON {CURRENT_COVER} LEFT JOIN files f ON f.id = av.file_id
+            LEFT JOIN file_colors pc ON {CURRENT_PALETTE} AND f.status <> 'missing'
+            WHERE a.id = ?""", (asset_id,)) or {}
+        asset["imported_colors"] = self._loads(palette.get("imported"), [])
+        asset["cover_colors"] = list(self._loads(palette.get("measured"), {}).values())
+        asset["colors"] = asset["imported_colors"] or asset["cover_colors"]
         asset["archived_versions"] = self.database.fetchall(
             """SELECT id, version_number, label, file_name, archived_at FROM asset_versions
                WHERE asset_id = ? AND archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC""",
@@ -885,7 +1174,7 @@ class WorkspaceService:
             return
         placeholders = ",".join("?" for _ in comment_ids)
         rows = self.database.fetchall(
-            f"""SELECT comment_id, name, original_name, mime, size_bytes, created_at
+            f"""SELECT comment_id, name, original_name, mime, size_bytes, created_at, upload_key AS upload_id
                 FROM comment_attachments WHERE comment_id IN ({placeholders})
                 ORDER BY created_at, name""",
             comment_ids,
@@ -903,18 +1192,32 @@ class WorkspaceService:
         original_name: str,
         mime: str,
         size_bytes: int,
+        upload_key: str | None = None,
+        content_hash: str | None = None,
+        *, guest_share: dict | None = None,
     ) -> dict[str, Any]:
-        row = self.database.fetchone(
-            "SELECT COUNT(*) AS count FROM comment_attachments WHERE comment_id = ?",
-            (comment_id,),
-        )
-        if row and int(row["count"]) >= settings.comment_attachment_max_per_comment:
-            raise ValueError(f"单条评论最多允许 {settings.comment_attachment_max_per_comment} 个附件")
-        self.database.execute(
-            """INSERT INTO comment_attachments(comment_id, name, original_name, mime, size_bytes, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (comment_id, name, original_name[:240], mime, int(size_bytes), utc_now()),
-        )
+        with self.database.transaction() as connection:
+            _check_guest_write(connection, guest_share)
+            if upload_key:
+                previous = connection.execute(
+                    """SELECT name, original_name, mime, size_bytes, content_hash FROM comment_attachments
+                       WHERE comment_id = ? AND upload_key = ?""", (comment_id, upload_key),
+                ).fetchone()
+                if previous:
+                    if previous["original_name"] != original_name[:240] or previous["content_hash"] != content_hash:
+                        raise ValueError("此上传记录已用于另一份附件")
+                    return {"comment_id": comment_id, "name": previous["name"], "original_name": original_name,
+                            "mime": previous["mime"], "size_bytes": previous["size_bytes"]}
+            count = connection.execute(
+                "SELECT COUNT(*) FROM comment_attachments WHERE comment_id = ?", (comment_id,),
+            ).fetchone()[0]
+            if count >= settings.comment_attachment_max_per_comment:
+                raise ValueError(f"单条评论最多允许 {settings.comment_attachment_max_per_comment} 个附件")
+            connection.execute(
+                """INSERT INTO comment_attachments(comment_id, name, original_name, mime, size_bytes,
+                                                   upload_key, content_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (comment_id, name, original_name[:240], mime, size_bytes, upload_key, content_hash, utc_now()),
+            )
         return {
             "comment_id": comment_id,
             "name": name,
@@ -940,56 +1243,56 @@ class WorkspaceService:
             connection.execute("DELETE FROM review_comments WHERE id = ?", (comment_id,))
             return [str(row["name"]) for row in rows]
 
-    def update_asset(self, asset_id: int, values: dict[str, Any]) -> dict[str, Any]:
+    def update_asset(self, asset_id: int, values: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
         allowed = {
             "title": str(values.get("title") or "").strip()[:240],
             "description": str(values.get("description") or "").strip()[:4000],
-            "status": str(values.get("status") or "draft")[:40],
+            "status": str(values.get("status", "draft"))[:40],
             "rating": max(0, min(5, int(values.get("rating") or 0))),
             "folder_id": int(values["folder_id"]) if values.get("folder_id") is not None else None,
             "assignee_id": int(values["assignee_id"]) if values.get("assignee_id") is not None else None,
         }
-        asset = self.database.fetchone("SELECT project_id FROM assets WHERE id = ?", (asset_id,))
-        if not asset:
-            raise ValueError("素材不存在")
-        if allowed["folder_id"] is not None and not self.database.fetchone(
-            "SELECT id FROM project_folders WHERE id = ? AND project_id = ?",
-            (allowed["folder_id"], asset["project_id"]),
-        ):
-            raise ValueError("项目文件夹不存在")
-        if not self.database.fetchone(
-            "SELECT id FROM project_statuses WHERE project_id = ? AND key = ?",
-            (asset["project_id"], allowed["status"]),
-        ):
-            raise ValueError("素材状态不存在")
-        self.database.execute(
-            """UPDATE assets SET title = ?, description = ?, status = ?, rating = ?,
-               folder_id = ?, assignee_id = ?, updated_at = ? WHERE id = ?""",
-            (
-                allowed["title"],
-                allowed["description"],
-                allowed["status"],
-                allowed["rating"],
-                allowed["folder_id"],
-                allowed["assignee_id"],
-                utc_now(),
-                asset_id,
-            ),
-        )
+        if partial:
+            allowed = {key: value for key, value in allowed.items() if key in values}
+            if not allowed or ("title" in allowed and not allowed["title"]):
+                raise ValueError("请填写需要修改的素材信息")
+
+        with self.database.transaction() as connection:
+            asset = connection.execute("SELECT project_id FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            if not asset:
+                raise ValueError("素材不存在")
+            project = asset["project_id"]
+            if allowed.get("folder_id") is not None and not connection.execute(
+                "SELECT 1 FROM project_folders WHERE id = ? AND project_id = ?", (allowed["folder_id"], project),
+            ).fetchone():
+                raise ValueError("项目文件夹不存在")
+            if allowed.get("status") and not connection.execute(
+                "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project, allowed["status"]),
+            ).fetchone():
+                raise ValueError("素材状态不存在")
+            if allowed.get("assignee_id") is not None and not connection.execute(
+                "SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?", (project, allowed["assignee_id"]),
+            ).fetchone():
+                raise ValueError("负责人不是项目成员")
+            columns = ", ".join(f"{key} = ?" for key in allowed)
+            connection.execute(f"UPDATE assets SET {columns}, updated_at = ? WHERE id = ?",
+                               (*allowed.values(), utc_now(), asset_id))
         return self.asset_detail(asset_id) or {}
 
     def delete_asset(self, asset_id: int) -> None:
         self.database.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
 
-    def edit_published_fields(self, project_id: int, asset_id: int, values: dict[str, Any]) -> None:
+    def edit_published_fields(self, project_id: int, asset_id: int, values: dict[str, Any],
+                              *, guest_share: dict | None = None) -> None:
         with self.database.transaction() as connection:
+            _check_guest_write(connection, guest_share, values)
             asset = connection.execute(
                 "SELECT description, status, rating FROM assets WHERE id = ? AND project_id = ?", (asset_id, project_id),
             ).fetchone()
             if not asset:
                 raise ValueError("素材已移出分享")
             changes = dict(asset) | values
-            if "status" in values and not connection.execute(
+            if values.get("status") and not connection.execute(
                 "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project_id, changes["status"]),
             ).fetchone():
                 raise ValueError("素材状态不存在")
@@ -1042,6 +1345,7 @@ class WorkspaceService:
         guest_name: str = "",
         review_session_id: int | None = None,
         parent_id: int | None = None,
+        *, guest_share: dict | None = None,
     ) -> dict[str, Any]:
         body = body.strip()
         if not body:
@@ -1061,6 +1365,7 @@ class WorkspaceService:
             raise ValueError("审阅会话不存在")
         now = utc_now()
         with self.database.transaction() as connection:
+            _check_guest_write(connection, guest_share)
             if parent_id is not None:
                 parent = connection.execute(
                     """SELECT version_id, review_session_id FROM review_comments
@@ -1081,34 +1386,20 @@ class WorkspaceService:
                 (asset_id, version_id, review_session_id, user_id, guest_name.strip()[:80], body, comment_type,
                  time_start, time_end, x, y, json.dumps(drawing[:200], ensure_ascii=False), visibility, now, now, parent_id),
             ).lastrowid
-        self.database.execute("UPDATE assets SET updated_at = ? WHERE id = ?", (now, asset_id))
-        self.database.execute(
-            "UPDATE projects SET updated_at = ? WHERE id = ?",
-            (now, asset["project_id"]),
-        )
-        if user_id is not None:
-            members = self.database.fetchall(
-                "SELECT user_id FROM project_members WHERE project_id = ? AND user_id != ?",
-                (asset["project_id"], user_id),
-            )
-            actor = self.database.fetchone("SELECT display_name FROM users WHERE id = ?", (user_id,))
-            actor_name = actor["display_name"] if actor else "成员"
-        else:
-            members = self.database.fetchall(
-                "SELECT user_id FROM project_members WHERE project_id = ?",
-                (asset["project_id"],),
-            )
-            actor_name = guest_name.strip()[:80] or "外部访客"
-        action = "回复了" if parent_id is not None else "评论了"
-        title = f"{actor_name} {action} {asset['title']}"
-        with self.database.transaction() as connection:
-            connection.executemany(
-                """INSERT INTO notifications(user_id, type, title, body, target_type, target_id, created_at)
-                   VALUES (?, 'review.comment', ?, ?, 'asset', ?, ?)""",
-                [
-                    (int(member["user_id"]), title, body.strip()[:240], str(asset_id), now)
-                    for member in members
-                ],
+            connection.execute("UPDATE assets SET updated_at = ? WHERE id = ?", (now, asset_id))
+            connection.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, asset["project_id"]))
+            if user_id is not None:
+                actor = connection.execute("SELECT display_name FROM users WHERE id = ?", (user_id,)).fetchone()
+                actor_name = actor["display_name"] if actor else "成员"
+            else:
+                actor_name = guest_name.strip()[:80] or "外部访客"
+            action = "回复了" if parent_id is not None else "评论了"
+            title = f"{actor_name} {action} {asset['title']}"
+            connection.execute(
+                """INSERT INTO notifications(user_id, type, title, body, target_type, target_id, comment_id, created_at)
+                   SELECT user_id, 'review.comment', ?, ?, 'asset', ?, ?, ?
+                   FROM project_members WHERE project_id = ? AND user_id IS NOT ?""",
+                (title, body[:240], str(asset_id), comment_id, now, asset["project_id"], user_id),
             )
         return self.comment(comment_id) or {}
 
@@ -1160,6 +1451,8 @@ class WorkspaceService:
         ):
             raise ValueError("分享素材不属于该项目")
         token = secrets.token_urlsafe(32)
+        if (options or {}).get("watermark_resolution"):
+            token = "v2." + token
         with self.database.transaction() as connection:
             pinned = (options or {}).get("version_id")
             if pinned is not None and not connection.execute(
@@ -1173,7 +1466,7 @@ class WorkspaceService:
                    created_by, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    project_id, asset_id, token_digest(token), name.strip(), access_code_hash, expires_at,
+                    project_id, asset_id, _share_token_digest(token), name.strip(), access_code_hash, expires_at,
                     int(can_download), int(can_comment), int(can_view_versions), watermark_text.strip()[:100],
                     brand_name.strip()[:100] or "NAS AI Space", user_id, utc_now(),
                 ),
@@ -1203,8 +1496,11 @@ class WorkspaceService:
                 return {"asset_ids": options.get("asset_ids", [])}
             case "folder":
                 return {"folder_id": options["folder_id"], "recursive_folder": True}
+            case "folders":
+                return {"folder_selection": (options.get("folder_ids", []), options.get("asset_ids", []))}
             case "smart":
-                return self.smart_folder(share["project_id"], options["smart_folder_id"]) or {"asset_ids": []}
+                rules = self.smart_folder(share["project_id"], options["smart_folder_id"])
+                return (rules | {"external_comments_only": True}) if rules else {"asset_ids": []}
         return {"asset_ids": []}
 
     def share_allows_asset(self, share: dict[str, Any], asset_id: int) -> bool:
@@ -1213,61 +1509,104 @@ class WorkspaceService:
             return False
         return bool(self.list_assets(share["project_id"], **(filters | {"asset_ids": [asset_id]}), limit=1)["total"])
 
-    def share(self, share_id: int) -> dict[str, Any] | None:
+    def share_allows_version(self, share: dict[str, Any], asset_id: int, version_id: int) -> bool:
+        """Recheck a ticket against the same active versions and ordering as shared_versions."""
+        pinned = share["options"].get("version_id")
+        if pinned is not None and pinned != version_id:
+            return False
+        # A current-only share follows cover changes. Old projects without a
+        # cover fall back to the first visible version in the reviewer's order.
+        current_only = pinned is None and not share["can_view_versions"]
+        row = self.database.fetchone(
+            """SELECT av.id FROM asset_versions av JOIN assets a ON a.id = av.asset_id
+               WHERE a.project_id = ? AND a.id = ? AND av.archived_at IS NULL
+                 AND (? OR av.id = ?)
+               ORDER BY (av.id = a.cover_version_id) DESC,
+                        COALESCE(av.sort_order, av.version_number) DESC, av.version_number DESC LIMIT 1""",
+            (share["project_id"], asset_id, current_only, version_id),
+        )
+        return bool(row and row["id"] == version_id)
+
+    def share(self, share_id: int, *, with_options: bool = False) -> dict[str, Any] | None:
         row = self.database.fetchone(
             """SELECT sl.id, sl.project_id, sl.asset_id, sl.name, sl.expires_at,
                sl.can_download, sl.can_comment, sl.can_view_versions, sl.watermark_text,
                sl.brand_name, sl.enabled, sl.created_by, sl.created_at, sl.last_access_at,
-               p.name AS project_name, a.title AS asset_title,
+               p.name AS project_name, a.title AS asset_title, so.options_json,
                CASE WHEN sl.access_code_hash != '' THEN 1 ELSE 0 END AS access_code_required
                FROM share_links sl JOIN projects p ON p.id = sl.project_id
+               LEFT JOIN share_options so ON so.share_id=sl.id
                LEFT JOIN assets a ON a.id = sl.asset_id WHERE sl.id = ?""",
             (share_id,),
         )
+        if row:
+            options = row.pop("options_json")
+            if with_options:
+                row["options"] = json.loads(options or "{}")
         return row
 
     def list_shares(self, project_id: int) -> list[dict[str, Any]]:
-        return self.database.fetchall(
+        rows = self.database.fetchall(
             """SELECT sl.id, sl.project_id, sl.asset_id, sl.name, sl.expires_at,
                sl.can_download, sl.can_comment, sl.can_view_versions, sl.watermark_text,
                sl.brand_name, sl.enabled, sl.created_by, sl.created_at, sl.last_access_at,
                a.title AS asset_title,
+               COALESCE(json_extract(so.options_json, '$.scope'), 'project') AS scope,
+               COALESCE(json_array_length(so.options_json, '$.folder_ids'), 0) AS folder_count,
+               COALESCE(json_array_length(so.options_json, '$.asset_ids'), 0) AS selected_asset_count,
+               pf.id AS scope_folder_id, sf.name AS smart_folder_name,
                COALESCE(json_extract(so.options_json, '$.cloud_quality'), '') AS cloud_quality,
+               COALESCE(json_extract(so.options_json, '$.file_watermark'), 0) AS file_watermark,
+               json_extract(so.options_json, '$.watermark_resolution') AS watermark_resolution,
                (SELECT count(*) FROM cloud_cache_links l JOIN cloud_cache_objects o USING(object_key)
                 WHERE l.share_id=sl.id AND o.ready=1 AND julianday(l.expires_at)>julianday('now')) AS cloud_ready,
                CASE WHEN sl.access_code_hash != '' THEN 1 ELSE 0 END AS access_code_required
                FROM share_links sl LEFT JOIN assets a ON a.id = sl.asset_id
                LEFT JOIN share_options so ON so.share_id = sl.id
+               LEFT JOIN project_folders pf ON pf.id=json_extract(so.options_json, '$.folder_id') AND pf.project_id=sl.project_id
+               LEFT JOIN project_smart_folders sf ON sf.id=json_extract(so.options_json, '$.smart_folder_id') AND sf.project_id=sl.project_id
                WHERE sl.project_id = ? ORDER BY sl.id DESC""",
             (project_id,),
         )
+        paths = {}
+        if any(row["scope_folder_id"] is not None for row in rows):
+            paths = share_folder_paths({item["id"]: item for item in self.database.fetchall(
+                "SELECT id,parent_id,name FROM project_folders WHERE project_id=?", (project_id,),
+            )})
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            folder_id = row.pop("scope_folder_id")
+            row["folder_name"] = paths.get(folder_id)
+            remaining = share_expires_in_ms(row["expires_at"], now)
+            row.update(expired=remaining == 0, active=row["enabled"] == 1 and remaining != 0, expires_in_ms=remaining)
+        return rows
 
     def share_by_token(self, token: str) -> dict[str, Any] | None:
+        # Read scope and protection in the same snapshot. A concurrent delete
+        # must never turn a disappearing options row into a whole-project link.
         row = self.database.fetchone(
             """SELECT sl.*, p.name AS project_name, p.description AS project_description,
-               a.title AS asset_title FROM share_links sl JOIN projects p ON p.id = sl.project_id
+               a.title AS asset_title, so.options_json FROM share_links sl JOIN projects p ON p.id = sl.project_id
+               LEFT JOIN share_options so ON so.share_id=sl.id
                LEFT JOIN assets a ON a.id = sl.asset_id
                WHERE sl.token_hash = ? AND sl.enabled = 1""",
-            (token_digest(token),),
+            (_share_token_digest(token),),
         )
-        if not row:
+        if not share_is_active(row):
             return None
-        if row.get("expires_at"):
-            try:
-                expires = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
-                if expires.astimezone(timezone.utc) <= datetime.now(timezone.utc):
-                    return None
-            except ValueError:
-                return None
-        row["options"] = self.share_options(row["id"])
+        row["options"] = json.loads(row.pop("options_json") or "{}")
         self.database.execute(
-            "UPDATE share_links SET last_access_at = ? WHERE id = ?",
-            (utc_now(), row["id"]),
+            "UPDATE share_links SET last_access_at = ? WHERE id = ? AND token_hash=? AND enabled=1",
+            (utc_now(), row["id"], row["token_hash"]),
         )
         return row
 
     def set_share_enabled(self, share_id: int, enabled: bool) -> None:
         with self.database.transaction() as connection:
+            if enabled:
+                row = connection.execute("SELECT expires_at FROM share_links WHERE id=?", (share_id,)).fetchone()
+                if not row or share_expires_in_ms(row["expires_at"]) == 0:
+                    raise ValueError("分享已过期或有效期无效，请新建分享链接")
             if enabled and connection.execute(
                 """SELECT 1 FROM share_options so JOIN asset_versions av
                    ON av.id = json_extract(so.options_json, '$.version_id')
@@ -1276,27 +1615,48 @@ class WorkspaceService:
                 raise ValueError("请先恢复链接指定的交付版本")
             connection.execute("UPDATE share_links SET enabled = ? WHERE id = ?", (int(enabled), share_id))
 
-    def list_notifications(self, user_id: int, limit: int = 100) -> list[dict[str, Any]]:
+    # The recipient is a historical fact, not a continuing grant. Apply current
+    # access before pagination, even to alerts created before comment_id existed.
+    _VISIBLE_NOTIFICATION = """
+        n.user_id = ? AND (
+            (n.target_type NOT IN ('asset', 'project') AND n.type <> 'review.comment' AND n.comment_id IS NULL)
+            OR EXISTS (
+                SELECT 1 FROM projects p
+                JOIN users u ON u.id = n.user_id
+                LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
+                LEFT JOIN project_nas_settings ns ON ns.project_id = p.id
+                WHERE p.id = CASE
+                    WHEN n.target_type = 'project' AND n.type <> 'review.comment' AND n.comment_id IS NULL
+                        THEN n.target_id
+                    WHEN n.target_type = 'asset' THEN (
+                        SELECT a.project_id FROM assets a
+                        LEFT JOIN review_comments rc ON rc.id = n.comment_id AND rc.asset_id = a.id
+                        LEFT JOIN asset_versions v ON v.id = rc.version_id AND v.asset_id = a.id
+                        WHERE a.id = n.target_id AND CAST(a.id AS TEXT) = n.target_id
+                          AND (n.comment_id IS NULL OR (rc.id IS NOT NULL AND
+                               (rc.version_id IS NULL OR (v.id IS NOT NULL AND v.archived_at IS NULL))))
+                    )
+                END
+                AND (u.role IN ('owner', 'admin') OR p.owner_id = u.id OR pm.user_id IS NOT NULL OR ns.all_members = 1)
+            )
+        )"""
+
+    def list_notifications(self, user_id: int, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         return self.database.fetchall(
-            "SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-            (user_id, max(1, min(500, limit))),
+            f"SELECT n.* FROM notifications n WHERE {self._VISIBLE_NOTIFICATION} ORDER BY n.id DESC LIMIT ? OFFSET ?",
+            (user_id, max(1, min(500, limit)), max(0, offset)),
         )
 
     def unread_notifications(self, user_id: int) -> int:
         row = self.database.fetchone(
-            "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND read_at IS NULL",
+            f"SELECT COUNT(*) AS count FROM notifications n WHERE {self._VISIBLE_NOTIFICATION} AND n.read_at IS NULL",
             (user_id,),
         )
         return int(row["count"]) if row else 0
 
     def read_notifications(self, user_id: int, notification_id: int | None = None) -> None:
+        query = f"UPDATE notifications AS n SET read_at = ? WHERE {self._VISIBLE_NOTIFICATION} AND n.read_at IS NULL"
         if notification_id is None:
-            self.database.execute(
-                "UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
-                (utc_now(), user_id),
-            )
+            self.database.execute(query, (utc_now(), user_id))
         else:
-            self.database.execute(
-                "UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ?",
-                (utc_now(), notification_id, user_id),
-            )
+            self.database.execute(query + " AND n.id = ?", (utc_now(), user_id, notification_id))

@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +21,14 @@ from app.services.extractors import (
 )
 from app.services.faces import analyze_people
 from app.services.hardware import detect_hardware, memory_runtime
+from app.services import project_colors
+from app.services.backup_schedule import BackupSchedule
+from app.services.recovery import create_database_backup, database_points
 from app.services.ingest import collect_project_inbox
 from app.services.local_ai import LocalAIClient
 from app.services.albums import analyze_events, analyze_places
 from app.services.organizer import analyze_duplicates, analyze_similar
-from app.services.proxy import generate_library_proxy, generate_look_preview, generate_proxy
+from app.services.proxy import generate_comment_video, generate_library_proxy, generate_look_preview, generate_proxy
 from app.services.productivity import ProductivityService
 from app.services.scanner import scan_library
 from app.services.share_cloud_cache import ShareCloudCache
@@ -51,6 +54,8 @@ class TaskManager:
         self.light_workers: list[asyncio.Task] = []
         self.scheduler: asyncio.Task | None = None
         self.maintenance: asyncio.Task | None = None
+        self.backup_scheduler: asyncio.Task | None = None
+        self.backup_changed = asyncio.Event()
         self.scan_locks: dict[int, asyncio.Lock] = {}
         self.stopping = False
         self.quiescing = False
@@ -100,21 +105,15 @@ class TaskManager:
         self.workers = [asyncio.create_task(self._worker(index, self.queue), name=f"task-worker-{index}") for index in range(count)]
         self.light_workers = [asyncio.create_task(self._worker(0, self.light_queue), name="task-light-worker")]
         self.scheduler = asyncio.create_task(self._auto_index_loop(), name="auto-index-scheduler")
+        self.backup_scheduler = asyncio.create_task(self._backup_loop(), name="backup-scheduler")
         self.maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance-scheduler")
 
     async def stop(self) -> None:
         self.stopping = True
-        if self.scheduler:
-            self.scheduler.cancel()
-        if self.maintenance:
-            self.maintenance.cancel()
-        for worker in [*self.workers, *self.light_workers]:
-            worker.cancel()
         tasks = [*self.workers, *self.light_workers]
-        if self.scheduler:
-            tasks.append(self.scheduler)
-        if self.maintenance:
-            tasks.append(self.maintenance)
+        tasks.extend(task for task in (self.scheduler, self.maintenance, self.backup_scheduler) if task is not None)
+        for task in tasks:
+            task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def submit(
@@ -157,8 +156,12 @@ class TaskManager:
             )
         if task_type == "index_files":
             return task_type, tuple(sorted({int(value) for value in payload.get("file_ids", [])}))
+        if task_type == "share_watermark_batch":
+            return task_type, payload["share_id"]
         if task_type == "share_watermark":
             return task_type, payload.get("share_id"), payload.get("version_id"), payload.get("key")
+        if task_type == "comment_video_preview":
+            return task_type, payload["comment_id"], payload["name"], payload["revision"]
         if task_type == "library_media_proxy":
             return task_type, payload.get("file_id"), payload.get("source_revision")
         if task_type == "office_preview":
@@ -169,7 +172,9 @@ class TaskManager:
         if task_type == "editing_proxy":
             return task_type, payload.get("version_id"), payload.get("profile"), payload.get("revision")
         if task_type == "share_cloud_cache":
-            return task_type, payload.get("share_id"), payload.get("revision", "")
+            return task_type, payload.get("share_id"), payload.get("revision", ""), payload.get("repair_version")
+        if task_type == "project_colors":
+            return task_type, payload.get("project_id"), bool(payload.get("retry")), payload.get("library_id"), payload.get("kind", "")
         if task_type == "project_nas_sync":
             return task_type, payload.get("project_id")
         return (task_type,)
@@ -218,6 +223,10 @@ class TaskManager:
                 task = self.database.get_task(task_id)
                 if not task or task["cancel_requested"]:
                     self.database.mark_task_cancelled(task_id)
+                    continue
+                # Cancelling a pending look and immediately retrying can leave
+                # two copies of its queue entry with the same task id.
+                if task["type"] == "generate_look_preview" and task["status"] != "pending":
                     continue
                 self.database.start_task(task_id)
                 task_started = True
@@ -272,6 +281,12 @@ class TaskManager:
                 elif task["type"] == "repair_index":
                     file_ids = self.database.repair_file_ids(int(task["payload"].get("limit") or 50))
                     message = await self._index_file_ids(task_id, file_ids)
+                elif task["type"] == "project_colors":
+                    message = await asyncio.to_thread(
+                        project_colors.prepare, self.database, self.settings, task["payload"],
+                        lambda value, text: self.database.update_task(task_id, value, text),
+                        lambda: self.stopping or self.database.is_task_cancelled(task_id),
+                    )
                 elif task["type"] == "analyze_duplicates":
                     result = await asyncio.to_thread(
                         analyze_duplicates, self.database, self.settings,
@@ -332,6 +347,13 @@ class TaskManager:
                         lambda: self.database.is_task_cancelled(task_id),
                     )
                     message = "剪辑代理已生成并完成媒体属性校验"
+                elif task["type"] == "comment_video_preview":
+                    payload = task["payload"]
+                    await asyncio.to_thread(
+                        generate_comment_video, self.settings, self.database, payload["comment_id"],
+                        payload["name"], payload["revision"], lambda: self.database.is_task_cancelled(task_id),
+                    )
+                    message = "评论视频播放预览已生成"
                 elif task["type"] == "library_media_proxy":
                     payload = task["payload"]
                     await asyncio.to_thread(
@@ -347,6 +369,7 @@ class TaskManager:
                         int(task["payload"]["version_id"]),
                         lambda value, text: self.database.update_task(task_id, value, text),
                         lambda: self.database.is_task_cancelled(task_id),
+                        task["payload"].get("source_revision"),
                     )
                     message = f"代理媒体已生成：版本 {result['version_id']}"
                 elif task["type"] == "generate_look_preview":
@@ -358,6 +381,8 @@ class TaskManager:
                         int(task["payload"]["lut_file_id"]),
                         lambda value, text: self.database.update_task(task_id, value, text),
                         lambda: self.database.is_task_cancelled(task_id),
+                        task["payload"].get("source_revision"),
+                        task["payload"].get("lut_revision"),
                     )
                     message = f"LUT 预览已生成：{result['look_name']}"
                 elif task["type"] == "share_cloud_cache":
@@ -366,10 +391,24 @@ class TaskManager:
                         lambda value, text: self.database.update_task(task_id, value, text),
                         lambda: self.database.is_task_cancelled(task_id),
                         str(task["payload"].get("revision") or ""),
+                        task["payload"].get("repair_version"),
                     )
                     message = f"云缓存已准备 {result['ready']} 个视频"
                     if result["missing"]:
-                        message += f"，{result['missing']} 个视频需要先生成代理"
+                        message += f"，{result['missing']} 个视频未缓存，请检查原件、空间和分享范围后刷新"
+                elif task["type"] == "share_watermark_batch":
+                    from app.services.watermark_delivery import plan_batch
+
+                    copies, following = await asyncio.to_thread(plan_batch, self.database, self.settings, task["payload"])
+                    # Render each bounded page before scheduling the next. Existing
+                    # customer requests for the same recipe join these tasks.
+                    for copy in copies:
+                        if self.database.is_task_cancelled(task_id):
+                            raise InterruptedError
+                        await self.submit_unique("share_watermark", copy, priority=4, user_id=task.get("user_id"))
+                    if following and not self.database.is_task_cancelled(task_id):
+                        await self.submit("share_watermark_batch", following, priority=3, user_id=task.get("user_id"))
+                    message = f"已安排 {len(copies)} 个文件水印任务"
                 elif task["type"] == "share_watermark":
                     from app.services.share_watermarks import prepare_share_watermark
 
@@ -377,6 +416,7 @@ class TaskManager:
                     await asyncio.to_thread(
                         prepare_share_watermark, self.database, self.settings,
                         int(payload["share_id"]), int(payload["version_id"]), payload["key"],
+                        lambda: self.database.is_task_cancelled(task_id),
                     )
                     message = "带水印的分享文件已准备"
                 elif task["type"] == "collect_project_inbox":
@@ -1010,6 +1050,98 @@ class TaskManager:
     def maintenance_status(self) -> dict[str, Any]:
         return dict(self.maintenance_state)
 
+    def backup_schedule(self) -> BackupSchedule:
+        return BackupSchedule.model_validate(self.database.get_setting('backup_schedule', {}))
+
+    def backup_schedule_status(self):
+        plan = self.backup_schedule()
+        upcoming = plan.next_after(datetime.now(timezone.utc))
+        return {'plan': plan.model_dump(), 'next_at': upcoming.isoformat() if upcoming else None,
+                'installation_enabled': self.settings.automatic_backup_enabled,
+                'installation_interval_hours': self.settings.automatic_backup_interval_hours,
+                'last_run': self.database.get_setting('backup_schedule_last_run', {}),
+                'error': self.maintenance_state.get('backup_error', '')}
+
+    def _due_backups(self, slot):
+        interval = self.settings.automatic_backup_interval_hours * 3600
+        points = database_points(self.settings.data_dir / 'backups')
+        bundles = self.recovery.list() if self.settings.multimodal_enabled else []
+        if slot is None:
+            db_due = not points or time.time() - points[0]['mtime'] >= interval
+            media_due = not bundles or bundles[0]['age_seconds'] >= interval
+        else:
+            key = slot.isoformat()
+            done = self.database.get_setting('backup_schedule_last_run', {})
+            def covered(kind, items):
+                if done.get(kind, {}).get('slot') == key:
+                    return True
+                # An already-published snapshot also covers a process exit before progress was recorded.
+                return any(slot.timestamp() <= p['mtime'] < slot.timestamp() + 60 for p in items)
+            db_due = not covered('database', points)
+            media_due = not covered('recovery', bundles)
+        return db_due, self.settings.multimodal_enabled and media_due
+
+    def _record_backup(self, kind, point, slot):
+        done = self.database.get_setting('backup_schedule_last_run', {})
+        done[kind] = {'name': point['name'], 'slot': slot.isoformat() if slot else None,
+                      'created_at': utc_now()}
+        self.database.set_setting('backup_schedule_last_run', done)
+        self.maintenance_state['last_backup' if kind == 'database' else 'last_recovery'] = point['name']
+
+    async def _run_automatic_backup(self, plan):
+        if plan.mode == 'off' or plan.mode == 'installation' and not self.settings.automatic_backup_enabled:
+            return
+        slot = plan.slot_at(datetime.now(timezone.utc))
+        if plan.mode == 'calendar' and slot is None:
+            return
+        if not any(await asyncio.to_thread(self._due_backups, slot)):
+            return
+        async with self.quiesce():
+            if self.backup_schedule() != plan:
+                return
+            if slot:
+                ready = datetime.now(timezone.utc).astimezone(slot.tzinfo)
+                if (ready.date() != slot.date() or ready.fold or
+                        plan.repeat_minutes and ready.strftime('%H:%M') > plan.end):
+                    return
+            db_due, media_due = await asyncio.to_thread(self._due_backups, slot)
+            if db_due:
+                point = await asyncio.to_thread(create_database_backup, self.database, self.settings)
+                self._record_backup('database', point, slot)
+                self.database.audit('backup.automatic', 'system', target_type='backup',
+                                    target_id=point['name'], detail={'bytes': point['bytes']})
+            if media_due:
+                result = await asyncio.to_thread(self.recovery.create)
+                self._record_backup('recovery', result, slot)
+                self.external_notifications.enqueue('backup:'+result['name'], 'backup.completed',
+                    '完整索引备份已完成', '元数据及双索引恢复包已校验')
+            self.maintenance_state['backup_error'] = ''
+
+    async def _backup_loop(self):
+        plan = self.backup_schedule()
+        delay = 0 if plan.mode == 'calendar' else 60
+        while not self.stopping:
+            if delay:
+                try:
+                    await asyncio.wait_for(self.backup_changed.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
+            self.backup_changed.clear()
+            try:
+                plan = self.backup_schedule()
+                await self._run_automatic_backup(plan)
+                delay = 3600
+                if plan.mode == 'calendar':
+                    now = datetime.now(timezone.utc)
+                    upcoming = plan.next_after(now)
+                    if upcoming:
+                        # Sleep until a due time or a settings change; recheck the wall clock at least hourly.
+                        delay = min(delay, max(0.05, upcoming.timestamp() - now.timestamp() + 0.05))
+            except Exception as exc:
+                self.maintenance_state['backup_error'] = f'{type(exc).__name__}: {exc}'[:1000]
+                logger.exception('Automatic backup failed')
+                delay = 15 if plan.mode == 'calendar' else 3600
+
     async def _maintenance_loop(self) -> None:
         await asyncio.sleep(60)
         while not self.stopping:
@@ -1020,49 +1152,6 @@ class TaskManager:
                     self.settings.task_retention_days,
                 )
                 self.maintenance_state["last_pruned"] = pruned
-                if self.settings.automatic_backup_enabled:
-                    backup_directory = self.settings.data_dir / "backups"
-                    backup_directory.mkdir(parents=True, exist_ok=True)
-                    backups = sorted(
-                        backup_directory.glob("nas-ai-space-*.db"),
-                        key=lambda path: path.stat().st_mtime,
-                        reverse=True,
-                    )
-                    latest_age = time.time() - backups[0].stat().st_mtime if backups else float("inf")
-                    interval = self.settings.automatic_backup_interval_hours * 3600
-                    if latest_age >= interval:
-                        filename = f"nas-ai-space-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
-                        destination = backup_directory / filename
-                        await asyncio.to_thread(self.database.backup, destination)
-                        backups = sorted(
-                            backup_directory.glob("nas-ai-space-*.db"),
-                            key=lambda path: path.stat().st_mtime,
-                            reverse=True,
-                        )
-                        for path in backups[self.settings.automatic_backup_retention:]:
-                            path.unlink(missing_ok=True)
-                            path.with_suffix(path.suffix + ".verified").unlink(missing_ok=True)
-                        self.database.audit(
-                            "backup.automatic",
-                            "system",
-                            target_type="backup",
-                            target_id=filename,
-                            detail={"bytes": destination.stat().st_size},
-                        )
-                        self.maintenance_state["last_backup"] = filename
-                if self.settings.automatic_backup_enabled and self.settings.multimodal_enabled:
-                    bundles=self.recovery.list()
-                    interval=self.settings.automatic_backup_interval_hours*3600
-                    if not bundles or bundles[0]['age_seconds']>=interval:
-                        result=None
-                        async with self.quiesce():
-                            # Another manual/automatic capture may finish while this caller waits.
-                            current=self.recovery.list()
-                            if not current or current[0]['age_seconds']>=interval:
-                                result=await asyncio.to_thread(self.recovery.create)
-                        if result:
-                            self.maintenance_state['last_recovery']=result['name']
-                            self.external_notifications.enqueue('backup:'+result['name'],'backup.completed','完整索引备份已完成','元数据及双索引恢复包已校验')
                 if self.settings.multimodal_enabled:
                     mm=self.recovery.multimodal.status()
                     if mm.get('total_media') and not mm.get('pending_files'):
@@ -1112,6 +1201,14 @@ class TaskManager:
         if self.database.active_task_count() > 0:
             return update("busy", "已有后台任务运行")
         if not (pending_count or repair_count or caption_count):
+            if resource["mode"] == "ready":
+                scope = {"library_id": policy["library_id"], "kind": policy["kind"]}
+                project = project_colors.scheduled_project(self.database, **scope)
+                if project:
+                    task_id, _ = await self.submit_unique("project_colors", {
+                        **project, **scope, "limit": policy["batch_size"],
+                    }, priority=1)
+                    return update("submitted", "正在补充项目素材颜色", last_task_id=task_id)
             return update("idle", "没有待处理项目")
 
         if repair_count or pending_count:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import stat
 import tempfile
@@ -88,17 +89,20 @@ def project_eagle_source(database: Database, settings: Settings, version_id: int
 
 def _extract_packages(inbox: Path, maximum_bytes: int, cancelled: Callable[[], bool]) -> set[Path]:
     extracted: set[Path] = set()
-    for package in inbox.rglob("*"):
-        if not package.is_file() or package.suffix.lower() not in {".zip", ".eaglepack"}:
-            continue
-        if not zipfile.is_zipfile(package):
-            continue
-        destination = package.with_name(f"{package.stem}-import")
-        if destination.is_dir():
+    for parent, directories, filenames in os.walk(inbox):
+        # An archive stored as an Eagle item is itself an original. Do not collect its contents.
+        eagle_outputs = {f"{Path(name).stem}-import" for name in filenames if name.lower().endswith(".eaglepack")}
+        directories[:] = [name for name in directories if name not in eagle_outputs]
+        for name in filenames:
+            package = Path(parent) / name
+            if package.suffix.lower() not in {".zip", ".eaglepack"} or not zipfile.is_zipfile(package):
+                continue
+            destination = package.with_name(f"{package.stem}-import")
+            if not destination.is_dir():
+                _extract_package(package, destination, maximum_bytes, cancelled)
+                if package.suffix.lower() == ".zip" and destination.name not in eagle_outputs:
+                    directories.append(destination.name)
             extracted.add(package.resolve())
-            continue
-        _extract_package(package, destination, maximum_bytes, cancelled)
-        extracted.add(package.resolve())
     return extracted
 
 
@@ -134,7 +138,7 @@ def collect_project_inbox(
         if not destination.is_dir():
             _extract_package(source, destination, settings.max_upload_bytes, cancelled)
         extracted_packages = {source}
-        eagle_directories = [destination]
+        eagle_packages = {destination: source}
     else:
         if eagle_upload:
             if len(eagle_upload) != 32 or any(char not in "0123456789abcdef" for char in eagle_upload):
@@ -145,15 +149,11 @@ def collect_project_inbox(
         else:
             inbox = project_inbox(settings, project_id)
         extracted_packages = _extract_packages(inbox, settings.max_upload_bytes, cancelled)
-        eagle_directories = [archive.with_name(f"{archive.stem}-import") for archive in extracted_packages
-                            if archive.suffix.lower() == ".eaglepack"]
-    metadata = {}
+        eagle_packages = {archive.with_name(f"{archive.stem}-import"): archive for archive in extracted_packages
+                          if archive.suffix.lower() == ".eaglepack"}
+    if eagle_upload and not eagle_packages:
+        raise ValueError("待导入的 Eagle 素材包无法读取")
     excluded = set(extracted_packages)
-    for directory in eagle_directories:
-        entries, sidecars = read_eagle_export(directory)
-        metadata.update(entries)
-        excluded.update(sidecars)
-        excluded.update(path for path, entry in entries.items() if entry is None)
     library = database.fetchone("SELECT * FROM libraries WHERE path = ?", (str(settings.upload_root),))
     if not library:
         raise ValueError("上传空间媒体库不存在")
@@ -170,40 +170,44 @@ def collect_project_inbox(
         current, _, current_revision = project_eagle_source(database, settings, eagle_version_id, user_id)
         if current != version or current_revision != source_revision:
             raise ValueError("解析期间素材位置或版本已变化，请重新选择")
-    prefix = str(inbox) + "/"
-    files = database.fetchall(
-        """SELECT * FROM files WHERE library_id = ? AND substr(path, 1, length(?)) = ?
-           ORDER BY relative_path COLLATE NOCASE LIMIT 10000""",
-        (library["id"], prefix, prefix),
-    )
-    existing_rows = database.fetchall(
-        """SELECT DISTINCT av.file_id FROM asset_versions av JOIN assets a ON a.id = av.asset_id
-           WHERE a.project_id = ? AND av.file_id IS NOT NULL""",
-        (project_id,),
-    )
-    existing = {int(row["file_id"]) for row in existing_rows}
     workspaces = WorkspaceService(database)
     added = 0
-    for index, file in enumerate(files):
-        if cancelled():
-            raise InterruptedError
-        file_id = int(file["id"])
-        source = Path(file["path"]).resolve()
-        if source in excluded:
-            continue
-        if file_id not in existing:
-            entry = metadata.get(source)
-            if entry:
-                added += len(workspaces.import_asset(
-                    project_id, file, user_id, entry.title, folder_paths=entry.folder_paths,
-                    description=entry.description, rating=entry.rating, tags=entry.tags,
-                    colors=entry.colors, base_folder_id=folder_id,
-                ))
-            else:
-                added += len(workspaces.import_asset(project_id, file, user_id, str(file["name"]), base_folder_id=folder_id))
-            existing.add(file_id)
-        if index and index % 100 == 0:
-            progress(0.25 + 0.15 * index / max(1, len(files)), f"已整理 {index:,} 个入库文件")
+    package_files = []
+    for directory, package in sorted(eagle_packages.items()):
+        entries, sidecars, declared = read_eagle_export(directory)
+        excluded.update(sidecars)
+        excluded.update(path for path, entry in entries.items() if entry is None)
+        prefix = str(directory) + "/"
+        rows = database.fetchall(
+            """SELECT * FROM files WHERE library_id=? AND status<>'missing' AND substr(path, 1, length(?))=?
+               ORDER BY relative_path COLLATE NOCASE""", (library["id"], prefix, prefix),
+        )
+        items = [(file, entries.get(Path(file["path"]))) for file in rows if Path(file["path"]) not in excluded]
+        added += workspaces.import_eagle_package(
+            project_id, user_id, folder_id, directory.relative_to(settings.upload_root).as_posix(),
+            package.stem.strip()[:120] or "Eagle", declared, items, cancelled,
+        )
+        package_files.extend(rows)
+    files = package_files
+    if eagle_version_id is None and eagle_upload is None:
+        prefix = str(inbox) + "/"
+        ordinary = database.fetchall(
+            """SELECT * FROM files WHERE library_id=? AND substr(path, 1, length(?))=?
+               ORDER BY relative_path COLLATE NOCASE LIMIT 10000""", (library["id"], prefix, prefix),
+        )
+        handled = {file["id"] for file in package_files}
+        existing = {row["file_id"] for row in database.fetchall(
+            """SELECT DISTINCT av.file_id FROM asset_versions av JOIN assets a ON a.id=av.asset_id
+               WHERE a.project_id=? AND av.file_id IS NOT NULL""", (project_id,),
+        )}
+        for file in ordinary:
+            if cancelled():
+                raise InterruptedError
+            if file["id"] in handled or Path(file["path"]) in excluded:
+                continue
+            files.append(file)
+            if file["id"] not in existing:
+                added += len(workspaces.import_asset(project_id, file, user_id, file["name"], base_folder_id=folder_id))
     pending_ids = [
         int(file["id"])
         for file in files

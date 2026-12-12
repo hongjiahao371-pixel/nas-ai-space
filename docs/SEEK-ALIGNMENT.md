@@ -1,21 +1,67 @@
 # Seek 功能对照
 
-核对日期为 2026-12-02。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.2 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
+本表最近一次补充核对为 2026-12-12。正式 NAS 运行 v1.14.5，网页采集扩展 0.8.2 单独交付。各项已测格式、设备和账号范围见下表及版本验收记录。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| [访客字段权限](https://help.fnnas.com/articles/v1/seek/seek-share) | 原链接可修改评论、下载和五个字段的权限。描述、评级、状态可授权编辑 | 两个浏览器实测收回权限、重新开放和旧表单拦截。关闭下载仍可播放。[记录](ACCEPTANCE-visitor-permissions.md) |
+| 项目审阅原片关联 | 导出 Premiere XML 或 FCPXML 时可在本机匹配不同子目录中的同名原片 | Chromium、Firefox 逐条回读通过。桌面剪辑软件导入仍待验证。[使用与验收](ACCEPTANCE-editor-relink.md) |
+| [版本与交付](https://help.fnnas.com/articles/v1/seek/seek-add-version) | 仅当前版的链接换版后重查旧预览、下载和附件。到期响应不重新显示内容，永久删除回收本地水印副本 | 已覆盖指定版与历史授权、跨版本意见、迟到的请求及在途任务。[记录](ACCEPTANCE-project-workflow.md#换版和延迟响应复测) |
+| [DNxHD 预览](https://fnnas.com/seek/features/file-management) | MOV、MXF 和裸码流自动转成 H.264 预览，逐帧往返用帧号定位 | FFmpeg 合成三组样片，实测浏览器播放、评论和原件一致性。[记录](ACCEPTANCE-project-workflow.md#换版和延迟响应复测) |
+| [项目目录](https://help.fnnas.com/articles/v1/seek/seek-authorization) | 管理员建项目时直接选已授权目录，支持虚拟项目，项目文件夹显示完整层级 | 102 个目录翻页、选中后断开、同步与同名客户目录隔离均已测。[记录](ACCEPTANCE-project-workflow.md) |
+| [分享链接与二维码](https://help.fnnas.com/articles/v1/seek/seek-share) | 可核对范围与权限、改名、调整布局和排序、访客预览、关闭后删除 | 重做二维码须提供原链接。预览使用当前站点，异地连通性须另验。[记录](ACCEPTANCE-project-workflow.md) |
+| [资产水印](https://help.fnnas.com/articles/v1/seek/seek-asset-watermark) | 已启用文件水印的有效分享可调整文字和位置，自动重做副本与云缓存 | 已核对真实画面、凭证失效和另一条复用链接。不能收回已下载文件。[记录](ACCEPTANCE-project-workflow.md) |
+| [审阅](https://fnnas.com/seek)和[意见打印](https://help.fnnas.com/articles/v1/seek/seek-comment-import) | 访客逐帧核对、按时间定位外部意见。团队按筛选预览和打印 | 25 和 29.97 fps 视频、9 份打印 PDF 已测。帧率未知时提示估算。[记录](ACCEPTANCE-project-workflow.md) |
+| [客户链接到期](https://help.fnnas.com/articles/v1/seek/seek-share) | 服务器核对有效时间，页面自动更新，已过期不能重新启用 | 已测关闭与恢复、时钟偏差、旧凭证和窄屏。[记录](ACCEPTANCE-delivery-notifications.md) |
+| [项目权限](https://help.fnnas.com/articles/v1/seek/seek-project-permissions)和评论通知 | 列表、翻页、标已读和未读数都按当前授权过滤。新通知点击回到原评论版本和时间点 | 已测私有撤权、全员可见、管理员及新旧通知。旧通知无评论标识，仍按素材打开。[记录](ACCEPTANCE-delivery-notifications.md) |
+| 云端视频管理 | 列出当前私有存储下的缓存和引用，按视频核对、重传，清理无引用对象 | 本地私有 S3 服务和双浏览器验收。核对存在性与字节数，不校验内容哈希。[记录](ACCEPTANCE-cache-and-projects.md) |
+| 项目标签管理与成员权限 | 搜索、合并、改名和删除未使用标签。收回访问权时清除无权限的负责人 | 已验证智能文件夹规则、客户链接范围和两条项目可见性入口。[记录](ACCEPTANCE-cache-and-projects.md) |
+| [审阅导出](https://help.fnnas.com/articles/v1/seek/seek-comment-import) | 按当前版本、范围和状态同步画面标注、列表与导出 | 浏览器核对 CSV、提示词，以及 Chromium 的 EDL 文件。[记录](ACCEPTANCE-cache-and-projects.md) |
+| [云端缓存](https://help.fnnas.com/articles/v1/seek/seek-cloud-cache) | 保存分享后自动准备所选视频代理，支持 480p、720p、查看进度、重试，带印副本缺档时从带印视频补齐 | 自备私有 S3 兼容存储。两款浏览器已测签名播放、原链接换档和关闭分享。公网性能待验。[验收](ACCEPTANCE-cloud-auto-proxy.md) |
+| 文件水印交付 | 创建时预生成，按版本显示进度、失败原因和重试入口 | 首次访问前、权限、批量生成、视频、文档与云端播放已在独立服务验证。[验收](ACCEPTANCE-delivery-preparation.md) |
+| 品牌预览 | 保存前预览登录页、新链接和工作台。GIF 标识按首帧保存 | Chromium 已测取消、保存、旧链接与权限。[验收](ACCEPTANCE-delivery-preparation.md) |
+| 媒体库选片与版本 | 项目和修订选择器支持分页，回车只执行搜索 | 两款浏览器各遍历 1,013 个文件并切换新旧版本。[验收](ACCEPTANCE-delivery-preparation.md) |
+| LUT 应用与预览 | 候选版可按文件名、目录和媒体库搜索授权范围内的调色表 | Chromium 和 Firefox 已验证 55 份调色表分页、图片与视频套用、切换后保留播放位置。[逐项验收](ACCEPTANCE-lut-picker.md) |
+| 单素材分享与指定版本 | 创建客户链接时可在整个项目搜索或翻页，保留选定素材与交付版本 | 两种浏览器实测 217 项项目、同名文件和旧版交付；独立 v1.14.5 项目升级与回退后两条外链均指向原指定版。[逐项记录](ACCEPTANCE-share-asset-picker.md) |
+| 多文件夹组合分享 | 同一条客户链接可包含多个目录、子目录和单独选择的素材，可只交付目录 | Chromium 和 Firefox 在独立服务实测移入、移出、原件下载和链接关闭。交付列表会显示选择的范围。[逐项记录](ACCEPTANCE-folder-shares.md) |
+| 定时与增量备份 | 候选支持按执行日、时区、当天首次时间、间隔和结束时间备份，可沿用旧部署设置或单独关闭自动备份 | Chromium 和 Firefox 已按实际时钟连续备份并在时段结束后停止。同分钟重启无重复，索引离线恢复后可补齐当次双索引包。[计划设置](RECOVERY.md#设置每周备份计划) · [增量保存](RECOVERY.md#启用增量备份) |
+| 备份位置与容量 | 维护向导可在选择目标前查看当前盘与候选盘的可用和总容量，支持浏览、手填、换盘及切回 | 两个浏览器均在内置盘与外置盘实测，外置目录断开时提示不可读。[选盘操作](RECOVERY.md#将备份放到另一块盘) |
+| 选择备份恢复 | 候选可在低保留数量下恢复所选的旧数据库或完整索引包，维护向导支持查看全部保留点 | 原始素材仍需独立保护。[恢复说明](RECOVERY.md#从向导选择恢复点) |
+| 原生 PDF 客户交付 | 候选支持逐页品牌水印和文字水印，可选完整带印下载或仅逐页看图 | Chromium、Firefox、裁切旋转混排样稿和 71 页长稿已在隔离项目实测。[逐项验收](ACCEPTANCE-pdf-watermark.md) |
+| 水印视频交付分辨率 | 工作台可设默认值，单条客户链接可选 480p、720p 或 1080p，播放、下载和云缓存沿用画质上限 | 两款浏览器、横竖屏和旋转视频、私有对象存储与旧项目回退已在隔离环境实测。[逐项验收](ACCEPTANCE-watermark-resolution.md) |
+| 按原片起点导出剪辑意见 | 按版本自动沿用视频时间码和丢帧设置，支持单个下载与项目 ZIP | 两款浏览器、四种帧率与丢帧组合、旧索引和缺失时间码已在独立环境测试。[验收](ACCEPTANCE-review-source-timecode.md#按各版本原片时间码导出) |
+| 评论视频附件播放 | 两款浏览器可以直接观看和定位 ProRes MOV 附件，转码保留原件，团队和客户复用同一份预览 | 已在独立服务实测原片、声音、分享撤销、删除与旧版回退。[逐项记录](ACCEPTANCE-comment-video.md) |
+| 审阅意见附件补传 | 网络中断后在原评论继续传图和视频，自动核对已收到的附件，同一标签页刷新可重新选文件 | Chromium、Firefox、窄屏和旧项目回退通过隔离验收。[逐项记录](ACCEPTANCE-review-attachments.md) |
+| CAD 多页图纸 | 可在同一文件内切换模型空间和各张图纸，查看图签、缩放后的局部视图及按页冻结的图层 | 两款浏览器、三个入口、四页真实工程图与旧项目重启通过隔离验收。平行投影视口支持前后裁剪面，透视视口待支持。[布局验收](ACCEPTANCE-cad-layouts.md) · [深度裁剪验收](ACCEPTANCE-cad-depth.md) |
+| CAD 图签和块属性 | 读取每份图签的图号、固定值、多行说明及其位置，遵循图层和字段的显示设置 | 两款浏览器、三个入口及旧项目重启通过隔离实测。[逐项验收](ACCEPTANCE-cad-titleblocks.md) |
+| CAD 尺寸标注 | 显示图纸保存的数字、单位、公差、尺寸线和箭头，支持嵌套块及早期 DWG | 候选通过两款浏览器、三个入口及旧版项目重启实测。缺失标注绘图块时提示原因。[逐项验收](ACCEPTANCE-cad-dimensions.md) |
+| CAD 填充 | 预览常见填充区域、孔洞、曲边与内嵌线纹，支持 DXF 和 DWG | 实心与线纹在三个入口实测。九种预设渐变支持颜色、方向和偏移，另以带原始缩略图的 DWG 核对。[实心与线纹](ACCEPTANCE-cad-hatches.md) · [渐变验收](ACCEPTANCE-cad-gradients.md) |
+| CAD 图纸曲线 | 候选可绘制带权重圆弧、控制点样条，以及由拟合点定义的开放或闭合曲线，支持按图纸切线连接首尾 | 两款浏览器验证媒体库、项目和客户入口。闭合拟合测试覆盖一次及按弦长插值的三次曲线。[开放曲线验收](ACCEPTANCE-cad-splines.md) · [闭合曲线验收](ACCEPTANCE-cad-closed-fit.md) |
+| 卡片评分与状态 | 在网格和列表直接评分、改状态、清除状态，可筛选无状态素材 | 双浏览器、两个成员协作和客户分享通过独立实测。[验收记录](ACCEPTANCE-card-workflow.md) |
+| 素材详情项目标签 | 直接查看、搜索、连续选择、新建及移除，沿用本项目词库和成员权限 | 双浏览器、旧库升级、重启复用及客户可见范围通过隔离验收。[逐项记录](ACCEPTANCE-review-tags.md) |
+| 项目画面颜色 | 按当前图片或视频首帧的十二种色系筛选，可组合其他条件及分享智能文件夹 | 红蓝图片、透明图、绿色短视频、换版和客户范围通过隔离验收。[记录](ACCEPTANCE-project-colors.md) |
+| 项目专业筛选 | 候选新增格式、大小、创建人、创建及修改日期、描述和评论七类条件，可保存为智能文件夹、按账号固定并排列常用条件 | 两款浏览器通过跨页批量操作、日期边界、团队与客户不同可见范围验收。[逐项实测](ACCEPTANCE-project-file-filters.md) |
+| Premiere 审阅时间线原声 | 候选支持保留多个音轨、独立声道、立体声配对和音画起止位置 | 两款浏览器各验收九份 MOV，按导出文件回读 17 个声道。Premiere Pro 桌面导入待验证。[逐项实测](ACCEPTANCE-review-source-audio.md) |
+| 剪辑时间码与原片关联 | 候选支持保留原片起点和片尾帧数，并可填写剪辑电脑的原片目录 | 两种帧率和两款浏览器已验收，Premiere 和 Final Cut 桌面仍待验证。[逐项实测](ACCEPTANCE-review-source-timecode.md) |
+| 同后缀视频与源码、客户文本预览 | 集成候选支持区分 TS 传输流与 TypeScript，客户可直接阅读源码和字幕 | 七份样本通过两款浏览器的三个页面；正式 NAS 使用 v1.14.5。[逐项验收](ACCEPTANCE-source-preview.md) |
+| GoPro GPR 原片照片 | 候选服务从传感器解码 HERO5/6/7/9 和 Fusion 前后镜样片，按拍摄时间及原片定位归类 | 六张照片通过 x86-64 / ARM64 默认镜像解码、Chromium / Firefox 三入口及本机隔离相册测试；未部署至正式 NAS。[逐项验收](ACCEPTANCE-gopro-gpr.md) |
+| 调色表文件本身的预览 | 独立候选服务支持 Cube、3DL、Look 与 LUT 的原始／套用色卡对比 | 11 份文件实际打开，Chromium／Firefox 的三个入口及水印撤销均验收，未上线。[记录](ACCEPTANCE-lut-cards.md) |
 | 文件／文件夹／评论直达 | 新增团队链接，固定素材版本、评论与时间点；登录后恢复位置 | 复制链接、旧版本、已解决评论、回复、刷新与返回、无权限账户均实测。链接不授予权限，不携带登录令牌 |
+| 画面时间段审阅 | 客户可合并画笔、位置与毫秒起止时间，团队可直接定位 | 候选在 Chromium、Firefox 与模拟触屏验收。正式 NAS 保留 v1.14.5。[逐项结果](ACCEPTANCE-video-review-cues.md) |
 | 双版本对比 | 图片擦除对比；视频同步播放、暂停、定位、倍速、逐帧；左右版本可选 | Chromium 与 Firefox 实测；较短版本到结尾后两侧停止；右侧发声。不同帧率按相同秒数对照，不承诺两路解码帧锁定 |
 | 画笔审阅 | 团队和客户页面均可绘制、发布、重新显示 | 实测绘制过程即时显示、媒体坐标、黑边／窗口尺寸、时间点显隐；保留旧笔迹的舞台坐标解释。旧笔迹不会被自动重写 |
+| 项目引用 NAS 原件 | 候选版在扫描发现同名替换后，同时更新所有关联版本的播放预览 | WMA 与 AVI 从三个入口实际播放，核对时长、视频画面及原件。[逐项验收](ACCEPTANCE-linked-source-preview.md) |
+| OBJ 交互预览 | 候选支持点线面混合、顶点颜色、凹多边形、鼠标平移与双指缩放 | 11 个上游文件和自制样本在两款浏览器的三个入口验收。正式服务保留 v1.14.5。[逐项结果](ACCEPTANCE-obj-review.md) |
 | 专业模型与点云 | 新增 PCD、XYZ、VTK/VTP、AMF、DAE、MTL、USDA／文本 USD／USDA 内核 USDZ；扩充二进制及无三角面的 PLY | 17 组可重复生成样本实测，另测无效坐标和 USDC 错误提示。v1.10.0 已扩展至媒体库和客户交互预览；客户页同时打开一个模型 |
 | 特殊图片与字体 | 补齐字体、TIFF、JPEG 2000、图标等统一预览入口 | TTF、TTC、TIFF、JP2、ICO、ICNS、JPE、APNG 实测；TTC 显示首个字体。字体／TIFF 客户链接与撤销实测 |
 | 专业音频 | 自动准备浏览器兼容的立体声 AAC 预览，原件保持不变 | AIFF、AIF、AC3、DTS、MKA、WavPack、TTA 转码；OGA 直接播放。项目、客户外链、范围请求实测。其他已识别音频扩展名不等同于全部变体已验收 |
+| 音频播放与评论定位 | v1.14.5 隔离实例中，APE、AMR-NB、AIFC 和 WMA v2 在三个入口均可播放；候选版补上音频链接和客户评论定位 | 两种浏览器覆盖 24 个页面用例，另核对 8 条外链撤销及原件。[逐项验收](ACCEPTANCE-audio-review-cues.md) |
 | 批量管理与目录 | 分页、多条件筛选、框选、跨页选择、批量标签／状态／移动、智能文件夹、NAS 同步 | 已有，沿用 v1.8.0 的验收；本轮没有重复声称全流程重测 |
 | 项目协作与交付 | 自定义状态、版本管理、回复和解决、指定交付版本、二维码、品牌、水印、权限与链接失效 | 已有；新链接仍与客户分享分开，不扩大外部权限 |
 | 本地 AI 与搜索 | 文本／相似图片／视频画面搜索、语音、索引、排除目录 | 已有；准确率不能直接与 Seek 等同。本轮生产 24 次搜索／视频定位和完整文件下载已通过 |
-| 视频代理与云缓存 | 原有浏览器代理／云缓存外，新增 720p／1080p ProRes Proxy、ZIP、可写媒体库原片旁副本及缓存清理 | Seek 官方流程同样需要在剪辑软件手动关联。已核对帧率、帧数、时间码、音轨／声道；Resolve 两组实际关联和播放通过。只读媒体库用 ZIP／SMB；Premiere、Final Cut Pro 桌面未测 |
+| 视频代理与云缓存 | 原有浏览器代理／云缓存外，新增 720p／1080p ProRes Proxy、ZIP、可写媒体库原片旁副本及缓存清理 | Resolve 实测 25 fps、29.97 丢帧与三种旋转角度，原片离线后从代理读取画面。只读媒体库可下载 ZIP 后通过 SMB 解压，Premiere 和 Final Cut Pro 桌面待测。[方向与旧项目验收](ACCEPTANCE-editing-proxy-orientation.md) |
 | CAD／新增设计软件格式 | 新增 STEP／STP、IGES／IGS、BREP／BRP、3DM、IFC、DXF，JPEG XL 接入兼容预览 | CAD 两种浏览器实测；JPEG XL 在 NAS 原生运行时实际转换、项目／客户预览及链接撤销均通过。v1.11.1 已上线 DWG、CDR、IDML、INDD、BLEND 与二进制 USD；具体样本覆盖与限制见下文 |
 | 媒体库音视频预览及 VCD | 按文件内容区分 MPEG／RIFF-CDXA 视频和普通 DAT。媒体库详情自动准备浏览器播放预览 | 两类 VCD 和 AIFF 在媒体库、项目和客户链接中实测播放定位，见 [v1.14.5 验收](ACCEPTANCE-v1.14.5.md) |
 | 相机原生视频 | 尼康 Z 8 相机代理已在三个网页入口实测，Resolve 已直接渲染该 NEV；佳能 C70 的 CRM 已通过 LibRaw 逐帧生成网页代理 | Linux NEV 原生解码、其他 CRM 变体、BRAW、X-OCN 和部分 RED 仍待验收。[尼康实测](ACCEPTANCE-nikon-camera-proxy.md) · [佳能实测](ACCEPTANCE-canon-raw-preview.md) |
@@ -42,9 +88,9 @@
 
 - CAD／3DM 单文件上限 40 MB，200 万顶点；CAD 使用可终止 worker，单次解析 60 秒上限。客户页只维持一个交互模型。
 - STEP／IGES／BREP 展示静态三角网格；IFC 实测 IFC4 与 IFC4x3 几何及颜色，不等于完整 BIM 属性工作台。
-- DXF 展示常见线、弧、圆、椭圆、多段线（含 bulge）、文字、块、面与非有理样条；未支持的实体／有理样条会提示，不能替代 CAD 编辑器。
+- DXF 候选预览覆盖常见线、弧、圆、椭圆、多段线、文字、块、面、带权重样条，以及实心与内嵌线纹填充。曲线和填充的具体验收范围见本页表格。
 - 3DM 使用本地 Rhino WASM 加载器；外部纹理网络请求继续禁止。CAD 许可、对应源码和可替换构建说明随应用分发。
-- 剪辑代理只接受本轮支持的恒定帧率、逐行、无旋转元数据、单视频轨素材。原片旁写入拒绝符号链接及不同内容的已有文件；扫描忽略 `.nasAIProxy` 与 `.seekProxy`，避免代理重复入库。
+- v1.10.0 剪辑代理接受恒定帧率、逐行、无旋转元数据、单视频轨素材。后续候选版补充了带旋转信息的素材。原片旁写入拒绝符号链接及不同内容的已有文件；扫描忽略 `.nasAIProxy` 与 `.seekProxy`，避免代理重复入库。
 - 交互模型需要传送模型字节到浏览器；隐藏原件下载按钮不提供防复制保证。模型不能生成要求的文件水印时仍禁止直接展示原件。
 - 本轮详细验证与发布状态见 [v1.10.0 验收](ACCEPTANCE-v1.10.0.md)。
 
@@ -103,8 +149,8 @@ X 作品采集按正文自身时间链接匹配，排除引用／推荐媒体，
 
 ### 项目内解析 Eagle 素材包
 
-项目文件夹支持直接导入，已有素材包可从卡片按钮或右键提交解析。原包、目录、元数据、重复解析及权限通过隔离实测。[验收记录](ACCEPTANCE-v1.14.3.md)
+v1.14.3 提供直接导入和项目内解析。两个 Eagle 社区实包揭示了文件夹显示为内部编号的问题。候选版修复了目录名，保留空子目录，并在同名冲突时支持换目标重试。[原有入口](ACCEPTANCE-v1.14.3.md) · [真实素材包验收](ACCEPTANCE-eagle-migration.md)
 
 ### 素材版本快捷操作
 
-项目卡片右键支持添加版本，详情页支持本机上传或选已有文件。版本管理支持鼠标、触摸拖动及上下移按钮。[官方版本说明](https://help.fnnas.com/articles/v1/seek/seek-add-version) · [逐项验收](ACCEPTANCE-v1.14.4.md)
+项目卡片右键支持添加版本，详情页支持本机上传或选已有文件。候选版还支持把本机修订文件直接拖到目标卡片，确认前可取消，提交回执丢失后可重试。[桌面浏览器验收](ACCEPTANCE-local-version-drop.md) 版本管理支持鼠标、触摸拖动及上下移按钮。[官方版本说明](https://help.fnnas.com/articles/v1/seek/seek-add-version) · [逐项验收](ACCEPTANCE-v1.14.4.md)

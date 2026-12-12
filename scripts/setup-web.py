@@ -8,16 +8,31 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import subprocess
+import sqlite3
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location('nas_manage', ROOT / 'scripts/manage.py')
 manage = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(manage)
+
+
+def disk_space(path, *, use_parent_if_missing=False):
+    try:
+        usage = shutil.disk_usage(path)
+    except FileNotFoundError:
+        # A new installation can still display its data volume before the first backup.
+        return disk_space(Path(path).parent) if use_parent_if_missing else None
+    except OSError:
+        return None
+    return {'free': usage.free, 'total': usage.total}
 
 
 class Wizard:
@@ -58,15 +73,54 @@ class Wizard:
         return {'path': str(path), 'parent': '' if path in self.roots else str(path.parent),
                 'folders': sorted(folders, key=lambda v: v['name'].casefold())}
 
+    def backup_folders(self, value):
+        result = self.folders(value)
+        if result['path']:
+            result['space'] = disk_space(result['path'])
+        else:
+            for item in result['folders']:
+                item['space'] = disk_space(item['path'])
+        return result
+
     def status(self):
         config = manage.configuration()
-        data = ROOT / config.get('NAS_AI_DATA_PATH', 'data')
-        backups = sorted((data / 'backups/recovery').glob('recovery-*.tar'), reverse=True)
+        directory_root = manage.backup_directory(config)
+        backup_notice = ''
+        backups = []
+        catalogs = [(directory_root / 'recovery', 'recovery-*.tar')]
         if config.get('NAS_AI_SEARCH_MODE') != 'media':
-            backups += sorted((data / 'backups').glob('nas-ai-space-*.db'), reverse=True)
-        return {'configured': (ROOT / '.env').is_file(), 'busy': self.busy, 'result': self.result,
+            catalogs.append((directory_root, 'nas-ai-space-*.db'))
+        try:
+            if config.get('NAS_AI_BACKUP_PATH'):
+                try:
+                    directory_root.stat()
+                except FileNotFoundError:
+                    backup_notice = '备份位置不可用，请检查相应存储空间是否已挂载。'
+            for directory, pattern in catalogs:
+                try:
+                    backups.extend(sorted((p.name for p in directory.iterdir() if p.match(pattern)
+                                           and not p.is_symlink() and p.is_file()), reverse=True))
+                except FileNotFoundError:
+                    continue
+            if (directory_root / 'incremental.sqlite3').is_file():
+                from app.services.backup_store import BackupStore
+                store = BackupStore(directory_root)
+                incremental = store.list('recovery') if len(catalogs) == 1 else store.list()
+                backups = sorted(set(backups).union(p['name'] for p in incremental), reverse=True)
+        except ValueError as error:
+            backup_notice = str(error)
+        except (PermissionError, sqlite3.Error):
+            try:
+                catalog = manage.request('/api/operations/backups', timeout=2)
+                backups = catalog['recovery'] + (catalog['database'] if len(catalogs) == 2 else [])
+            except (OSError, ValueError, KeyError):
+                backups = []
+                backup_notice = '当前账号无法读取备份目录，应用也未能提供列表。请检查应用是否启动以及部署账号的目录权限。'
+        current_space = disk_space(directory_root, use_parent_if_missing=not config.get('NAS_AI_BACKUP_PATH'))
+        return {'configured': (ROOT / '.env').is_file(), 'backup_space': current_space, 'busy': self.busy, 'result': self.result,
                 'logs': list(self.log), 'port': config.get('NAS_AI_PORT', '8766'),
-                'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': [p.name for p in backups[:20]]}
+                'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': backups, 'backup_notice': backup_notice,
+                'backup_path': str(directory_root), 'external_backup': bool(config.get('NAS_AI_BACKUP_PATH'))}
 
     def start(self, payload):
         if not isinstance(payload, dict):
@@ -97,6 +151,14 @@ class Wizard:
             commands = [['mode', payload['mode']]]
         elif action == 'network' and config:
             commands = [['download-proxy', manage.validate_proxy(str(payload.get('proxy', '')))]]
+        elif action == 'backup-location' and config:
+            if payload.get('default') is True:
+                commands = [['backup-location', '--default']]
+            else:
+                value = payload.get('folder')
+                if not isinstance(value, str) or not value or not Path(value).is_absolute():
+                    raise ValueError('请选择用于备份的存储空间或文件夹')
+                commands = [['backup-location', str(self.folder(value))]]
         elif action == 'restore' and config:
             name = str(payload.get('name', ''))
             if name not in self.status()['backups'] or payload.get('confirm') != '恢复':
@@ -165,7 +227,14 @@ def handler_for(wizard):
                 if parsed.path == '/status':
                     return self.respond(200, wizard.status())
                 if parsed.path == '/folders':
-                    return self.respond(200, wizard.folders(parse_qs(parsed.query).get('path', [''])[0]))
+                    query = parse_qs(parsed.query)
+                    browse = wizard.backup_folders if query.get('purpose') == ['backup'] else wizard.folders
+                    return self.respond(200, browse(query.get('path', [''])[0]))
+                if parsed.path == '/backup-space':
+                    path = parse_qs(parsed.query).get('path', [''])[0]
+                    if not path:
+                        raise ValueError('请选择目标位置')
+                    return self.respond(200, {'space': disk_space(wizard.folder(path))})
                 self.respond(404, {'error': '未找到'})
             except (ValueError, OSError) as error:
                 self.respond(400, {'error': str(error)})

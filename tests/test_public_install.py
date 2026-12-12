@@ -1,9 +1,11 @@
+import shutil
 import argparse
 import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import tarfile
 import tempfile
 import threading
@@ -57,6 +59,48 @@ class ReleaseInstallTests(unittest.TestCase):
         checks = self.root / 'SHA256SUMS'
         checks.write_text(manager.sha(archive) + '  nas-ai-space-v1.7.0.tar.gz\n')
         return archive, checks
+
+    def test_backup_location_merges_matching_points_and_rejects_collisions(self):
+        helper = load('copy_backup_points', 'scripts/backup-location-copy.py')
+        old, new = self.root / 'old', self.root / 'new'
+        (old / 'recovery').mkdir(parents=True)
+        for name in ('nas-ai-space-one.db', 'nas-ai-space-one.db.verified', 'recovery/recovery-one.tar', 'recovery/recovery-one.json'):
+            (old / name).write_text(name)
+        (old / 'incomplete.db.part').touch()
+        helper.copy_points(old, new)
+        helper.copy_points(old, new)
+        self.assertFalse((new / 'incomplete.db.part').exists())
+        for path in new.rglob('*'):
+            if path.is_file():
+                self.assertEqual(path.read_bytes(), (old / path.relative_to(new)).read_bytes())
+        (new / 'recovery/recovery-one.tar').write_text('other version')
+        (old / 'nas-ai-space-new.db').write_text('new')
+        with self.assertRaisesRegex(ValueError, '同名不同内容'):
+            helper.copy_points(old, new)
+        self.assertFalse((new / 'nas-ai-space-new.db').exists())
+        self.assertEqual((new / 'recovery/recovery-one.tar').read_text(), 'other version')
+
+    def test_backup_location_requires_dedicated_folder_and_handles_old_versions(self):
+        app_root = self.root / 'program'
+        disk = self.root / 'disk'
+        disk.mkdir()
+        config = {'NAS_LIBRARY_PATH': str(disk)}
+        with patch.object(manager, 'ROOT', app_root):
+            with self.assertRaisesRegex(ValueError, '独立'):
+                manager.backup_storage(disk, config)
+            folder = manager.backup_storage(disk, {})
+            self.assertEqual(folder, manager.backup_storage(disk, {}))
+            self.assertEqual(folder, manager.backup_storage(folder, {}))
+            (folder / 'recovery').mkdir()
+            with self.assertRaisesRegex(ValueError, '专用目录之外'):
+                manager.backup_storage(folder / 'recovery', {})
+            (folder / '.nas-ai-backup-store').unlink()
+            with self.assertRaisesRegex(ValueError, '其他文件夹'):
+                manager.backup_storage(disk, {})
+            with patch.object(manager, 'configuration', return_value={'NAS_AI_BACKUP_PATH':str(folder)}):
+                with self.assertRaisesRegex(ValueError, '换回默认位置'):
+                    manager.check_backup_support(['scripts/nas-ai'])
+                manager.check_backup_support(['compose.backups.yml'])
 
     def test_query_runtime_reuses_same_model_without_media_projector(self):
         command = runtime.query_command(Path('/models'))
@@ -422,7 +466,8 @@ start_command
             with self.assertRaises(RuntimeError): manager.restore(argparse.Namespace(name='recovery-test.tar', yes=True))
         self.assertEqual((self.root / '.env').read_bytes(), original)
         self.assertEqual((data / 'private').read_text(), 'original')
-        self.assertEqual(calls[-1], ('start',))
+        self.assertEqual(calls[-2], ('start',))
+        self.assertIn('failure', calls[-1])
 
     def test_failed_mode_switch_preserves_config_and_restarts_previous_stack(self):
         (self.root / '.env').write_text('NAS_AI_SEARCH_MODE=text\n')
@@ -452,6 +497,19 @@ class WizardTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_backup_capacity_reports_the_selected_filesystem_and_handles_missing_paths(self):
+        space = self.wizard.backup_folders(str(self.library))['space']
+        self.assertEqual(space['total'], shutil.disk_usage(self.library).total)
+        self.assertGreaterEqual(space['free'], 0)
+        self.assertEqual(self.wizard.backup_folders('')['folders'][0]['space']['total'], space['total'])
+        missing = self.library/'missing'
+        self.assertIsNone(wizard_module.disk_space(missing))
+        self.assertEqual(wizard_module.disk_space(missing, use_parent_if_missing=True)['total'], space['total'])
+        with patch.object(wizard_module.shutil, 'disk_usage', side_effect=PermissionError()):
+            self.assertIsNone(wizard_module.disk_space(self.library, use_parent_if_missing=True))
+        with patch.object(wizard_module.shutil, 'disk_usage', return_value=SimpleNamespace(free=0, total=1200)):
+            self.assertEqual(wizard_module.disk_space(self.library), {'free': 0, 'total': 1200})
 
     def test_folder_browser_hides_files_hidden_dirs_and_external_symlinks(self):
         (self.library / '旅行').mkdir(); (self.library / '.private').mkdir()

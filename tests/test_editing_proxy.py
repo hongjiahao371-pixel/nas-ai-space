@@ -21,10 +21,57 @@ class EditingProxyTests(unittest.TestCase):
         self.outsider=self.db.create_user('outsider','outsider','hash','member',[])['id']
         self.ws=WorkspaceService(self.db);self.project=self.ws.create_project('test','','#888888',self.owner)
         self.asset=self.ws.create_asset(self.project['id'],f,None,'video',self.owner);self.version=self.asset['cover_version_id']
-        self.props={'fps':'30000/1001','frames':90,'duration':3.003,'timecode':'01:00:00;00','width':640,'height':360,'audio':[{'channels':2,'sample_rate':48000},{'channels':1,'sample_rate':44100}],'sample_aspect_ratio':'1:1'}
+        self.props={'video_index':0,'fps':'30000/1001','frames':90,'duration':3.003,'timecode':'01:00:00;00','width':640,'height':360,'audio':[{'channels':2,'sample_rate':48000},{'channels':1,'sample_rate':44100}],'sample_aspect_ratio':'1:1'}
     def generate(self, run=None, probe=None, cancelled=lambda:False):
         with patch.object(proxy,'probe',side_effect=probe or (lambda *_:self.props)),patch.object(proxy,'_run',side_effect=run or (lambda args,*_,**kw:Path(args[-1]).write_bytes(b'proxy'))):
             return proxy.generate(self.db,self.cfg,self.version,'720p',proxy.revision(self.source),self.owner,lambda *_:None,cancelled)
+    def test_resized_proxy_preserves_video_transform_and_pixel_aspect(self):
+        import shutil
+        import struct
+        import subprocess
+        import zipfile
+
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("FFmpeg and ffprobe required for real MOV validation")
+
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+            "testsrc2=size=1440x810:rate=25", "-f", "lavfi", "-i", "sine=sample_rate=48000",
+            "-t", "0.4", "-map", "0:v", "-map", "1:a", "-vf", "setsar=4/3",
+            "-c:v", "mpeg4", "-threads", "2", "-c:a", "pcm_s16le",
+            "-timecode", "01:00:00:00", str(self.source)
+        ], check=True)
+        # Independent fixture: the video is the first track in this tiny MOV.
+        movie = bytearray(self.source.read_bytes())
+        tkhd = movie.index(b"tkhd") + 4
+        self.assertEqual(movie[tkhd], 0)
+        offset = tkhd + 40
+        self.assertEqual(struct.unpack_from(">9i", movie, offset), proxy.IDENTITY)
+        unit = 1 << 16
+        matrix = (0, unit, 0, unit, 0, 0, 270 * unit, 90 * unit, 1 << 30)
+        struct.pack_into(">9i", movie, offset, *matrix)
+        self.source.write_bytes(movie)
+        library = self.db.fetchone("SELECT * FROM libraries WHERE path=?", (str(self.library),))
+        scan_library(self.db, library, lambda *_: None, lambda: False)
+        rev = proxy.revision(self.source)
+        proxy.generate(self.db, self.cfg, self.version, "720p", rev, self.owner, lambda *_: None, lambda: False)
+        root = proxy.directory(self.cfg, self.version, "720p", rev)
+        with zipfile.ZipFile(root / "editing-proxy.zip") as archive:
+            manifest = proxy.ready(self.db, self.cfg, self.version, "720p", self.owner)
+            self.assertEqual(archive.read(manifest["proxy_relative_path"]), (root / "proxy.mov").read_bytes())
+        actual = proxy.probe(root / "proxy.mov")
+        self.assertEqual(actual["display_matrix"], [*matrix[:6], 240 * unit, 80 * unit, 1 << 30])
+        self.assertEqual(actual["sample_aspect_ratio"], "4:3")
+        self.assertEqual((actual["width"], actual["height"], actual["frames"]), (1280, 720, 10))
+        self.assertEqual(actual["audio"], [{"channels": 1, "sample_rate": 48000}])
+        self.assertEqual(self.source.read_bytes(), movie)
+
+    def test_aspect_mismatch_is_not_published(self):
+        wrong = {**self.props, "sample_aspect_ratio": "4:3"}
+        with self.assertRaisesRegex(ValueError, "显示宽高比"):
+            self.generate(probe=self.probes(wrong))
+        self.assertIsNone(proxy.ready(self.db, self.cfg, self.version, "720p"))
+
     def test_source_revision_and_revoked_access_fail_before_encoding(self):
         rev=proxy.revision(self.source)
         with self.assertRaises(PermissionError):proxy.source_context(self.db,self.cfg,self.version,self.outsider,True)

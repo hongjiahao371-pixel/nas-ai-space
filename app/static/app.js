@@ -204,12 +204,15 @@ const taskTitle = task => ({
   repair_index: '修复部分 AI 索引',
   generate_proxy: '生成审阅代理媒体',
   library_media_proxy: '生成媒体库播放预览',
+  comment_video_preview: '生成评论视频预览',
   office_preview: '生成文档排版预览',
   share_cloud_cache: '准备交付视频云缓存',
   project_nas_sync: '同步项目 NAS 目录',
+  project_colors: '提取项目颜色',
   generate_look_preview: '生成 LUT 审阅预览',
   collect_project_inbox: '收集 NAS 项目入库箱',
   share_watermark: '生成分享文件水印',
+  share_watermark_batch: '安排交付文件水印',
   export_clip: '导出视频片段',
   generate_artifact: '生成工作成果',
   agent_run: '执行 AI 任务',
@@ -249,7 +252,62 @@ function openModal(modal) {
 
 function closeModal(modal) {
   if (!modal?.classList.contains('open')) return;
+  if (modal.id === 'projectModal' || modal.id === 'projectNasModal') hideNasPicker();
+  if (modal.id === 'projectModal') projectCreateSession++;
+  if (modal.id === 'reviewPrintModal') {
+    document.documentElement.classList.remove('printing-review');
+    $('#reviewPrintSheet').replaceChildren();
+  }
+  if (modal.id === 'reviewExportModal') {
+    closeModal($('#reviewPrintModal'));
+    reviewExportForm.elements.media_folder.value = '';
+    resetReviewPrompt();
+    state.reviewExportTarget = null;
+  }
+  if (modal.id === 'lookModal') {
+    lookPickerRequest++;
+    lookPickerSession = null;
+  }
+  if (modal.id === 'watermarkModal') stopDeliveryProgress($('#deliveryWatermarkProgress'));
+  if (modal.id === 'deliverySettingsModal') resetDeliverySettings();
+  if (modal.id === 'cloudInventoryModal') {
+    clearTimeout(inventory.timer);
+    inventory.request++;
+  }
+  if (modal.id === 'projectTagManager') {
+    clearTimeout(tagManager.timer);
+    tagManager.request++;
+    tagManager.project = null;
+  }
+  if (modal.id === 'shareCloudModal') {
+    cloudEditorSession++;
+    stopDeliveryProgress($('#deliveryCloudProgress'));
+    const row = $(`[data-edit-share-cloud="${$('#shareCloudForm').dataset.share}"]`, $('#deliveryList'));
+    if (row?.dataset.cloudQuality) cloudRows.observe(row);
+  }
+  if (modal.id === 'shareModal') {
+    stopCreatedExpiry?.();
+    clearShareResult($('#shareCreated'));
+    $('#shareForm').elements.access_code.value = '';
+    stopDeliveryProgress($('#shareWatermarkProgress'));
+    stopDeliveryProgress($('#shareCloudProgress'));
+    sharePopupSession++;
+    clearTimeout(shareAssetTimer);
+    shareAssetRequest++;
+    shareVersionRequest++;
+  }
+  if (modal.id === 'workspaceBrandingModal') {
+    brandDraft = null;
+    $('#workspaceBrandingForm').reset();
+    $$('#workspaceBrandingPreview img').forEach(image => showBrandImage(image, ''));
+  }
   if (modal.id === 'integrationKeyModal') $('#integrationKeyValue').value = '';
+  if (modal.id === 'addAssetModal') {
+    mediaPickers.asset.request++;
+    targetRequest++;
+    addSession = null;
+  }
+  if (modal.id === 'versionModal') mediaPickers.version.request++;
   // 各弹窗的关闭清理：暂停并移除可能仍在播放的媒体
   if (modal.id === 'fileModal') {
     if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
@@ -260,7 +318,10 @@ function closeModal(modal) {
     $('#filePreview').innerHTML = '';
   }
   if (modal.id === 'assetReviewModal') {
+    closeModal($('#lookModal'));
+    lookWatchRequest++;
     assetReviewRequest += 1;
+    closeReviewTagPicker();
     $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
     disposeReviewViewer();
     $('#reviewCanvas').innerHTML = '';
@@ -468,6 +529,10 @@ function showView(view, options = {}) {
   const projectLoad = view === 'project' && state.currentProjectId ? loadProjectWorkspace(state.currentProjectId) : null;
   if (view === 'reviews') loadAllReviewTasks();
   if (view === 'deliveries') loadDeliveries();
+  else {
+    clearTimeout(deliveryExpiryTimer);
+    deliveriesRequest++;
+  }
   if (view === 'ask') { loadConversations(); refreshProductivitySelects(); }
   if (view === 'search') setTimeout(() => $('#mainSearchInput').focus(), 80);
   // 切换视图时若审阅弹窗仍开着，统一走 closeReview 停掉媒体
@@ -537,6 +602,7 @@ async function copyWorkspaceLink(target) {
 function focusReviewComment(comment) {
   if (!comment) return;
   $('#reviewCommentStatus').value = 'all';
+  $('#reviewCommentScope').value = 'all';
   $('[data-review-tab="comments"]').click();
   renderReviewComments();
   const article = $(`[data-review-comment="${comment.id}"]`);
@@ -1183,8 +1249,12 @@ function loadResultThumbnails(root) {
   });
 }
 
+const isLutFile = name => /\.(cube|3dl|look|lut)$/i.test(name || '');
+function hasVisualThumbnail(item) {
+  return ['image', 'video'].includes(item.kind) || isLutFile(item.file_name || item.name);
+}
 function resultCard(item) {
-  const visual = ['image', 'video'].includes(item.kind)
+  const visual = hasVisualThumbnail(item)
     ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[item.kind] || 'files');
   const moment = item.match_time != null ? `<span class="moment-badge">${icon('play')}${fmtDuration(item.match_time)}</span>` : '';
@@ -1202,7 +1272,7 @@ function resultCard(item) {
 
 // 阶段三（布局重构）：列表行模式，与网格卡片并列；缩略图复用同一条懒加载管线
 function resultRow(item) {
-  const thumb = ['image', 'video'].includes(item.kind)
+  const thumb = hasVisualThumbnail(item)
     ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[item.kind] || 'files');
   const library = state.libraries.find(entry => entry.id === Number(item.library_id));
@@ -1252,7 +1322,7 @@ function renderLibTrees() {
 // ===== 阶段三（布局重构）：右栏检查器 =====
 // 数据复用现有 /api/files/{id} 详情接口；完整编辑功能仍保留在 fileModal 中
 function renderInspector(details) {
-  const preview = ['image', 'video'].includes(details.kind)
+  const preview = hasVisualThumbnail(details)
     ? `<img data-thumbnail="/api/files/${details.id}/thumbnail" alt="${esc(details.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[details.kind] || 'files');
   const library = state.libraries.find(entry => entry.id === Number(details.library_id));
@@ -1597,7 +1667,7 @@ async function openConversation(conversationId) {
 }
 
 function timelineCard(item) {
-  const visual = ['image', 'video'].includes(item.kind)
+  const visual = hasVisualThumbnail(item)
     ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
     : `<span class="timeline-file-icon">${icon({ document: 'document', audio: 'audio' }[item.kind] || 'files')}</span>`;
   const duration = item.duration ? `<span>${fmtDuration(item.duration)}</span>` : '';
@@ -1737,24 +1807,99 @@ function renderWorkspaceBranding() {
   document.title = name + ' · 本地 AI 生产力平台';
 }
 
+let brandDraft = null;
+const brandForm = $('#workspaceBrandingForm');
+const brandPreview = $('#workspaceBrandingPreview');
+$('.brand-mark', brandPreview).append($('#workspaceBrandMark svg').cloneNode(true));
+
+function renderBrandPreview() {
+  if (!brandDraft) return;
+  const fields = brandForm.elements;
+  const name = fields.name.value.trim() || 'NAS AI Space';
+  brandPreview.style.setProperty('--site-brand', fields.color.value);
+  $$('[data-brand-name]', brandPreview).forEach(node => { node.textContent = name; });
+  const {logo, poster} = brandDraft.images;
+  for (const image of $$('[data-brand-preview]', brandPreview)) {
+    showBrandImage(image, brandDraft.images[image.dataset.brandPreview]);
+  }
+  $('.brand-mark', brandPreview).hidden = Boolean(logo);
+  const showLogin = Boolean(logo || poster || name !== 'NAS AI Space');
+  $('.login-brand', brandPreview).hidden = !showLogin;
+  $('[data-brand-default]', brandPreview).hidden = showLogin;
+  const status = $('#brandPreviewStatus');
+  const errors = Object.values(brandDraft.errors).filter(Boolean).join(' · ');
+  status.textContent = errors || (brandDraft.pending.size ? '正在生成预览…' : '');
+  status.hidden = !status.textContent;
+  status.classList.toggle('error', Boolean(errors));
+  $('button.primary', brandForm).disabled = brandDraft.saving || !status.hidden;
+}
+
+for (const key of ['name', 'color']) brandForm.elements[key].addEventListener('input', renderBrandPreview);
+for (const key of ['logo', 'poster']) {
+  const input = brandForm.elements[key];
+  const remove = brandForm.elements[`remove_${key}`];
+  remove.addEventListener('change', () => {
+    input.value = '';
+    brandDraft.pending.delete(key);
+    delete brandDraft.errors[key];
+    delete brandDraft.uploads[key];
+    brandDraft.images[key] = remove.checked ? '' : brandDraft.original[key];
+    renderBrandPreview();
+  });
+  input.addEventListener('change', async () => {
+    const draft = brandDraft;
+    const file = input.files[0];
+    remove.checked = false;
+    remove.disabled = !draft.original[key] && !file;
+    delete draft.errors[key];
+    delete draft.uploads[key];
+    draft.images[key] = draft.original[key];
+    if (!file) {
+      draft.pending.delete(key);
+      return renderBrandPreview();
+    }
+    draft.pending.add(key);
+    renderBrandPreview();
+    const current = () => draft === brandDraft && file === input.files[0];
+    try {
+      const data = await readBrandFile(file, key);
+      if (!current()) return;
+      const result = await api('/api/branding/preview', {method: 'POST', body: JSON.stringify({[key]: data})});
+      if (current()) {
+        draft.images[key] = result[key];
+        draft.uploads[key] = data;
+      }
+    } catch (error) {
+      if (current()) draft.errors[key] = error.message;
+    } finally {
+      if (current()) {
+        draft.pending.delete(key);
+        renderBrandPreview();
+      }
+    }
+  });
+}
+
 async function openWorkspaceBranding() {
   try {
     const brand = await api('/api/branding/workspace');
     const form = $('#workspaceBrandingForm');
     form.reset();
-    for (const key of ['name', 'color', 'share_origin', 'internal_watermark']) form.elements[key].value = brand[key];
+    for (const key of ['name', 'color', 'share_origin', 'internal_watermark', 'watermark_resolution']) form.elements[key].value = brand[key];
     updateBrandingAccessAddress();
-    for (const key of ['logo', 'poster']) {
-      showBrandImage($(`[data-brand-preview="${key}"]`), brand[key]);
-      form.elements[`remove_${key}`].disabled = !brand[key];
-    }
+    brandDraft = {original: brand, images: {logo: brand.logo, poster: brand.poster}, pending: new Set(), errors: {}, uploads: {}};
+    for (const key of ['logo', 'poster']) form.elements[`remove_${key}`].disabled = !brand[key];
+    renderBrandPreview();
     openModal($('#workspaceBrandingModal'));
+    form.closest('.modal-card').scrollTop = 0;
   } catch (error) { toast(error.message, true); }
 }
 
-async function readBrandFile(file) {
-  if (!file?.size) return '';
-  if (file.size > 512 * 1024) throw new Error('品牌图片每张最多 512 KB');
+async function readBrandFile(file, key = 'logo') {
+  if (!file?.name && !file?.size) return '';
+  if (!file.size) throw new Error('图片不能为空，请重新选择');
+  if (key === 'poster' && file.size > 512 * 1024) throw new Error('登录海报不能超过 512 KB');
+  if (file.size > 1024 * 1024) throw new Error('品牌标识不能超过 1 MB');
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).split(',')[1]);
@@ -1771,20 +1916,25 @@ $('#workspaceBrandingForm').addEventListener('submit', async event => {
   const form = event.currentTarget;
   const fields = form.elements;
   const button = $('button.primary', form);
-  const payload = {};
-  for (const key of ['name', 'color', 'share_origin', 'internal_watermark']) payload[key] = fields[key].value.trim();
+  const draft = brandDraft;
+  if (!draft || button.disabled) return;
+  const payload = {...draft.uploads};
+  for (const key of ['name', 'color', 'share_origin', 'internal_watermark', 'watermark_resolution']) payload[key] = fields[key].value.trim();
+  draft.saving = true;
   button.disabled = true;
   try {
     for (const key of ['logo', 'poster']) {
-      if (fields[key].files[0]) payload[key] = await readBrandFile(fields[key].files[0]);
-      else if (fields[`remove_${key}`].checked) payload[key] = '';
+      if (fields[`remove_${key}`].checked) payload[key] = '';
     }
     state.branding = await api('/api/branding/workspace', {method: 'PUT', body: JSON.stringify(payload)});
     renderWorkspaceBranding();
-    closeModal($('#workspaceBrandingModal'));
+    if (draft === brandDraft) closeModal($('#workspaceBrandingModal'));
     toast('品牌设置已保存');
   } catch (error) { toast(error.message, true); }
-  finally { button.disabled = false; }
+  finally {
+    draft.saving = false;
+    renderBrandPreview();
+  }
 });
 
 function personCard(person) {
@@ -2042,15 +2192,130 @@ function openUserModal(user = null) {
   openModal($('#userModal'));
 }
 
+const backupPlanForm = $('#backupScheduleForm');
+let backupPlan = null;
+let backupPlanEdited = false;
+let backupPlanSaving = false;
+let backupPlanRevision = 0;
+
+function updateBackupPlanFields() {
+  const fields = backupPlanForm.elements;
+  const calendar = fields.mode.value === 'calendar';
+  const repeat = calendar && fields.frequency.value === 'repeat';
+  $('#backupCalendarFields').hidden = !calendar;
+  for (const input of $('#backupCalendarFields').querySelectorAll('input, select')) input.disabled = !calendar;
+  for (const label of $$('#backupScheduleForm [data-backup-repeat]')) {
+    label.hidden = !repeat;
+    label.querySelector('input').disabled = !repeat;
+  }
+}
+
+function renderBackupPlan(data) {
+  const plan = data.plan;
+  let description = '已关闭';
+  if (plan.mode === 'installation') description = data.installation_enabled
+    ? '沿用部署设置，每 ' + data.installation_interval_hours + ' 小时备份' : '沿用部署设置，已关闭';
+  if (plan.mode === 'calendar' && data.next_at) {
+    const when = new Date(data.next_at).toLocaleString('zh-CN', {
+      timeZone: plan.timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false});
+    description = '下次 ' + when + '（' + plan.timezone + '）';
+  }
+  $('#backupScheduleSummary').textContent = description + (data.error ? ' · ' + data.error : '');
+  if (!backupPlanEdited && JSON.stringify(plan) !== JSON.stringify(backupPlan)) {
+    const fields = backupPlanForm.elements;
+    fields.mode.value = plan.mode;
+    fields.start.value = plan.start;
+    fields.end.value = plan.end;
+    fields.timezone.value = plan.timezone;
+    fields.frequency.value = plan.repeat_minutes ? 'repeat' : 'once';
+    fields.interval.value = plan.repeat_minutes || 60;
+    for (const day of fields.weekday) day.checked = plan.weekdays.includes(Number(day.value));
+    updateBackupPlanFields();
+  }
+  backupPlan = plan;
+  $('#backupScheduleFields').disabled = false;
+}
+
+backupPlanForm.addEventListener('input', () => {
+  backupPlanEdited = true;
+  $('#backupScheduleMessage').textContent = '有未保存的更改';
+  updateBackupPlanFields();
+});
+
+backupPlanForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!backupPlan) return;
+  const fields = backupPlanForm.elements;
+  const plan = {...backupPlan, mode: fields.mode.value};
+  const message = $('#backupScheduleMessage');
+  if (plan.mode === 'calendar') {
+    plan.weekdays = [...fields.weekday].filter(day => day.checked).map(day => Number(day.value));
+    plan.start = fields.start.value;
+    plan.end = fields.end.value;
+    plan.timezone = fields.timezone.value.trim();
+    plan.repeat_minutes = fields.frequency.value === 'repeat' ? Number(fields.interval.value) : 0;
+    if (!plan.weekdays.length) { message.textContent = '请至少选择一个执行日'; return; }
+    if (plan.repeat_minutes && plan.end < plan.start) { message.textContent = '当天结束时间应晚于或等于首次备份时间'; return; }
+    try { new Intl.DateTimeFormat('zh-CN', {timeZone: plan.timezone}); }
+    catch { message.textContent = '请输入有效时区，例如 Asia/Shanghai'; return; }
+  }
+  backupPlanSaving = true;
+  backupPlanRevision++;
+  $('#backupScheduleFields').disabled = true;
+  try {
+    const saved = await api('/api/operations/backups/schedule', {method: 'PUT', body: JSON.stringify(plan)});
+    backupPlanEdited = false;
+    backupPlan = null;
+    renderBackupPlan(saved);
+    message.textContent = '计划已保存';
+  } catch (error) { message.textContent = error.message; }
+  finally {
+    backupPlanRevision++;
+    backupPlanSaving = false;
+    $('#backupScheduleFields').disabled = false;
+  }
+});
+
+$('#backupExportPoint').addEventListener('change', event => {
+  event.target.dataset.expired = 'false';
+  $('#downloadSelectedBackup').disabled = !event.target.value;
+});
+
 async function loadOperations() {
   loadRecovery();
   if (!isAdmin()) return;
+  const scheduleRequest = ++backupPlanRevision;
   try {
     const [data, audit, snapshots] = await Promise.all([
       api('/api/operations/status'),
       api('/api/audit?limit=100'),
       api('/api/operations/vector-snapshots'),
     ]);
+    if (!backupPlanSaving && scheduleRequest === backupPlanRevision) renderBackupPlan(data.backups.schedule);
+    const incremental = data.backups.format === 'incremental';
+    const formatButton = $('#toggleBackupFormat');
+    formatButton.dataset.next = incremental ? 'full' : 'incremental';
+    formatButton.textContent = incremental ? '切换到完整文件备份' : '启用增量备份';
+    formatButton.disabled = false;
+    const points = data.backups.points;
+    const point = points[0];
+    const picker = $('#backupExportPoint');
+    const selected = picker.value;
+    const options = points.map((item, index) => new Option(
+      (index === 0 ? '最新 · ' : '') + new Date(item.mtime * 1000).toLocaleString('zh-CN') + ' · ' + fmtBytes(item.bytes), item.name));
+    const previous = points.some(item => item.name === selected);
+    const expired = (selected && !previous) || (!selected && picker.dataset.expired === 'true');
+    if (!points.length || expired) options.unshift(new Option(points.length ? '原恢复点已清理，请重新选择' : '尚无备份', ''));
+    picker.replaceChildren(...options);
+    picker.value = previous ? selected : expired ? '' : (point?.name || '');
+    picker.dataset.expired = String(Boolean(expired && points.length));
+    picker.disabled = !point;
+    $('#downloadSelectedBackup').disabled = !picker.value;
+    const latestUsage = point?.storage === 'incremental'
+      ? ` 上次数据库备份新增 ${fmtBytes(point.added_bytes)}，复用 ${fmtBytes(point.reused_bytes)}（按原始数据计）。` : '';
+    $('#backupFormatStatus').textContent = (incremental
+      ? '增量备份已启用。手动和定时备份共用已有数据块，可独立恢复每个保留点。'
+      : '当前按完整文件保存。启用增量备份后，只为不同的数据块增加存储。') + latestUsage;
     const healthy = data.database.quick_check === 'ok';
     $('#opsStatus').innerHTML = [
       statsCard('索引数据库', healthy ? '正常' : data.database.quick_check, fmtBytes(data.database.bytes), healthy ? 'check' : 'activity'),
@@ -2291,6 +2556,26 @@ function renderDocumentPreview(preview, url) {
   </article>`;
 }
 
+function seekReviewTime(media, value) {
+  const seconds = Number(value);
+  if (!media || value == null || value === '' || !Number.isFinite(seconds)) return;
+  const seek = () => {
+    const end = Number.isFinite(media.duration) ? media.duration : Infinity;
+    let target = seconds;
+    if (media.tagName === 'VIDEO' && seconds > 0) {
+      const rate = media.publicFrames?.known ? media.publicFrames.rate
+        : media.closest('#reviewCanvas') ? reviewFrameRate() : 0;
+      // Comments and shared time links retain millisecond precision. Recover a
+      // frame boundary only if it rounds to the requested millisecond.
+      const boundary = rate ? Math.round(seconds * rate) / rate : seconds;
+      target = videoSeekSeconds(Math.abs(boundary - seconds) <= .0005 ? boundary : seconds);
+    }
+    media.currentTime = Math.min(end, Math.max(0, target));
+  };
+  if (media.readyState >= 1) seek();
+  else media.addEventListener('loadedmetadata', seek, { once: true });
+}
+
 async function openFileViewer(fileId, matchTime = null) {
   if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
   currentMomentRevision = ''; $('#confirmedMomentTime').value = '';
@@ -2367,11 +2652,15 @@ async function openFileViewer(fileId, matchTime = null) {
     } else if (MODEL_PREVIEW_PATTERN.test(details.name||'')) {
       $('#filePreview').innerHTML=modelPreviewMarkup();
       const canvas=$('#filePreview canvas');
-      const loader=/\.obj$/i.test(details.name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer;
+      const loader = await modelPreviewLoader(details.name);
       try {
         const dispose=await loader(canvas,ticket.url,details.name);
         if(request===fileViewerRequest&&canvas.isConnected)fileModelDispose=dispose;else dispose();
       } catch(error) {if(request===fileViewerRequest&&canvas.isConnected)$('#filePreview').innerHTML=`<div class="empty-state"><b>模型暂时无法预览</b><p>${esc(error.message)}</p></div>`;}
+    } else if (isLutFile(details.name)) {
+      $('#filePreview').innerHTML = ticket.preview_url
+        ? `<img src="${esc(ticket.preview_url)}" alt="调色表对比：左侧原始色卡，右侧套用效果">`
+        : '<div class="empty-state">当前调色表无法生成预览。仍可下载原文件。</div>';
     } else if (details.kind === 'image') {
       $('#filePreview').innerHTML = ticket.preview_unavailable
         ? '<div class="empty-state">当前文件无法生成图片预览。</div>'
@@ -2379,12 +2668,13 @@ async function openFileViewer(fileId, matchTime = null) {
     } else if (details.kind === 'video') {
       $('#filePreview').innerHTML = `<video controls preload="metadata" src="${esc(ticket.preview_url || ticket.url)}"></video>`;
       const video = $('#filePreview video');
-      if (matchTime != null && Number.isFinite(Number(matchTime))) video.addEventListener('loadedmetadata', () => { video.currentTime = Number(matchTime); }, { once: true });
+      seekReviewTime(video, matchTime);
       $('#videoMoments').hidden = false;
       $('#videoMomentQuery').value = state.searchQuery || '';
       loadVideoMoments(fileId, $('#videoMomentQuery').value);
     } else if (details.kind === 'audio') {
-      $('#filePreview').innerHTML = `<div class="audio-preview">${icon('audio')}<audio controls src="${esc(ticket.preview_url || ticket.url)}"></audio></div>`;
+      $('#filePreview').innerHTML = `<div class="audio-preview">${icon('audio')}<audio controls preload="metadata" src="${esc(ticket.preview_url || ticket.url)}"></audio></div>`;
+      seekReviewTime($('#filePreview audio'), matchTime);
     } else if (details.mime_type === 'application/pdf') {
       $('#filePreview').innerHTML = `<iframe src="${esc(ticket.url)}" title="${esc(details.name)}"></iframe>`;
     } else {
@@ -2514,6 +2804,7 @@ async function loadProjectMemberManagement(offset = 0) {
   }
 }
 
+const teamAccessWarning = '仅通过全员可见获得权限的成员将无法访问此项目。他们负责的素材会改为未分配。';
 $('#projectVisibilityButton').addEventListener('click', async event => {
   const button = event.currentTarget;
   const modal = $('#projectMemberModal');
@@ -2523,7 +2814,7 @@ $('#projectVisibilityButton').addEventListener('click', async event => {
   try {
     if (!await confirmDialog({
       title: allMembers ? '让所有成员查看项目？' : '收回全员查看权限？',
-      body: allMembers ? '全部已登录账号都可查看此项目的素材。' : '仅通过全员可见获得权限的成员将无法访问此项目。',
+      body: allMembers ? '全部已登录账号都可查看此项目的素材。' : teamAccessWarning,
       confirmText: allMembers ? '允许查看' : '收回权限',
     })) return;
     await api(`/api/projects/${projectId}/visibility`, {method:'PUT', body:JSON.stringify({all_members:allMembers})});
@@ -2540,7 +2831,7 @@ $('#projectMemberSearchForm').addEventListener('submit', event => { event.preven
 
 const assetStatusName = key => {
   const status = state.projectDetails?.statuses?.find(item => item.key === key);
-  return status?.name || key || '待整理';
+  return status?.name || key || '无状态';
 };
 
 const assetStatusColor = key => {
@@ -2549,7 +2840,7 @@ const assetStatusColor = key => {
 };
 
 const supportsCardThumbnail = item => (
-  ['image', 'video'].includes(item.kind) || item.mime_type === 'application/pdf'
+  hasVisualThumbnail(item) || item.mime_type === 'application/pdf'
 );
 
 const assetCardPreview = item => (
@@ -2574,12 +2865,6 @@ async function loadProjects(quiet = false) {
       statsCard('协作席位', fmtCount(memberSeats), '按项目累计成员角色', 'people'),
     ].join('');
     renderProjectGrid();
-    const select = $('#assetTargetProject');
-    if (select) {
-      const selected = select.value;
-      select.innerHTML = projects.map(item => `<option value="${item.id}">${esc(item.name)}</option>`).join('');
-      if ([...select.options].some(option => option.value === selected)) select.value = selected;
-    }
     return projects;
   } catch (error) {
     if (!quiet) toast(error.message, true);
@@ -2601,26 +2886,56 @@ function renderProjectGrid() {
     : '<div class="empty-state"><b>还没有项目</b><p>创建第一个项目，把素材版本、审阅和交付统一起来。</p></div>';
 }
 
-function folderDepth(folder, folders, seen = new Set()) {
-  if (!folder.parent_id || seen.has(folder.id)) return 0;
-  seen.add(folder.id);
-  const parent = folders.find(item => item.id === folder.parent_id);
-  return parent ? Math.min(2, 1 + folderDepth(parent, folders, seen)) : 0;
+// The API groups by parent ID. Keep each group in its original order while
+// walking parents before children, including old orphaned or cyclic entries.
+function projectFolderTree(folders) {
+  const children = new Map();
+  const ids = new Set(folders.map(folder => folder.id));
+  for (const folder of folders) {
+    const parent = ids.has(folder.parent_id) ? folder.parent_id : null;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(folder);
+  }
+  const visited = new Set(), paths = new Map(), entries = [];
+  const visit = root => {
+    const stack = [{folder:root, prefix:'', depth:0}];
+    while (stack.length) {
+      const {folder, prefix, depth} = stack.pop();
+      if (visited.has(folder.id)) continue;
+      visited.add(folder.id);
+      const path = prefix ? prefix + ' / ' + folder.name : folder.name;
+      const entry = {...folder, path, depth};
+      entries.push(entry);
+      if (!paths.has(path)) paths.set(path, []);
+      paths.get(path).push(entry);
+      const group = children.get(folder.id) || [];
+      for (let i = group.length - 1; i >= 0; i--) stack.push({folder:group[i], prefix:path, depth:depth+1});
+    }
+  };
+  for (const root of children.get(null) || []) visit(root);
+  for (const folder of folders) if (!visited.has(folder.id)) visit(folder);
+  for (const same of paths.values()) {
+    if (same.length > 1) for (const entry of same) entry.path += ' · #' + entry.id;
+  }
+  return entries;
+}
+
+function projectFolderOptions(folders) {
+  return folders.map(folder => `<option value="${folder.id}">${esc(folder.path)}</option>`).join('');
 }
 
 function fillFolderSelect(selector, folders, selected = '') {
   const select = $(selector);
   if (!select) return;
-  select.innerHTML = '<option value="">项目根目录</option>' + folders.map(folder => {
-    const depth = folderDepth(folder, folders);
-    return `<option value="${folder.id}">${'　'.repeat(depth)}${esc(folder.name)}</option>`;
-  }).join('');
+  select.innerHTML = '<option value="">项目根目录</option>' + projectFolderOptions(folders);
   select.value = selected == null ? '' : String(selected);
 }
 
 async function openProject(projectId, folderId = null, fromLink = false) {
   cancelProjectBox();
   state.currentProjectId = Number(projectId);
+  $('#projectColorStatus').textContent = '';
+  $('#prepareProjectColors').hidden = true;
   state.currentProject = null;
   state.projectDetails = null;
   state.projectAssets = [];
@@ -2633,6 +2948,9 @@ async function openProject(projectId, folderId = null, fromLink = false) {
   state.projectSelectedAssets = new Set();
   state.projectAssetFilters = new URLSearchParams();
   $('#projectAssetSearch').reset();
+  for (const group of $$('.project-filter-group')) group.open = false;
+  $('#projectFilterPreferences').open = false;
+  loadProjectFilterLayout();
   $('#projectBatchForm').reset();
   setProjectAssetFilterPanel(false);
   $('#projectTitle').textContent = '正在载入项目…';
@@ -2642,6 +2960,9 @@ async function openProject(projectId, folderId = null, fromLink = false) {
   renderProjectAssetControls();
   return showView('project', {fromLink});
 }
+
+// Project status keys are trimmed. This form-only value cannot collide with a custom key.
+const NO_STATUS_FILTER = ' [no status] ';
 
 async function loadProjectWorkspace(projectId, quiet = false) {
   projectId = Number(projectId);
@@ -2653,6 +2974,7 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     ]);
     if (request !== state.projectWorkspaceRequest || projectId !== state.currentProjectId) return;
     state.currentProject = details.project;
+    details.folders = projectFolderTree(details.folders);
     state.projectDetails = details;
     $('#projectTitle').textContent = details.project.name;
     $('#projectDescription').textContent = details.project.description || '项目素材、版本和审阅协作空间';
@@ -2667,6 +2989,7 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     $('#createProjectFolder').hidden = !canEdit;
     $('#projectMembersButton').hidden = !canManage;
     $('#projectStatusesButton').hidden = !canManage;
+    $('#manageProjectTags').hidden = !canManage;
     $('#projectNasButton').hidden = !isAdmin();
     $('#projectNasSync').hidden = !canEdit || !details.nas?.bound;
     $('#projectNasSync').textContent = details.nas?.online ? '同步目录' : 'NAS 目录离线';
@@ -2674,15 +2997,23 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     $('#projectShareButton').hidden = !canManage;
     $('#allProjectAssetCount').textContent = fmtCount(details.project.asset_count);
     const statusOptions = details.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
-    $('#projectStatusFilter').innerHTML = '<option value="">全部状态</option>' + statusOptions;
-    $('#projectStatusFilter').value = state.projectAssetFilters.get('status') ||
-      details.smart_folders.find(folder => folder.id === state.projectSmartFolderId)?.filters.status || '';
-    if (!$('#projectStatusFilter').value) state.projectAssetFilters.delete('status');
+    const savedFilters = details.smart_folders.find(folder => folder.id === state.projectSmartFolderId)?.filters;
+    const statusFilter = $('#projectStatusFilter');
+    statusFilter.innerHTML = `<option value="">全部状态</option><option value="${NO_STATUS_FILTER}">无状态</option>` + statusOptions;
+    statusFilter.value = state.projectAssetFilters.has('status_is_empty') || savedFilters?.status_is_empty
+      ? NO_STATUS_FILTER : state.projectAssetFilters.get('status') || savedFilters?.status || '';
+    if (!statusFilter.value) state.projectAssetFilters.delete('status');
+    const creatorSelect = $('#projectAssetSearch').elements.creator_id;
+    const selectedCreator = state.projectAssetFilters.get('creator_id') ??
+      details.smart_folders.find(folder => folder.id === state.projectSmartFolderId)?.filters.creator_id;
+    creatorSelect.replaceChildren(new Option('全部创建人', ''));
+    for (const creator of details.asset_creators || []) creatorSelect.add(new Option(creator.name, String(creator.id)));
+    restoreProjectCreator(selectedCreator);
     const batchStatus = $('#projectBatchStatus');
     const selectedStatus = batchStatus.value;
     batchStatus.innerHTML = '<option value="">保持原状态</option>' + statusOptions;
     batchStatus.value = [...batchStatus.options].some(option => option.value === selectedStatus) ? selectedStatus : '';
-    $('#projectFolderTree').innerHTML = details.folders.map(folder => `<button class="folder-item" data-project-folder="${folder.id}" data-depth="${folderDepth(folder, details.folders)}">${esc(folder.name)}<i>${fmtCount(folder.asset_count)}</i></button>`).join('');
+    $('#projectFolderTree').innerHTML = details.folders.map(folder => `<button class="folder-item" data-project-folder="${folder.id}" title="${esc(folder.path)}" aria-label="${esc(folder.path)}" data-depth="${Math.min(4, folder.depth)}"><span>${esc(folder.name)}</span><i>${fmtCount(folder.asset_count)}</i></button>`).join('');
     const smartFolders = details.smart_folders || [];
     if (!smartFolders.some(folder => folder.id === state.projectSmartFolderId)) state.projectSmartFolderId = null;
     $('#projectSmartFolders').innerHTML = smartFolders.length ? smartFolders.map(folder => `
@@ -2692,16 +3023,17 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     const movePicker = $('#projectBatchFolder');
     const moveTarget = movePicker.value;
     movePicker.innerHTML = '<option value="">保持原位置</option><option value="root">移动到项目根目录</option>' +
-      details.folders.map(folder => `<option value="${folder.id}">${'　'.repeat(folderDepth(folder, details.folders))}${esc(folder.name)}</option>`).join('');
+      projectFolderOptions(details.folders);
     if ([...movePicker.options].some(option => option.value === moveTarget)) movePicker.value = moveTarget;
     if (!details.folders.some(folder => folder.id === state.projectFolderId)) state.projectFolderId = null;
     updateProjectFolderSelection();
-    $('#workflowSummary').innerHTML = details.statuses.map(status => {
+    const workflowStatuses = [...details.statuses];
+    if (details.asset_status_counts['']) workflowStatuses.push({key:'', name:'无状态', color:assetStatusColor('')});
+    $('#workflowSummary').innerHTML = workflowStatuses.map(status => {
       const count = details.asset_status_counts[status.key] || 0;
       return `<div class="workflow-row" style="--status-color:${esc(status.color)}"><i></i><span>${esc(status.name)}</span><b>${fmtCount(count)}</b></div>`;
     }).join('');
     fillFolderSelect('#folderForm [name=parent_id]', details.folders);
-    fillFolderSelect('#assetTargetFolder', details.folders);
     renderProjectReviewTasks(tasks.items);
     await loadProjectAssets();
   } catch (error) {
@@ -2711,16 +3043,37 @@ async function loadProjectWorkspace(projectId, quiet = false) {
 
 const projectNasForm = $('#projectNasForm');
 let projectNasPicker = {path:'', parent:'', next_offset:null};
+let directoryRequest = 0;
+let projectCreateSession = 0;
+function hideNasPicker() {
+  directoryRequest++;
+  $('#projectNasPicker').hidden = true;
+  $('#projectNasFolders').replaceChildren();
+  $('#projectNasLocation').textContent = '';
+}
+
+function showNasPicker(slot) {
+  const picker = $('#projectNasPicker');
+  $(slot).append(picker);
+  picker.hidden = false;
+  browseProjectNas();
+}
 
 async function browseProjectNas(path = '', offset = 0) {
   const list = $('#projectNasFolders');
+  const request = ++directoryRequest;
+  if (!offset) list.replaceChildren();
+  $('#projectNasLocation').textContent = '正在读取目录…';
+  $('#projectNasMore').hidden = true;
+  $('#projectNasChoose').disabled = $('#projectNasUp').disabled = true;
   try {
     const data = await api(`/api/libraries/folders?path=${encodeURIComponent(path)}&offset=${offset}`);
+    if (request !== directoryRequest) return;
     projectNasPicker = data;
+    $('#projectNasUp').disabled = !data.path;
     $('#projectNasLocation').textContent = data.label;
     $('#projectNasChoose').disabled = !data.path;
     $('#projectNasMore').hidden = data.next_offset == null;
-    if (!offset) list.replaceChildren();
     list.append(...data.folders.map(folder => {
       const item = document.createElement('button');
       item.className = 'secondary';
@@ -2729,7 +3082,9 @@ async function browseProjectNas(path = '', offset = 0) {
       item.onclick = () => browseProjectNas(folder.path);
       return item;
     }));
-  } catch (error) { toast(error.message, true); }
+  } catch (error) {
+    if (request === directoryRequest) $('#projectNasLocation').textContent = error.message;
+  }
 }
 
 $('#projectNasButton').addEventListener('click', () => {
@@ -2743,21 +3098,32 @@ $('#projectNasButton').addEventListener('click', () => {
   $('#projectNasPicker').hidden = true;
   openModal($('#projectNasModal'));
 });
-$('#browseProjectNas').addEventListener('click', () => {
-  $('#projectNasPicker').hidden = false;
-  browseProjectNas();
-});
+$('#browseProjectNas').onclick = () => showNasPicker('#projectNasSlot');
+$('#browseCreateNas').onclick = () => showNasPicker('#createNasSlot');
+$('#projectNasCancel').onclick = hideNasPicker;
+$('#clearCreateNas').onclick = () => {
+  hideNasPicker();
+  $('#projectForm').elements.directory.value = '';
+  $('#clearCreateNas').hidden = true;
+  $('#projectCreateError').hidden = true;
+};
 $('#projectNasRoot').addEventListener('click', () => browseProjectNas());
 $('#projectNasUp').addEventListener('click', () => browseProjectNas(projectNasPicker.parent || ''));
 $('#projectNasMore').addEventListener('click', () => browseProjectNas(projectNasPicker.path, projectNasPicker.next_offset));
 $('#projectNasChoose').addEventListener('click', () => {
-  projectNasForm.elements.directory.value = projectNasPicker.path;
-  $('#projectNasPicker').hidden = true;
+  const form = $('#projectNasPicker').closest('form');
+  form.elements.directory.value = projectNasPicker.path;
+  if (form.id === 'projectForm') {
+    $('#clearCreateNas').hidden = false;
+    $('#projectCreateError').hidden = true;
+  }
+  hideNasPicker();
 });
-$('#clearProjectNas').addEventListener('click', () => { projectNasForm.elements.directory.value = ''; });
+$('#clearProjectNas').addEventListener('click', () => { hideNasPicker(); projectNasForm.elements.directory.value = ''; });
 
 projectNasForm.addEventListener('submit', async event => {
   event.preventDefault();
+  if (!$('#projectNasPicker').hidden) return toast('请先使用当前目录或取消选择', true);
   const project = Number(projectNasForm.dataset.project);
   if (project !== state.currentProjectId) return;
   const button = $('button.primary', projectNasForm);
@@ -2766,6 +3132,9 @@ projectNasForm.addEventListener('submit', async event => {
     const fields = projectNasForm.elements;
     if (fields.all_members.checked && !state.projectDetails.nas.all_members && !await openDialog({
       title: '让所有成员查看项目？', body:'当前 NAS AI Space 的全部登录账号都可查看项目已收录的素材。', confirmText:'允许查看',
+    })) return;
+    if (!fields.all_members.checked && state.projectDetails.nas.all_members && !await confirmDialog({
+      title: '收回全员查看权限？', body: teamAccessWarning, confirmText: '收回权限',
     })) return;
     const data = await api(`/api/projects/${project}/nas`, {method:'PUT', body:JSON.stringify({
       directory:fields.directory.value, all_members:fields.all_members.checked, exclude_ai:fields.exclude_ai.checked,
@@ -2893,8 +3262,317 @@ function projectTagInput(value) {
   return tags;
 }
 
+const tagManager = { project: null, offset: 0, limit: 30, request: 0, timer: null };
+async function loadManagedTags(offset = 0) {
+  clearTimeout(tagManager.timer);
+  const project = tagManager.project;
+  if (!project || project !== state.currentProjectId) return;
+  const request = ++tagManager.request;
+  const list = $('#projectTagList'), status = $('#projectTagStatus');
+  const prev = $('#projectTagPrev'), next = $('#projectTagNext');
+  const params = new URLSearchParams({
+    state: $('#projectTagState').value, q: $('#projectTagSearch').value.trim(), offset, limit: tagManager.limit,
+  });
+  prev.disabled = next.disabled = true;
+  status.textContent = '正在读取标签…';
+  list.replaceChildren();
+  try {
+    const {items, total, counts} = await api(`/api/projects/${project}/tags?${params}`);
+    if (request !== tagManager.request || project !== state.currentProjectId) return;
+    if (offset > 0 && offset >= total) {
+      return loadManagedTags(Math.floor(Math.max(0, total - 1) / tagManager.limit) * tagManager.limit);
+    }
+    tagManager.offset = offset;
+    $('#projectTagCounts').textContent = `共 ${fmtCount(counts.total)} 个标签 · ${fmtCount(counts.unused)} 个未使用`;
+    list.innerHTML = items.map(({name, assets, folders}) => `
+      <article data-project-tag-row="${esc(name)}">
+        <div><b>${esc(name)}</b><small>${assets || folders ? `${fmtCount(assets)} 个素材 · ${fmtCount(folders)} 个智能文件夹` : '未使用'}</small></div>
+        <div class="tag-actions">
+          <button class="secondary" data-tag-rename>重命名</button>
+          <button class="secondary" data-tag-merge ${folders ? 'disabled title="智能文件夹正在使用该标签"' : ''}>合并</button>
+          ${assets || folders ? '' : '<button class="secondary" data-tag-delete>删除</button>'}
+        </div>
+      </article>`).join('');
+    list.scrollTop = 0;
+    status.textContent = total ? `第 ${offset+1}–${offset+items.length} 项，共 ${fmtCount(total)} 项` : '没有符合条件的标签';
+    prev.disabled = !offset;
+    next.disabled = offset + items.length >= total;
+  } catch (error) {
+    if (request === tagManager.request) status.textContent = error.message;
+  }
+}
+
+function syncProjectTagFilter({matches, target}) {
+  if (!matches?.length) return;
+  const update = tags => [...new Set(tags.map(tag => matches.includes(tag) ? target : tag))];
+  const filters = state.projectAssetFilters;
+  const selected = filters.getAll('tag');
+  if (selected.some(tag => matches.includes(tag))) {
+    filters.delete('tag');
+    for (const tag of update(selected)) filters.append('tag', tag);
+  }
+  const field = $('#projectAssetSearch').elements.tags;
+  const typed = field.value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean);
+  if (typed.some(tag => matches.includes(tag))) field.value = update(typed).join(', ');
+}
+
+$('#manageProjectTags').onclick = () => {
+  tagManager.project = state.currentProjectId;
+  $('#projectTagState').value = 'all';
+  $('#projectTagSearch').value = '';
+  $('#projectTagCounts').textContent = state.currentProject.name;
+  openModal($('#projectTagManager'));
+  loadManagedTags();
+  $('#projectTagSearch').focus();
+};
+$('#projectTagSearch').oninput = () => {
+  tagManager.request++;
+  clearTimeout(tagManager.timer);
+  // A pending search must not detach a row after its confirmation opens.
+  $('#projectTagList').replaceChildren();
+  $('#projectTagStatus').textContent = '正在读取标签…';
+  $('#projectTagPrev').disabled = $('#projectTagNext').disabled = true;
+  tagManager.timer = setTimeout(() => loadManagedTags(), 220);
+};
+$('#projectTagSearch').onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing) loadManagedTags();
+};
+$('#projectTagState').onchange = () => loadManagedTags();
+$('#refreshProjectTags').onclick = () => loadManagedTags(tagManager.offset);
+$('#projectTagPrev').onclick = () => loadManagedTags(Math.max(0, tagManager.offset - tagManager.limit));
+$('#projectTagNext').onclick = () => loadManagedTags(tagManager.offset + tagManager.limit);
+$('#projectTagList').onclick = async event => {
+  const button = event.target.closest('button');
+  const row = button?.closest('[data-project-tag-row]');
+  const project = tagManager.project;
+  if (!row || button.disabled || project !== state.currentProjectId) return;
+  const name = row.dataset.projectTagRow;
+  const action = button.hasAttribute('data-tag-rename') ? 'rename' : button.hasAttribute('data-tag-merge') ? 'merge' : 'delete';
+  let target;
+  if (action === 'delete') {
+    if (!await confirmDialog({title: '删除未使用的标签？', body: `将从本项目删除「${name}」。`, danger: true, confirmText: '删除'})) return;
+  } else {
+    const merge = action === 'merge';
+    target = await promptDialog({
+      title: merge ? `将「${name}」合并到其他标签` : '重命名标签',
+      body: merge ? '请输入本项目中已有的标签名称。' : '会同步更新引用此标签的素材和智能文件夹。',
+      label: merge ? '合并到' : '新名称', value: merge ? '' : name, confirmText: merge ? '下一步' : '重命名',
+    });
+    if (target === null) return;
+    target = target.trim().replace(/\s+/g, ' ');
+    if (!target || [...target].length > 40 || /[,，]/.test(target)) {
+      $('#projectTagStatus').textContent = '请填写 1–40 个字符，不能包含逗号';
+      return;
+    }
+    if (merge && !await confirmDialog({
+      title: '确认合并标签？', body: `将「${name}」全部替换为「${target}」并去重。合并后无法自动拆分。`,
+      danger: true, confirmText: '确认合并',
+    })) return;
+  }
+  if (!row.isConnected || project !== state.currentProjectId || project !== tagManager.project) return;
+  row.inert = true;
+  const request = tagManager.request;
+  try {
+    const draft = $('#projectAssetSearch').elements.tags.value.split(/[,，]/).map(tag => tag.trim());
+    const filter_tags = [...new Set([...state.projectAssetFilters.getAll('tag'), ...draft])]
+      .filter(tag => tag && [...tag].length <= 120).slice(0, 24);
+    const result = await api(`/api/projects/${project}/tags/manage`, {
+      method:'POST', body:JSON.stringify({action, name, target, filter_tags}),
+    });
+    if (project !== state.currentProjectId) return;
+    if (target) syncProjectTagFilter(result);
+    toast({rename:'标签已重命名', merge:'标签已合并', delete:'已删除未使用的标签'}[action]);
+    if (project === tagManager.project) loadManagedTags(tagManager.offset);
+    await loadProjectWorkspace(project, true);
+  } catch (error) {
+    if (request === tagManager.request) $('#projectTagStatus').textContent = error.message;
+    else toast(error.message, true);
+  } finally {
+    row.inert = false;
+  }
+};
+
+function restoreProjectCreator(id) {
+  if (id == null || id === '') return;
+  const input = $('#projectAssetSearch').elements.creator_id;
+  const value = String(id);
+  if (![...input.options].some(option => option.value === value)) input.add(new Option(value === '0' ? '未署名' : '原创建人 #' + value, value));
+  input.value = value;
+}
+
+const projectDateFields = ['created_from', 'created_to', 'updated_from', 'updated_to'];
+
+function projectFilterTimezone() {
+  const saved = state.projectDetails?.smart_folders?.find(folder => folder.id === state.projectSmartFolderId)?.filters;
+  if (saved && projectDateFields.some(key => saved[key])) return saved.date_timezone || 'UTC';
+  return state.projectAssetFilters.get('date_timezone') || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+}
+
+const quickFilterArea = $('#projectQuickFilters');
+const defaultQuickFields = [...quickFilterArea.querySelectorAll('[name]')].map(field => field.name);
+const projectFilterFields = new Map();
+for (const field of $$('#projectAssetFilters [form="projectAssetSearch"][name]')) {
+  const label = field.closest('label');
+  projectFilterFields.set(field.name, {
+    label, title: label.firstChild.textContent.trim(),
+    home: field.closest('.project-filter-group > div') || $('#projectGeneralFilters > div'),
+  });
+}
+let quickProjectFields = [...defaultQuickFields];
+const projectLayoutKey = () => 'nasAiProjectFilterLayout:' + (state.user?.id ?? 'local');
+
+function loadProjectFilterLayout() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(projectLayoutKey())); } catch {}
+  quickProjectFields = Array.isArray(saved)
+    ? [...new Set(saved.filter(name => projectFilterFields.has(name)))] : [...defaultQuickFields];
+  renderProjectFilterLayout();
+}
+
+function syncProjectDateHint() {
+  const pinnedDate = projectDateFields.some(name => quickProjectFields.includes(name));
+  $('#projectFilterZone').hidden = !pinnedDate && !$('#projectDateFilters').open;
+  $('#projectFilterZone').textContent = '日期时区 · ' + projectFilterTimezone();
+}
+
+function renderProjectFilterLayout() {
+  for (const name of quickProjectFields) quickFilterArea.append(projectFilterFields.get(name).label);
+  for (const [name, field] of projectFilterFields) {
+    if (quickProjectFields.includes(name)) continue;
+    field.home.append(field.label);
+    if (field.label.querySelector('[name]').value) field.home.closest('details').open = true;
+  }
+  for (const group of $$('.project-filter-group')) group.hidden = !group.querySelector('label, #projectColorStatus');
+  const available = [...projectFilterFields.keys()].filter(name => !quickProjectFields.includes(name));
+  $('#projectFilterChoices').innerHTML = [...quickProjectFields, ...available].map((name, index) => {
+    const title = esc(projectFilterFields.get(name).title);
+    const pinned = index < quickProjectFields.length;
+    const arrows = pinned
+      ? `<span data-filter-grip aria-hidden="true" title="拖动调整顺序">⠿</span><button type="button" class="secondary" data-shift="-1" aria-label="上移${title}" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" class="secondary" data-shift="1" aria-label="下移${title}" ${index + 1 === quickProjectFields.length ? 'disabled' : ''}>↓</button>` : '';
+    return `<div class="project-filter-choice" data-field="${name}"><label><input type="checkbox" ${pinned ? 'checked' : ''}>${title}</label>${arrows}</div>`;
+  }).join('');
+  syncProjectDateHint();
+}
+
+function storeProjectFilterLayout(name, focusSelector = 'input') {
+  try { localStorage.setItem(projectLayoutKey(), JSON.stringify(quickProjectFields)); } catch {}
+  renderProjectFilterLayout();
+  if (name) {
+    const row = $('#projectFilterChoices [data-field="' + name + '"]');
+    (row.querySelector(focusSelector + ':not(:disabled)') || row.querySelector('input')).focus();
+  }
+}
+
+function moveQuickProjectField(name, index, focusSelector) {
+  const from = quickProjectFields.indexOf(name);
+  if (from < 0 || index < 0 || index >= quickProjectFields.length || from === index) return;
+  quickProjectFields.splice(from, 1);
+  quickProjectFields.splice(index, 0, name);
+  storeProjectFilterLayout(name, focusSelector);
+}
+
+const filterChoices = $('#projectFilterChoices');
+filterChoices.addEventListener('change', event => {
+  if (!event.target.matches('input[type=checkbox]')) return;
+  const name = event.target.closest('[data-field]').dataset.field;
+  quickProjectFields = quickProjectFields.filter(key => key !== name);
+  if (event.target.checked) quickProjectFields.push(name);
+  storeProjectFilterLayout(name);
+});
+filterChoices.addEventListener('click', event => {
+  const arrow = event.target.closest('[data-shift]');
+  if (!arrow) return;
+  const name = arrow.closest('[data-field]').dataset.field;
+  moveQuickProjectField(name, quickProjectFields.indexOf(name) + Number(arrow.dataset.shift), '[data-shift="' + arrow.dataset.shift + '"]');
+});
+let quickFilterDrag = null;
+function finishQuickFilterDrag() {
+  quickFilterDrag?.target?.classList.remove('filter-drop-target');
+  quickFilterDrag = null;
+}
+filterChoices.addEventListener('pointerdown', event => {
+  const grip = event.target.closest('[data-filter-grip]');
+  if (!grip || event.button !== 0 || !event.isPrimary) return;
+  const name = grip.closest('[data-field]').dataset.field;
+  quickFilterDrag = {id:event.pointerId, name, target:null};
+  grip.setPointerCapture(event.pointerId);
+  event.preventDefault();
+});
+function quickFilterDropTarget(event) {
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest('#projectFilterChoices [data-field]');
+  return row && quickProjectFields.includes(row.dataset.field) ? row : null;
+}
+filterChoices.addEventListener('pointermove', event => {
+  if (quickFilterDrag?.id !== event.pointerId) return;
+  const row = quickFilterDropTarget(event);
+  if (row === quickFilterDrag.target) return;
+  quickFilterDrag.target?.classList.remove('filter-drop-target');
+  quickFilterDrag.target = row;
+  if (row && row.dataset.field !== quickFilterDrag.name) row.classList.add('filter-drop-target');
+});
+filterChoices.addEventListener('pointerup', event => {
+  if (quickFilterDrag?.id !== event.pointerId) return;
+  const name = quickFilterDrag.name;
+  const index = quickProjectFields.indexOf(quickFilterDropTarget(event)?.dataset.field);
+  finishQuickFilterDrag();
+  moveQuickProjectField(name, index);
+});
+for (const eventName of ['pointercancel', 'lostpointercapture']) {
+  filterChoices.addEventListener(eventName, event => {
+    if (quickFilterDrag?.id === event.pointerId) finishQuickFilterDrag();
+  });
+}
+$('#resetProjectFilterLayout').addEventListener('click', () => {
+  quickProjectFields = [...defaultQuickFields];
+  storeProjectFilterLayout();
+});
+$('#projectDateFilters').addEventListener('toggle', syncProjectDateHint);
+
+let colorStatusRequest = 0;
+let colorStatusTimer;
+async function refreshProjectColorStatus(reloadResults = false) {
+  clearTimeout(colorStatusTimer);
+  const project = state.currentProjectId;
+  const request = ++colorStatusRequest;
+  if (!project || !$('#view-project').classList.contains('active') || !$('#projectColorFilters').open || $('#projectAssetFilters').hidden) return;
+  try {
+    const counts = await api(`/api/projects/${project}/colors`);
+    if (request !== colorStatusRequest || project !== state.currentProjectId) return;
+    $('#projectColorStatus').textContent = [
+      `已提取 ${counts.ready} 份`, `待提取 ${counts.pending} 份`,
+      counts.empty && `无可见颜色 ${counts.empty} 份`, counts.failed && `读取失败 ${counts.failed} 份`,
+      counts.active && '正在处理…',
+    ].filter(Boolean).join(' · ');
+    const button = $('#prepareProjectColors');
+    button.hidden = !canEditProjectAssets() || !(counts.pending || counts.failed || counts.active);
+    button.disabled = counts.active;
+    if (counts.active && $('#view-project').classList.contains('active') && !document.hidden) {
+      colorStatusTimer = setTimeout(() => refreshProjectColorStatus(true), 1500);
+    } else if (reloadResults && !counts.active) {
+      await loadProjectAssets();
+    }
+  } catch (error) {
+    if (request === colorStatusRequest && project === state.currentProjectId) $('#projectColorStatus').textContent = error.message;
+  }
+}
+$('#projectColorFilters').addEventListener('toggle', () => refreshProjectColorStatus());
+$('#prepareProjectColors').addEventListener('click', async () => {
+  const project = state.currentProjectId;
+  $('#prepareProjectColors').disabled = true;
+  try {
+    await api(`/api/projects/${project}/colors`, {method: 'POST'});
+    if (project === state.currentProjectId) await refreshProjectColorStatus(true);
+  } catch (error) {
+    if (project === state.currentProjectId) {
+      $('#prepareProjectColors').disabled = false;
+      toast(error.message, true);
+    }
+  }
+});
+
 function setProjectAssetFilterPanel(open) {
   $('#projectAssetFilters').hidden = !open;
+  if (open) { syncProjectDateHint(); refreshProjectColorStatus(); }
   $('#toggleProjectAssetFilters').setAttribute('aria-expanded', String(open));
 }
 
@@ -2902,6 +3580,8 @@ function readProjectAssetFilters() {
   const form = $('#projectAssetSearch');
   if (!form.checkValidity()) {
     setProjectAssetFilterPanel(true);
+    const group = [...form.elements].find(field => field.validity && !field.validity.valid)?.closest('details');
+    if (group) group.open = true;
     form.reportValidity();
     return null;
   }
@@ -2910,12 +3590,26 @@ function readProjectAssetFilters() {
     toast('最短时长不能超过最长时长', true);
     return null;
   }
+  if (values.min_size_mib && values.max_size_mib && Number(values.min_size_mib) > Number(values.max_size_mib)) {
+    toast('最小文件不能大于最大文件', true);
+    return null;
+  }
+  if ((values.created_from && values.created_to && values.created_from > values.created_to) ||
+      (values.updated_from && values.updated_to && values.updated_from > values.updated_to)) {
+    toast('开始日期不能晚于结束日期', true);
+    return null;
+  }
   const filters = new URLSearchParams();
+  if (values.status === NO_STATUS_FILTER) {
+    filters.set('status_is_empty', 'true');
+    delete values.status;
+  }
+  if (projectDateFields.some(key => values[key])) filters.set('date_timezone', projectFilterTimezone());
   try {
     for (const tag of projectTagInput(values.tags)) filters.append('tag', tag);
   } catch (error) { toast(error.message, true); return null; }
-  for (const key of ['q', 'status', 'kind', 'sort', 'min_rating', 'min_short_edge', 'min_duration', 'max_duration']) {
-    if (values[key].trim() && !(key === 'sort' && values[key] === 'updated')) filters.set(key, values[key].trim());
+  for (const [key, value] of Object.entries(values)) {
+    if (key !== 'tags' && value.trim() && !(key === 'sort' && value === 'updated')) filters.set(key, value.trim());
   }
   return filters;
 }
@@ -2936,6 +3630,7 @@ function applyProjectAssetFilters() {
 }
 
 function updateProjectFolderSelection() {
+  syncProjectDateHint();
   $$('[data-project-folder]', $('#view-project')).forEach(item => item.classList.toggle(
     'active', !state.projectSmartFolderId && (item.dataset.projectFolder === '' ? null : Number(item.dataset.projectFolder)) === state.projectFolderId,
   ));
@@ -2948,11 +3643,16 @@ function showProjectSmartFolder(folder) {
   state.projectAssetFilters = new URLSearchParams();
   const form = $('#projectAssetSearch');
   form.reset();
+  restoreProjectCreator(folder.filters.creator_id);
   for (const [key, value] of Object.entries(folder.filters)) {
     if (key !== 'folder_id' && form.elements[key === 'query' ? 'q' : key]) {
-      form.elements[key === 'query' ? 'q' : key].value = Array.isArray(value) ? value.join('，') : value;
+      const field = form.elements[key === 'query' ? 'q' : key];
+      field.value = Array.isArray(value) ? value.join('，') : value;
+      const group = field.closest('details');
+      if (group) group.open = true;
     }
   }
+  if (folder.filters.status_is_empty) form.elements.status.value = NO_STATUS_FILTER;
   updateProjectFolderSelection();
   clearProjectAssetSelection();
   return loadProjectAssets(0);
@@ -2985,14 +3685,19 @@ async function saveCurrentProjectSmartFolder() {
   } catch (error) { toast(error.message, true); }
 }
 
+function projectAssetQuery() {
+  const params = new URLSearchParams(state.projectAssetFilters);
+  if (state.projectFolderId != null) params.set('folder_id', state.projectFolderId);
+  if (state.projectSmartFolderId != null) params.set('smart_folder_id', state.projectSmartFolderId);
+  return params;
+}
+
 async function loadProjectAssets(page = state.projectAssetPage) {
   if (!state.currentProjectId || !state.projectDetails) return;
   const projectId = state.currentProjectId;
   const request = ++state.projectAssetRequest;
-  const params = new URLSearchParams(state.projectAssetFilters);
+  const params = projectAssetQuery();
   params.set('limit', PROJECT_ASSET_PAGE_SIZE);
-  if (state.projectFolderId != null) params.set('folder_id', state.projectFolderId);
-  if (state.projectSmartFolderId != null) params.set('smart_folder_id', state.projectSmartFolderId);
   cancelProjectBox();
   state.projectAssetLoading = true;
   renderProjectAssetControls();
@@ -3022,11 +3727,91 @@ async function loadProjectAssets(page = state.projectAssetPage) {
   }
 }
 
+const pendingCardFields = new Map();
+
+function cardWorkflowFields(item) {
+  const fields = [
+    {key:'rating', label:'评分', choices:[0, 1, 2, 3, 4, 5].map(score => ({
+      key:score, name:score ? '★ ' + score : '未评级',
+    }))},
+    {key:'status', label:'状态', choices:[{key:'', name:'无状态'}, ...state.projectDetails.statuses]},
+  ];
+  const editable = canEditProjectAssets();
+  const wrapper = editable ? 'label' : 'div';
+  return '<div class="card-workflow">' + fields.map(({key, label, choices}) => {
+    const pending = pendingCardFields.get(item.id + ':' + key);
+    const value = pending ?? item[key];
+    const name = choices.find(choice => choice.key === value)?.name ?? value;
+    const color = key === 'status' ? assetStatusColor(value) : '';
+    const control = editable
+      ? `<select data-card-field="${key}" aria-label="${esc(item.title)} · ${label}" ${pending !== undefined ? 'disabled aria-busy="true"' : ''}>
+           ${choices.map(choice => `<option value="${esc(choice.key)}"${choice.key === value ? ' selected' : ''}>${esc(choice.name)}</option>`).join('')}
+         </select>`
+      : `<span class="card-field-value">${esc(name)}</span>`;
+    return `<${wrapper} class="card-field" ${color ? `style="--status-color:${esc(color)}"` : ''}>
+              <span class="card-field-label">${label}</span>${control}</${wrapper}>`;
+  }).join('') + '</div>';
+}
+
+async function saveCardField(control) {
+  const projectId = state.currentProjectId;
+  const assetId = Number(control.closest('[data-asset]').dataset.asset);
+  const field = control.dataset.cardField;
+  const key = assetId + ':' + field;
+  if (pendingCardFields.has(key) || !canEditProjectAssets()) return;
+  const value = field === 'rating' ? Number(control.value) : control.value;
+  const item = state.projectAssets.find(row => row.id === assetId);
+  if (!item) return;
+  const selection = state.projectSelectedAssets;
+  const hadFocus = document.activeElement === control;
+  pendingCardFields.set(key, value);
+  control.disabled = true;
+  control.setAttribute('aria-busy', 'true');
+  try {
+    await api(`/api/projects/${projectId}/assets/batch`, {
+      method:'PATCH', body:JSON.stringify({asset_ids:[assetId], [field]:value}),
+    });
+    item[field] = value;
+  } catch (error) {
+    if (projectId === state.currentProjectId) toast(error.message, true);
+  } finally {
+    pendingCardFields.delete(key);
+    if (projectId === state.currentProjectId) {
+      control.value = item[field];
+      control.disabled = false;
+      control.removeAttribute('aria-busy');
+      await loadProjectWorkspace(projectId);
+      if (projectId === state.currentProjectId && selection === state.projectSelectedAssets && selection.has(assetId) &&
+          !state.projectAssets.some(asset => asset.id === assetId)) {
+        // A card can move to a different page or leave the filter. Keep cross-page selections.
+        const query = projectAssetQuery();
+        query.set('asset_id', assetId);
+        query.set('limit', 1);
+        try {
+          const matches = await api(`/api/projects/${projectId}/assets?${query}`);
+          if (!matches.total && selection === state.projectSelectedAssets) {
+            selection.delete(assetId);
+            renderProjectAssetControls();
+          }
+        } catch (error) {
+          if (selection === state.projectSelectedAssets) toast(error.message, true);
+        }
+      }
+      // A refresh can remove the edited card when its rating or status no longer matches a filter.
+      if (hadFocus && document.activeElement === document.body && !$('.modal.open') &&
+          projectId === state.currentProjectId && $('#view-project').classList.contains('active')) {
+        const replacement = $(`#projectAssets [data-asset="${assetId}"] [data-card-field="${field}"]`);
+        (replacement || $('#toggleProjectAssetFilters')).focus({preventScroll:true});
+      }
+    }
+  }
+}
+
 function renderProjectAssets() {
   const items = state.projectAssets;
   const folder = state.projectDetails?.folders?.find(item => item.id === Number(state.projectFolderId));
   const smart = state.projectDetails?.smart_folders?.find(item => item.id === state.projectSmartFolderId);
-  $('#assetBoardTitle').textContent = smart?.name || folder?.name || '全部素材';
+  $('#assetBoardTitle').textContent = smart?.name || folder?.path || '全部素材';
   const total = state.projectAssetTotal;
   const start = state.projectAssetPage * PROJECT_ASSET_PAGE_SIZE + 1;
   $('#assetBoardMeta').textContent = items.length && total > PROJECT_ASSET_PAGE_SIZE
@@ -3041,7 +3826,7 @@ function renderProjectAssets() {
         ${canEditProjectAssets() ? `<label class="project-asset-check"><input type="checkbox" data-project-asset-check="${item.id}" aria-label="选择 ${esc(item.title)}"></label>` : ''}
         ${canEditProjectAssets() ? '<button type="button" class="asset-drag-handle" draggable="true" aria-label="拖到项目文件夹" title="拖到项目文件夹">⠿</button>' : ''}
         </div>
-        <div class="asset-card-body"><h3>${esc(item.title)}</h3><p>${esc(item.caption || item.file_name || '暂无内容描述')}</p><div class="asset-card-meta"><span class="asset-status-dot" style="--status-color:${assetStatusColor(item.status)}">${esc(assetStatusName(item.status))}</span><span>${item.open_comment_count ? `${fmtCount(item.open_comment_count)} 条待处理` : `${'★'.repeat(Number(item.rating || 0)) || '未评级'}`}</span></div>
+        <div class="asset-card-body"><h3>${esc(item.title)}</h3><p>${esc(item.caption || item.file_name || '暂无内容描述')}</p>${cardWorkflowFields(item)}${item.open_comment_count ? `<span class="card-open-comments">${fmtCount(item.open_comment_count)} 条待处理</span>` : ''}
         ${canEditProjectAssets() && /\.eaglepack$/i.test(item.file_name || '') ? `<button class="secondary" type="button" data-parse-eagle="${item.version_id}">解析 Eagle 素材包</button>` : ''}
         ${item.tags?.length ? `<div class="project-asset-tags" title="${esc(item.tags.join('、'))}">${item.tags.slice(0, 3).map(tag => `<span>${esc(tag)}</span>`).join('')}${item.tags.length > 3 ? `<span>+${item.tags.length - 3}</span>` : ''}</div>` : ''}</div>
       </article>`).join('')
@@ -3214,25 +3999,752 @@ async function loadAllReviewTasks() {
   } catch (error) { toast(error.message, true); }
 }
 
-async function loadDeliveries() {
-  try {
-    const projects = state.projects.length ? state.projects : await loadProjects(true);
-    const groups = await Promise.all(projects.map(async project => {
-      const detail = await api(`/api/projects/${project.id}`);
-      return { project, shares: (detail.shares || []).map(share => ({...share, cloud_configured: detail.cloud_video_cache})) };
-    }));
-    const shares = groups.flatMap(group => group.shares.map(item => ({ ...item, project: group.project })));
-    $('#deliverySummary').innerHTML = [
-      statsCard('分享链接', fmtCount(shares.length), `${fmtCount(shares.filter(item => item.enabled).length)} 个正在生效`, 'files'),
-      statsCard('允许下载', fmtCount(shares.filter(item => item.can_download).length), '其余仅允许在线预览', 'storage'),
-      statsCard('访问码保护', fmtCount(shares.filter(item => item.access_code_required).length), '外部访问二次校验', 'check'),
-      statsCard('最近访问', fmtCount(shares.filter(item => item.last_access_at).length), '仅记录访问时间，不跟踪访客', 'activity'),
-    ].join('');
-    $('#deliveryList').innerHTML = shares.length
-      ? shares.map(item => `<article class="delivery-row"><span>${icon('files')}</span><div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${item.asset_title ? esc(item.asset_title) : '整个项目'} · ${item.expires_at ? `有效期至 ${fmtDate(item.expires_at)}` : '长期有效'}</small></div><div class="delivery-actions"><span class="user-state ${item.enabled ? 'enabled' : ''}">${item.enabled ? '已启用' : '已关闭'}</span>${item.enabled && item.cloud_configured ? `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}">${item.cloud_quality ? `${esc(item.cloud_quality)} 云缓存 · ${item.cloud_ready || 0} 个就绪` : '配置云缓存'}</button>` : ''}<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button><button class="secondary" data-open-project-delivery="${item.project_id}">管理</button></div></article>`).join('')
-      : '<div class="empty-state"><b>还没有外部分享</b><p>进入项目后创建带权限和水印的审阅链接。</p></div>';
-  } catch (error) { toast(error.message, true); }
+function deliveryScopeLabel(link) {
+  if (link.asset_id) return link.asset_title || '单个素材';
+  switch (link.scope) {
+    case 'project': return '整个项目';
+    case 'selection': return `已选 ${fmtCount(link.selected_asset_count)} 项素材`;
+    case 'folder': return link.folder_name ? `文件夹 · ${link.folder_name}` : '原文件夹已删除';
+    case 'smart': return link.smart_folder_name ? `智能文件夹 · ${link.smart_folder_name}` : '原智能文件夹已删除';
+    case 'folders': {
+      const folders = `${fmtCount(link.folder_count)} 个文件夹`;
+      return link.selected_asset_count ? `${folders}及 ${fmtCount(link.selected_asset_count)} 项单独素材` : folders;
+    }
+    default: return '项目分享';
+  }
 }
+
+let sharePopupSession = 0;
+let stopCreatedExpiry;
+const deliverySessions = new WeakMap();
+
+function stopDeliveryProgress(panel) {
+  clearTimeout(deliverySessions.get(panel)?.timer);
+  deliverySessions.delete(panel);
+}
+
+function showWatermarkProgress(panel, shareId) {
+  stopDeliveryProgress(panel);
+  const session = {};
+  deliverySessions.set(panel, session);
+  const current = () => deliverySessions.get(panel) === session;
+  const path = `/api/shares/${shareId}/watermarks`;
+  panel.hidden = false;
+  panel.innerHTML = `<div role="status">正在读取水印进度…</div>
+    <progress aria-label="已生成水印的版本"></progress><div class="watermark-details"></div>
+    <div class="watermark-tools"><button type="button" class="secondary" data-retry-watermarks hidden>重试</button>
+    <button type="button" class="secondary" data-reload-watermarks disabled>刷新进度</button></div>`;
+  const status = $('[role=status]', panel);
+  const bar = $('progress', panel);
+  const details = $('.watermark-details', panel);
+  const retry = $('[data-retry-watermarks]', panel);
+  const refresh = $('[data-reload-watermarks]', panel);
+  function allowCopy(enabled) {
+    if (panel.id === 'settingsWatermarkProgress') {
+      $('#deliveryVerify').hidden = !enabled;
+      if (!enabled) resetVerifiedLink();
+      return;
+    }
+    if (panel.id !== 'shareWatermarkProgress') return;
+    $('#copyShareLink').disabled = !enabled;
+    $('#shareCreated [data-preview]').hidden = !enabled;
+    $('#shareQr').hidden = !enabled || $('#shareQr').dataset.available !== 'yes';
+  }
+  async function update(regenerate = false) {
+    if (!current() || session.busy) return;
+    clearTimeout(session.timer);
+    session.busy = retry.disabled = refresh.disabled = true;
+    try {
+      if (regenerate) {
+        allowCopy(false);
+        status.textContent = '正在安排生成水印…';
+        await api(path, { method: 'POST' });
+        if (!current()) return;
+      }
+      const report = await api(path);
+      if (!current()) return;
+      const { total, ready, pending, failed, unavailable, active, failures } = report;
+      const complete = total > 0 && ready === total;
+      const title = !total ? '暂无可交付的版本' : complete ? '文件水印已就绪'
+        : active ? '正在生成文件水印' : '部分版本尚未就绪';
+      status.textContent = `${title} · ${fmtCount(ready)} / ${fmtCount(total)}`;
+      bar.hidden = !total;
+      bar.max = total || 1;
+      bar.value = ready;
+      const counts = [[pending, '待处理'], [failed, '失败'], [unavailable, '暂不可用']]
+        .filter(([count]) => count).map(([count, label]) => `${label} ${fmtCount(count)}`).join(' · ');
+      details.innerHTML = counts ? `<p>${counts}。访客只能查看已就绪的水印副本。</p>` : '';
+      if (failures.length) {
+        details.innerHTML += `<ul>${failures.map(row =>
+          `<li><strong>${esc(row.title)} · V${Number(row.version_number)}</strong>　${esc(row.reason)}</li>`
+        ).join('')}</ul>${failed + unavailable > failures.length ? '<p>仅列出前 10 项</p>' : ''}`;
+      }
+      allowCopy(complete || (!active && !pending && ready > 0));
+      retry.hidden = active || !(failed || pending);
+      retry.textContent = failed ? '重试未完成的水印' : '补齐水印';
+      if (active && !complete) session.timer = setTimeout(() => update(), total > 200 ? 5000 : 1800);
+    } catch (error) {
+      if (!current()) return;
+      allowCopy(false);
+      status.textContent = error.message;
+      details.replaceChildren();
+      bar.hidden = retry.hidden = true;
+    } finally {
+      session.busy = retry.disabled = refresh.disabled = false;
+    }
+  }
+  retry.onclick = () => update(true);
+  refresh.onclick = () => update();
+  return update();
+}
+
+// Recheck visible rows even after reload or a folder move, without polling
+// every historical share. The open settings panel takes over from its row.
+const cloudRows = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (!target.isConnected) continue;
+    const id = target.dataset.editShareCloud;
+    const editing = $('#shareCloudModal').classList.contains('open') && $('#shareCloudForm').dataset.share === id;
+    if (!isIntersecting || editing) stopDeliveryProgress(target);
+    else observeCloudProgress(id);
+  }
+}) : {
+  observe: button => observeCloudProgress(button.dataset.editShareCloud),
+  unobserve() {},
+  disconnect() {},
+};
+let cloudEditorSession = 0;
+let deliveriesRequest = 0;
+let deliveryExpiryTimer;
+
+function cloudSettingsButton(item) {
+  if (!item.cloud_configured) return '';
+  const label = item.cloud_quality ? `${item.cloud_quality} 云缓存 · 查询中` : '配置云缓存';
+  return `<button class="secondary" data-edit-share-cloud="${item.id}" data-cloud-quality="${esc(item.cloud_quality)}"
+    data-watermark-resolution="${esc(item.watermark_resolution || '')}">${esc(label)}</button>`;
+}
+
+function observeCloudProgress(shareId, panel = null) {
+  const id = String(shareId);
+  const row = () => $(`[data-edit-share-cloud="${id}"]`, $('#deliveryList'));
+  const target = panel || row();
+  if (!target) return;
+  stopDeliveryProgress(target);
+  const session = {};
+  deliverySessions.set(target, session);
+  const current = () => deliverySessions.get(target) === session && target.isConnected &&
+    (panel || $('#view-deliveries').classList.contains('active'));
+  const path = `/api/shares/${id}/cloud-cache`;
+  if (panel) {
+    panel.hidden = false;
+    panel.innerHTML = `<div role="status">正在读取云缓存进度…</div>
+      <progress aria-label="云缓存进度" max="1"></progress><div class="watermark-details"></div>
+      <div class="cloud-video-list"></div>
+      <div class="watermark-tools"><button type="button" class="secondary" data-retry-cloud hidden>补齐云缓存</button>
+      <button type="button" class="secondary" data-verify-cloud hidden>核对云端</button>
+      <button type="button" class="secondary" data-reload-cloud disabled>刷新进度</button></div>`;
+  }
+  const status = panel && $('[role=status]', panel);
+  const details = panel && $('.watermark-details', panel);
+  const bar = panel && $('progress', panel);
+  const retry = panel && $('[data-retry-cloud]', panel);
+  const refresh = panel && $('[data-reload-cloud]', panel);
+  const check = panel && $('[data-verify-cloud]', panel);
+  const videos = panel && $('.cloud-video-list', panel);
+  async function update(restart = false, versionId = null) {
+    if (!current() || session.busy) return;
+    session.busy = true;
+    clearTimeout(session.timer);
+    if (panel) {
+      check.disabled = retry.disabled = refresh.disabled = true;
+      $$('button', videos).forEach(el => { el.disabled = true; });
+    }
+    try {
+      if (restart) {
+        status.textContent = versionId ? '正在安排单条视频重传…' : '正在安排云缓存任务…';
+        await api(versionId ? path + '/versions/' + versionId : path, {method: 'POST'});
+        session.verify = Boolean(versionId);
+        if (!current()) return;
+      }
+      const verify = session.verify && !session.active;
+      const query = panel ? '?details=true' + (verify ? '&verify=true' : '') : '';
+      const {quality, total, ready, active, status: state, progress, videos: items = []} = await api(path + query);
+      if (!current()) return;
+      session.active = active;
+      if (session.verify && !active && !verify) {
+        session.timer = setTimeout(() => update(), 0);
+        return;
+      }
+      if (!active) session.verify = false;
+      const complete = total > 0 && ready === total;
+      const preparing = state === 'queued' ? '等待处理' : '准备中';
+      const button = row();
+      if (button) {
+        button.dataset.cloudQuality = quality;
+        const count = !total ? '暂无视频' : complete ? `${ready} 个就绪` : `${ready} / ${total} 就绪`;
+        button.textContent = `${quality} 云缓存 · ${active ? preparing : count}`;
+      }
+      if (panel) {
+        const title = active ? `云缓存${preparing}` : !total ? '暂无可缓存的视频' : verify && !complete ? '部分视频未通过核对'
+          : state === 'failed' && !verify ? '云缓存未完成' : complete ? '云缓存已就绪'
+          : state === 'cancelled' ? '云缓存任务已取消' : state === 'failed' ? '云缓存未完成' : '部分视频尚未缓存';
+        status.textContent = `${title} · ${quality} · ${ready} / ${total}`;
+        bar.hidden = !total;
+        bar.value = progress;
+        details.textContent = active ? '客户可以先从 NAS 播放可用的视频。' : !total ? '请检查分享范围和交付版本。'
+          : verify ? '已核对云端文件是否存在及大小。缺失或大小异常时，可单独重传。'
+          : state === 'failed' ? '上次任务失败。请检查原片、可用空间和对象存储设置后重试。'
+          : complete ? '根据本地记录显示。若播放异常，可核对云端文件或单独重传。' : '可补齐缺少的代理，或单独重传某个视频。';
+        retry.hidden = active || !items.some(item => item.state === 'absent');
+        retry.textContent = state === 'failed' || state === 'cancelled' ? '重试云缓存' : '补齐云缓存';
+        check.hidden = active || !items.some(item => item.state !== 'absent');
+        const labels = {absent:'尚未缓存', registered:'已登记', verified:'大小一致', missing:'云端缺失',
+          mismatch:'大小异常', unknown:'无法核对，请检查存储权限或网络'};
+        const scroll = videos.scrollTop;
+        videos.innerHTML = items.map(item => `<div class="cloud-video-row" data-cloud-video="${Number(item.version_id)}"
+          ${['missing','mismatch','unknown'].includes(item.state) ? 'data-issue' : ''}>
+          <div><b>${esc(item.title)}</b><small>V${Number(item.version_number)} · ${esc(labels[item.state])}</small></div>
+          <button type="button" class="secondary" data-repair-cloud-version="${Number(item.version_id)}"
+            ${active ? 'disabled' : ''}>${item.state === 'absent' ? '上传' : '重传'}</button></div>`).join('');
+        videos.scrollTop = scroll;
+      }
+      if (active) session.timer = setTimeout(() => update(), 2000);
+    } catch (error) {
+      if (!current()) return;
+      if (panel) {
+        status.textContent = error.message;
+        details.textContent = '';
+        videos.replaceChildren();
+        bar.hidden = retry.hidden = check.hidden = true;
+      } else target.textContent = '云缓存 · 点击查看进度';
+    } finally {
+      session.busy = false;
+      if (panel) check.disabled = retry.disabled = refresh.disabled = false;
+    }
+  }
+  if (panel) {
+    check.onclick = () => {
+      session.verify = true;
+      status.textContent = '正在核对云端文件…';
+      update();
+    };
+    videos.onclick = event => {
+      const button = event.target.closest('[data-repair-cloud-version]');
+      if (button && !button.disabled) update(true, button.dataset.repairCloudVersion);
+    };
+    retry.onclick = () => update(true);
+    refresh.onclick = () => { session.verify = false; update(); };
+  }
+  return update();
+}
+
+function deliveryDeadline(item, sentAt = performance.now()) {
+  if (item.expired) return 0;
+  if (!item.expires_at) return Infinity;
+  // A delayed response must not restart the clock. The first estimate includes
+  // time spent preparing previews on the server, the second excludes it.
+  const remaining = item.expires_in_ms ?? (Date.parse(item.expires_at) - Date.now());
+  const atStart = item.authorized_expires_in_ms ?? remaining;
+  if (![remaining, atStart].every(ms => Number.isFinite(ms) && ms > 0)) return 0;
+  return Math.min(sentAt + atStart, performance.now() + remaining);
+}
+
+function clearShareResult(box) {
+  box.hidden = true;
+  $('input', box).value = '';
+  $('img', box).removeAttribute('src');
+  $$('a', box).forEach(link => link.removeAttribute('href'));
+}
+
+function watchShareExpiry(deadline, expire) {
+  if (deadline === Infinity) return;
+  let timer;
+  function stop() {
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', check);
+    window.removeEventListener('pageshow', check);
+  }
+  function check() {
+    clearTimeout(timer);
+    const left = deadline - performance.now();
+    if (left > 0) {
+      timer = setTimeout(check, Math.min(2147483647, Math.ceil(left)));
+      return;
+    }
+    stop();
+    expire();
+  }
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('pageshow', check);
+  check();
+  return stop;
+}
+
+function schedulePreviewExpiry(deadline) {
+  stopCreatedExpiry?.();
+  stopCreatedExpiry = watchShareExpiry(deadline, () => {
+    for (const panel of [$('#shareWatermarkProgress'), $('#shareCloudProgress')]) {
+      stopDeliveryProgress(panel);
+      panel.hidden = true;
+    }
+    clearShareResult($('#shareCreated'));
+    toast('链接已过期，请设置新的有效期再创建分享。', true);
+  });
+}
+
+function displayShareResult(box, share, ready = true) {
+  clearShareResult(box);
+  const url = new URL(share.public_url || share.url, location.origin);
+  $('input', box).value = url.href;
+  // Preview uses the local guest route. Never send a token to an untested customer address.
+  const preview = $('[data-preview]', box);
+  preview.href = location.origin + url.pathname;
+  preview.hidden = !ready;
+  const qr = $('.share-qr', box);
+  qr.dataset.available = share.qr_image ? 'yes' : 'no';
+  qr.hidden = !share.qr_image || !ready;
+  if (share.qr_image) {
+    $('img', qr).src = share.qr_image;
+    $('a', qr).href = share.qr_image;
+  }
+  box.hidden = false;
+}
+
+let deliveryEdit = null;
+const verifyDeliveryForm = $('#deliveryVerifyForm');
+const deliverySettingsForm = $('#deliverySettingsForm');
+const refreshDeliveryOrigin = window.NASAccessAddress.bind(verifyDeliveryForm);
+deliverySettingsForm.elements.watermark_position.replaceChildren(
+  ...Array.from($('#shareForm [name=watermark_position]').options, option => option.cloneNode(true)));
+
+function resetVerifiedLink() {
+  if (deliveryEdit) deliveryEdit.verifying = null;
+  clearShareResult($('#deliveryVerified'));
+  $('#deliveryVerifyStatus').textContent = '';
+  $('button', verifyDeliveryForm).disabled = false;
+}
+
+function resetDeliverySettings() {
+  deliveryEdit?.stopExpiry?.();
+  deliveryEdit = null;
+  stopDeliveryProgress($('#settingsWatermarkProgress'));
+  $('#settingsWatermarkProgress').hidden = true;
+  $('#deliverySettingsSummary').replaceChildren();
+  $('#deliveryVerify').open = false;
+  $('#deliveryVerify').hidden = $('#removeDelivery').hidden = $('#reloadDeliverySettings').hidden = true;
+  resetVerifiedLink();
+  verifyDeliveryForm.reset();
+  $('#deliveryOriginWarning').hidden = true;
+  deliverySettingsForm.reset();
+  deliverySettingsForm.hidden = true;
+  $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+}
+
+const deliveryFieldNames = {description: '描述', status: '流程状态', rating: '评级', tags: '项目标签', metadata: '文件信息'};
+const deliveryFieldLevel = (item, key) => item.editable_fields.includes(key) ? 'edit'
+  : item.visible_fields.includes(key) ? 'view' : 'hide';
+
+function renderDeliveryRights(item) {
+  const group = $('#deliveryRights');
+  group.hidden = group.disabled = !item.active;
+  const fields = deliverySettingsForm.elements;
+  fields.can_comment.checked = item.can_comment;
+  fields.can_download.checked = item.can_download;
+  $('#deliveryDownloadLabel').textContent = item.file_watermark ? '允许下载带水印副本' : '允许下载原文件';
+  $('#deliveryDownloadHint').textContent = item.file_watermark
+    ? '访客只能取得带水印的素材副本。'
+    : '关闭下载后，直接播放的视频仍可能使用原文件。敏感素材建议新建带文件水印的链接。';
+  const list = $('#deliveryFieldAccess');
+  list.replaceChildren();
+  for (const [key, title] of Object.entries(deliveryFieldNames)) {
+    const label = document.createElement('label');
+    label.textContent = title;
+    const select = document.createElement('select');
+    select.name = 'access_' + key;
+    select.add(new Option('隐藏', 'hide'));
+    select.add(new Option('只读', 'view'));
+    if (['description', 'status', 'rating'].includes(key)) select.add(new Option('可编辑', 'edit'));
+    select.value = deliveryFieldLevel(item, key);
+    label.append(select);
+    list.append(label);
+  }
+}
+
+function deliveryRightsChanges(item, patch) {
+  const changes = [];
+  if (!item.active) return changes;
+  const fields = deliverySettingsForm.elements;
+  const permissions = {visible_fields: [], editable_fields: []};
+  for (const key of ['can_comment', 'can_download']) {
+    permissions[key] = fields[key].checked;
+    if (item[key] !== permissions[key]) {
+      const action = key === 'can_comment' ? '评论及附件上传' : item.file_watermark ? '下载水印副本' : '下载原文件';
+      changes.push((permissions[key] ? '允许' : '关闭') + action);
+    }
+  }
+  for (const [key, title] of Object.entries(deliveryFieldNames)) {
+    const select = fields['access_' + key];
+    if (select.value !== 'hide') permissions.visible_fields.push(key);
+    if (select.value === 'edit') permissions.editable_fields.push(key);
+    if (select.value !== deliveryFieldLevel(item, key)) changes.push(title + '改为' + select.selectedOptions[0].text);
+  }
+  if (changes.length) patch.permissions = permissions;
+  return changes;
+}
+
+function renderDeliverySettings(item, deadline) {
+  resetDeliverySettings();
+  const edit = deliveryEdit = {id: item.id, item, deadline};
+  const names = fields => fields.map(key => deliveryFieldNames[key]).filter(Boolean).join('、') || '无';
+  const versions = item.version_id ? (item.version_number ? '指定 V' + item.version_number : '指定版本不可用')
+    : item.can_view_versions ? '含历史版本' : '仅当前版本';
+  const access = [item.access_code_required ? '需访问码' : '无需访问码', item.can_comment ? '可评论' : '不可评论',
+    item.can_download ? (item.file_watermark ? '可下载水印副本' : '可下载原件') : '不可下载',
+    item.cloud_quality ? '云缓存 ' + item.cloud_quality : ''].filter(Boolean).join(' · ');
+  const status = item.expired ? '已过期' : item.enabled ? '已启用' : '已关闭';
+  const summary = $('#deliverySettingsSummary');
+  for (const [title, value] of [
+    [status, item.expires_at ? '有效期至 ' + fmtTime(item.expires_at) : '无到期时间'],
+    ['范围', item.scope_label + ' · ' + fmtCount(item.asset_count) + ' 项 · ' + versions],
+    ['权限', access], ['可见字段', names(item.visible_fields)], ['允许编辑', names(item.editable_fields)],
+  ]) {
+    const key = document.createElement('b'), line = document.createElement('span');
+    key.textContent = title;
+    line.textContent = value;
+    summary.append(key, line);
+  }
+  $('#deliverySettingsStatus').textContent = item.watermark_task_failed || item.cloud_task_failed
+    ? '设置已保存，有任务未能启动，请检查水印进度和云缓存。' : '';
+  deliverySettingsForm.hidden = false;
+  renderDeliveryRights(item);
+  for (const key of ['name', 'layout', 'sort', 'watermark_text', 'watermark_position']) {
+    deliverySettingsForm.elements[key].value = item[key] || '';
+  }
+  const stamp = item.active && item.file_watermark;
+  $('#deliveryStampFields').hidden = !stamp;
+  $('#deliveryStampHint').textContent = (item.watermark_logo ? '沿用原标识。' : '需保留水印文字。') + '修改后将重新生成副本。';
+  deliverySettingsForm.elements.watermark_text.required = stamp && !item.watermark_logo;
+  if (stamp) showWatermarkProgress($('#settingsWatermarkProgress'), item.id);
+  $('#removeDelivery').hidden = item.enabled;
+  verifyDeliveryForm.elements.share_origin.value = state.branding?.share_origin || location.origin;
+  refreshDeliveryOrigin();
+  $('#deliveryVerify').hidden = !item.active || stamp;
+  if (!item.active || !item.expires_at) return;
+  edit.expire = () => {
+    if (deliveryEdit !== edit) return;
+    renderDeliverySettings({...item, active: false, expired: true}, 0);
+    $('#deliverySettingsStatus').textContent = '链接已过期，已清除临时预览。';
+  };
+  edit.stopExpiry = watchShareExpiry(deadline, edit.expire);
+}
+
+function deliveryEditError(error) {
+  $('#deliverySettingsStatus').textContent = error.message;
+  $('#reloadDeliverySettings').hidden = false;
+  $('#deliverySettingsStatus').scrollIntoView({block: 'nearest'});
+}
+
+async function openDeliverySettings(id) {
+  resetDeliverySettings();
+  const edit = deliveryEdit = {id};
+  $('#deliverySettingsStatus').textContent = '正在读取分享设置…';
+  openModal($('#deliverySettingsModal'));
+  try {
+    const sentAt = performance.now();
+    const item = await api('/api/shares/' + id + '/settings');
+    if (deliveryEdit === edit) renderDeliverySettings(item, deliveryDeadline(item, sentAt));
+  } catch (error) {
+    if (deliveryEdit === edit) deliveryEditError(error);
+  }
+}
+
+$('#reloadDeliverySettings').onclick = () => openDeliverySettings(deliveryEdit.id);
+deliverySettingsForm.onsubmit = async event => {
+  event.preventDefault();
+  const edit = deliveryEdit;
+  if (!edit?.item || edit.busy) return;
+  const item = edit.item, patch = {revision: item.revision};
+  const keys = ['name', 'layout', 'sort'];
+  if (item.active && item.file_watermark) keys.push('watermark_text', 'watermark_position');
+  for (const key of keys) {
+    const value = deliverySettingsForm.elements[key].value.trim();
+    if (value !== item[key]) patch[key] = value;
+  }
+  const rightsChanges = deliveryRightsChanges(item, patch);
+  if (Object.keys(patch).length === 1) return toast('设置没有变化');
+  if (rightsChanges.length && !await confirmDialog({
+    title: '更新这条链接的访客权限？', confirmText: '确认更改',
+    body: rightsChanges.join('，') + '。原链接继续有效，访客需刷新页面。已取得的内容无法收回。'
+      + (item.cloud_quality ? '已签发的云端播放地址最多还能使用 5 分钟。' : ''),
+  })) return;
+  if (edit !== deliveryEdit) return;
+  if (('watermark_text' in patch || 'watermark_position' in patch) && !await confirmDialog({
+    title: '重新生成文件水印？', confirmText: '保存并重新生成',
+    body: '原链接继续使用。新副本就绪前，访客暂时无法预览对应文件。已下载的文件无法收回。'
+      + (item.cloud_quality ? '云缓存也会重建，已签发的云端地址最多还能使用 5 分钟。' : ''),
+  })) return;
+  if (edit !== deliveryEdit) return;
+  edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
+  try {
+    const sentAt = performance.now();
+    const updated = await api('/api/shares/' + item.id + '/settings', {method: 'PATCH', body: JSON.stringify(patch)});
+    if (deliveryEdit === edit) {
+      renderDeliverySettings(updated, Math.min(edit.deadline, deliveryDeadline(updated, sentAt)));
+      toast(rightsChanges.length ? '权限已更新，请通知访客刷新原链接' : '已保存，原链接和访问权限不变');
+    }
+    await loadDeliveries();
+  } catch (error) {
+    if (deliveryEdit === edit) deliveryEditError(error);
+  } finally {
+    if (deliveryEdit === edit) edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+  }
+};
+
+$('#removeDelivery').onclick = async () => {
+  const edit = deliveryEdit;
+  if (!edit?.item || edit.item.enabled || edit.busy || !await confirmDialog({
+    title: '永久删除已关闭的链接？', confirmText: '永久删除', danger: true,
+    body: '删除「' + edit.item.name + '」后无法重新启用。项目素材和审阅意见将保留。',
+  }) || deliveryEdit !== edit) return;
+  edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
+  try {
+    await api('/api/shares/' + edit.id, {method: 'DELETE', body: JSON.stringify({confirm: true, revision: edit.item.revision})});
+    if (deliveryEdit === edit) closeModal($('#deliverySettingsModal'));
+    await loadDeliveries();
+    toast('已删除关闭的链接');
+  } catch (error) {
+    if (deliveryEdit === edit) deliveryEditError(error);
+  } finally {
+    if (deliveryEdit === edit) edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+  }
+};
+
+verifyDeliveryForm.oninput = () => {
+  resetVerifiedLink();
+  const fields = verifyDeliveryForm.elements;
+  const warning = $('#deliveryOriginWarning');
+  try {
+    warning.hidden = new URL(fields.original.value).origin === new URL(fields.share_origin.value).origin;
+  } catch { warning.hidden = true; }
+};
+verifyDeliveryForm.onsubmit = async event => {
+  event.preventDefault();
+  const edit = deliveryEdit;
+  if (!edit?.item?.active || edit.busy || edit.verifying) return;
+  if (edit.deadline <= performance.now()) return edit.expire();
+  resetVerifiedLink();
+  const status = $('#deliveryVerifyStatus');
+  const raw = verifyDeliveryForm.elements.original.value.trim();
+  const match = /^https?:\/\/[^/?#@\s\\]+\/share\/((?:v2\.)?[A-Za-z0-9_-]+)\/?$/i.exec(raw);
+  const origin = window.NASAccessAddress.describe(verifyDeliveryForm.elements.share_origin.value);
+  if (!match || !origin.valid) {
+    status.textContent = '请检查原链接和客户访问地址。原链接不要包含参数或访问码。';
+    return;
+  }
+  const request = edit.verifying = {};
+  $('button', verifyDeliveryForm).disabled = true;
+  try {
+    const result = await api('/api/shares/' + edit.id + '/verify-link', {
+      method: 'POST', body: JSON.stringify({token: match[1], share_origin: origin.origin}),
+    });
+    if (deliveryEdit !== edit || edit.verifying !== request) return;
+    if (edit.deadline <= performance.now()) return edit.expire();
+    displayShareResult($('#deliveryVerified'), result);
+    $('#deliveryVerified').scrollIntoView({block: 'nearest'});
+  } catch (error) {
+    if (deliveryEdit !== edit || edit.verifying !== request) return;
+    if ([404, 409].includes(error.status)) return openDeliverySettings(edit.id);
+    status.textContent = error.message;
+  } finally {
+    if (deliveryEdit === edit && edit.verifying === request) {
+      edit.verifying = null;
+      $('button', verifyDeliveryForm).disabled = false;
+    }
+  }
+};
+
+function renderDeliveryRow(item) {
+  const active = item.enabled && !item.expired;
+  const label = item.expired ? (item.enabled ? '已过期' : '已过期 · 已关闭') : active ? '已启用' : '已关闭';
+  const expires = item.expires_at ? `有效期至 ${esc(fmtTime(item.expires_at))}` : '长期有效';
+  const watermark = item.watermark_resolution ? ` · 带水印视频最高 ${esc(item.watermark_resolution)}` : '';
+  return `<article class="delivery-row" data-delivery-id="${item.id}">
+    <span>${icon('files')}</span>
+    <div><b>${esc(item.name)}</b><small>${esc(item.project.name)} · ${esc(deliveryScopeLabel(item))} · ${expires}${watermark}</small>
+      ${item.expired ? '<small>原链接已失效。如需继续分享，请新建链接并重新确认范围。</small>' : ''}</div>
+    <div class="delivery-actions">
+      <span class="user-state ${active ? 'enabled' : item.expired ? 'expired' : ''}">${label}</span>
+      <button class="secondary" data-delivery-settings="${item.id}">分享设置</button>
+      ${active && item.file_watermark ? `<button class="secondary" data-delivery-watermark="${item.id}">水印进度</button>` : ''}
+      ${active ? cloudSettingsButton(item) : ''}
+      ${item.enabled || !item.expired ? `<button class="secondary" data-toggle-delivery="${item.id}" data-delivery-enabled="${Number(item.enabled)}">${item.enabled ? '关闭链接' : '重新启用'}</button>` : ''}
+      <button class="secondary" data-open-project-delivery="${item.project_id}">新建链接</button>
+    </div></article>`;
+}
+
+function trackDeliveryExpiry(shares, request) {
+  if (request !== deliveriesRequest) return;
+  const now = performance.now();
+  let next = Infinity;
+  for (const item of shares) {
+    if (item.expired) continue;
+    if (item.deadline > now) {
+      next = Math.min(next, item.deadline);
+      continue;
+    }
+    item.expired = true;
+    const row = $(`[data-delivery-id="${item.id}"]`, $('#deliveryList'));
+    if (!row) continue;
+    const button = $('[data-edit-share-cloud]', row);
+    if (button) {
+      cloudRows.unobserve(button);
+      stopDeliveryProgress(button);
+    }
+    row.outerHTML = renderDeliveryRow(item);
+  }
+  const active = shares.filter(item => item.enabled && !item.expired);
+  const expired = shares.filter(item => item.expired).length;
+  $('#deliverySummary').innerHTML = [
+    statsCard('分享链接', fmtCount(shares.length), `${fmtCount(active.length)} 个正在生效 · ${fmtCount(expired)} 个已过期`, 'files'),
+    statsCard('允许下载', fmtCount(active.filter(item => item.can_download).length), '仅统计生效链接', 'storage'),
+    statsCard('访问码保护', fmtCount(active.filter(item => item.access_code_required).length), '仅统计生效链接', 'check'),
+    statsCard('最近访问', fmtCount(shares.filter(item => item.last_access_at).length), '仅记录访问时间，不跟踪访客', 'activity'),
+  ].join('');
+  if (Number.isFinite(next)) {
+    // Timers longer than 2^31-1 ms wrap in browsers.
+    deliveryExpiryTimer = setTimeout(() => trackDeliveryExpiry(shares, request),
+      Math.min(2147483647, Math.max(1, Math.ceil(next - performance.now()))));
+  }
+}
+
+async function loadDeliveries() {
+  const request = ++deliveriesRequest;
+  clearTimeout(deliveryExpiryTimer);
+  try {
+    const projects = await api('/api/projects');
+    if (request !== deliveriesRequest) return;
+    const groups = await Promise.all(projects.map(async project => {
+      try {
+        const detail = await api(`/api/projects/${project.id}`);
+        return (detail.shares || []).map(share => ({
+          ...share, project, cloud_configured: detail.cloud_video_cache, deadline: deliveryDeadline(share),
+        }));
+      } catch (error) {
+        if ([403, 404].includes(error.status)) return [];
+        throw error;
+      }
+    }));
+    if (request !== deliveriesRequest) return;
+    const shares = groups.flat();
+    cloudRows.disconnect();
+    $('#deliveryList').innerHTML = shares.length
+      ? shares.map(renderDeliveryRow).join('')
+      : '<div class="empty-state"><b>还没有外部分享</b><p>进入项目后创建带权限和水印的审阅链接。</p></div>';
+    trackDeliveryExpiry(shares, request);
+    for (const button of $$('[data-edit-share-cloud]', $('#deliveryList'))) {
+      if (button.dataset.cloudQuality) cloudRows.observe(button);
+    }
+  } catch (error) {
+    if (request !== deliveriesRequest) return;
+    cloudRows.disconnect();
+    $('#deliverySummary').replaceChildren();
+    $('#deliveryList').textContent = error.message;
+    toast(error.message, true);
+  }
+}
+
+const inventory = {offset: 0, limit: 20, request: 0, timer: null};
+
+async function loadCloudInventory(offset = 0) {
+  clearTimeout(inventory.timer);
+  const request = ++inventory.request;
+  const list = $('#cloudInventoryList');
+  const status = $('#cloudInventoryStatus');
+  const prev = $('#cloudInventoryPrev');
+  const next = $('#cloudInventoryNext');
+  prev.disabled = next.disabled = true;
+  status.textContent = '正在读取缓存明细…';
+  const params = new URLSearchParams({
+    q: $('#cloudInventorySearch').value.trim(), state: $('#cloudInventoryState').value,
+    limit: inventory.limit, offset,
+  });
+  try {
+    const {items, total, counts} = await api('/api/settings/cloud-cache/objects?' + params);
+    if (request !== inventory.request) return;
+    if (offset && !items.length) {
+      return loadCloudInventory(Math.max(0, Math.ceil(total / inventory.limit) - 1) * inventory.limit);
+    }
+    inventory.offset = offset;
+    $('#cloudInventoryCounts').innerHTML = `<span>登记容量<strong>${fmtBytes(counts.bytes)}</strong></span>
+      <span>使用中<strong>${fmtCount(counts.active)} 个</strong></span>
+      <span>闲置 ${fmtCount(counts.idle)} 个<strong>${fmtBytes(counts.idle_bytes)}</strong></span>`;
+    list.innerHTML = items.map(item => {
+      const idle = item.state === 'idle';
+      const time = idle ? item.idle_at : item.expires_at;
+      const date = time && Number.isFinite(Date.parse(time)) ? fmtDate(time) : '';
+      const usage = item.state === 'active' ? `${fmtCount(item.references)} 个链接` : '处理中';
+      const when = idle ? date ? date + ' 起闲置' : '没有有效引用' : date ? date + ' 到期' : '等待更新';
+      return `<article data-cache-row="${esc(item.id)}">
+        <div><b>${esc(item.title || '已移除的素材')}</b>
+        <small>${esc(item.project || '项目已移除')} · ${item.version_number ? 'V' + Number(item.version_number) + ' · ' : ''}${esc(item.quality)}</small></div>
+        <div><b>${fmtBytes(item.size)}</b><small>${esc(when)}</small></div>
+        ${idle ? '<button type="button" class="danger" data-remove-cache>清理闲置</button>' : `<span class="cache-usage">${usage}</span>`}
+      </article>`;
+    }).join('');
+    list.scrollTop = 0;
+    status.textContent = total ? `第 ${offset + 1}–${offset + items.length} 项，共 ${fmtCount(total)} 项` : '没有符合条件的缓存副本';
+    prev.disabled = offset === 0;
+    next.disabled = offset + items.length >= total;
+  } catch (error) {
+    if (request !== inventory.request) return;
+    list.replaceChildren();
+    status.textContent = error.message;
+  }
+}
+
+$('#openCloudInventory').onclick = () => {
+  $('#cloudInventoryState').value = 'all';
+  $('#cloudInventorySearch').value = '';
+  $('#cloudInventoryCounts').replaceChildren();
+  $('#cloudInventoryList').replaceChildren();
+  openModal($('#cloudInventoryModal'));
+  loadCloudInventory();
+};
+$('#cloudInventorySearch').oninput = () => {
+  inventory.request++;
+  clearTimeout(inventory.timer);
+  $('#cloudInventoryList').replaceChildren();
+  $('#cloudInventoryStatus').textContent = '正在读取缓存明细…';
+  $('#cloudInventoryPrev').disabled = $('#cloudInventoryNext').disabled = true;
+  inventory.timer = setTimeout(() => loadCloudInventory(), 240);
+};
+$('#cloudInventorySearch').onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing) loadCloudInventory();
+};
+$('#cloudInventoryState').onchange = () => loadCloudInventory();
+$('#refreshCloudInventory').onclick = () => loadCloudInventory(inventory.offset);
+$('#cloudInventoryPrev').onclick = () => loadCloudInventory(Math.max(0, inventory.offset - inventory.limit));
+$('#cloudInventoryNext').onclick = () => loadCloudInventory(inventory.offset + inventory.limit);
+$('#cloudInventoryList').onclick = async event => {
+  const button = event.target.closest('[data-remove-cache]');
+  if (!button || button.disabled) return;
+  const row = button.closest('[data-cache-row]');
+  const confirmed = await confirmDialog({
+    title: '清理这个闲置副本？', danger: true, confirmText: '清理副本',
+    body: `将删除「${$('b', row).textContent}」的云端副本，保留 NAS 原片和本地代理。清理前会再次检查有没有链接在使用它。`,
+  });
+  if (!confirmed || !row.isConnected) return;
+  button.disabled = true;
+  try {
+    await api('/api/settings/cloud-cache/objects/' + encodeURIComponent(row.dataset.cacheRow), {method: 'DELETE'});
+    toast('已清理闲置副本');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    if ($('#cloudInventoryModal').classList.contains('open')) loadCloudInventory(inventory.offset);
+    loadCloudRetention();
+  }
+};
 
 async function loadCloudRetention() {
   const summary = $('#cloudCacheSummary');
@@ -3254,19 +4766,30 @@ $('#cloudRetentionForm').addEventListener('submit', async event => {
   } catch (error) { toast(error.message, true); }
 });
 
+function updateCloudSettingsHint() {
+  $('#cloudSettingsHint').textContent = $('#shareCloudForm').elements.quality.value
+    ? '保存后自动生成缺少的代理，再上传所选画质。原客户链接仍有效。'
+    : '关闭后将从 NAS 播放。已签发的云端播放地址最多还可使用 5 分钟。';
+}
+
+$('#shareCloudForm select').addEventListener('change', updateCloudSettingsHint);
 $('#shareCloudForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = $('button.primary', form);
+  const id = form.dataset.share;
+  const session = cloudEditorSession;
   button.disabled = true;
   try {
-    const result = await api(`/api/shares/${form.dataset.share}/cloud-cache`,
+    const result = await api(`/api/shares/${id}/cloud-cache`,
       {method: 'PUT', body: JSON.stringify({quality: form.elements.quality.value})});
+    if (session !== cloudEditorSession) return loadDeliveries();
+    button.disabled = false;
     closeModal($('#shareCloudModal'));
-    toast(result.task_id ? '已开始准备云缓存，可在任务中心查看进度' : '已关闭此链接的云缓存');
+    toast(result.task_id ? '正在准备云缓存，完成后将自动更新' : '已关闭此链接的云缓存');
     await loadDeliveries();
-  } catch (error) { toast(error.message, true); }
-  finally { button.disabled = false; }
+  } catch (error) { if (session === cloudEditorSession) toast(error.message, true); }
+  finally { if (session === cloudEditorSession) button.disabled = false; }
 });
 
 function reviewFrameRate() {
@@ -3279,24 +4802,115 @@ function reviewMedia() {
   return $('#reviewCanvas video, #reviewCanvas audio');
 }
 
-function stepReviewFrame(direction) {
-  const media = reviewMedia();
-  if (!media) return;
+function finalFrame(media, rate) {
+  return Number.isFinite(media?.duration) ? Math.max(0, Math.ceil((media.duration - .001) * rate) - 1) : Infinity;
+}
+
+function frameAt(seconds, rate, last) {
+  // Browser clocks and comment inputs may round frame boundaries to milliseconds.
+  return Math.min(last, Math.max(0, Math.floor((seconds + .0005) * rate)));
+}
+
+function videoSeekSeconds(seconds) {
+  // Chrome truncates some decimal seeks to the previous microsecond.
+  return seconds ? (Math.ceil(seconds * 1e6) + 1) / 1e6 : 0;
+}
+
+function seekAdjacentFrame(media, rate, direction) {
+  if (!media || media.readyState < 1 || !Number.isFinite(media.duration)) return;
+  const last = finalFrame(media, rate);
+  const target = Math.min(last, Math.max(0, frameAt(media.currentTime, rate, last) + direction));
   media.pause();
-  media.currentTime = Math.max(0, Math.min(media.duration || Infinity, media.currentTime + direction / reviewFrameRate()));
+  // Repeated fractional additions can turn 0.8 into 0.799999, decoding frame 19
+  // instead of 20 at 25 fps. Seek just inside the intended frame in microseconds.
+  media.currentTime = videoSeekSeconds(target / rate);
+}
+
+function stepReviewFrame(direction) {
+  seekAdjacentFrame(reviewMedia(), reviewFrameRate(), direction);
+  updateReviewTimecode();
 }
 
 function updateReviewTimecode() {
   const media = reviewMedia();
   const seconds = Number(media?.currentTime || 0);
   const fps = reviewFrameRate();
-  const displayFps = Math.max(1, Math.round(fps));
-  const frames = Math.floor((seconds - Math.floor(seconds)) * fps) % displayFps;
-  const totalSeconds = Math.floor(seconds);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor(totalSeconds / 60) % 60;
-  const secs = totalSeconds % 60;
-  $('#reviewTimecode').textContent = [hours, minutes, secs, frames].map(value => String(value).padStart(2, '0')).join(':');
+  $('#reviewTimecode').textContent = frameTimecode(frameAt(seconds, fps, finalFrame(media, fps)), fps);
+}
+
+function reviewTimeLabel(seconds) {
+  const millis = Math.round(Number(seconds) * 1000);
+  const fraction = String(millis % 1000).padStart(3, '0').replace(/0+$/, '');
+  return fmtDuration(Math.floor(millis / 1000)) + (fraction ? '.' + fraction : '');
+}
+
+function commentJumpLabel(comment) {
+  const labels = [];
+  if (comment.x != null) labels.push('查看画面标记');
+  if (comment.time_start != null) {
+    let cue = reviewTimeLabel(comment.time_start);
+    if (comment.time_end != null) cue += ' – ' + reviewTimeLabel(comment.time_end);
+    labels.push(cue);
+  }
+  return labels.join(' · ');
+}
+
+function captureAnnotationTime(form, media) {
+  if (media && !form.elements.time_start.value) {
+    form.elements.time_start.value = String(Number(media.currentTime.toFixed(3)));
+  }
+}
+
+function commentAtPlaybackTime(comment, time) {
+  if (time == null || comment.time_start == null) return true;
+  if (comment.time_end != null) {
+    const position = Math.round(time * 1000);
+    return position >= Math.round(comment.time_start * 1000) && position <= Math.round(comment.time_end * 1000);
+  }
+  // Leave instant markers visible briefly while playing.
+  return time >= comment.time_start - .12 && time <= comment.time_start + .20;
+}
+
+function annotationPlaybackTime(media) {
+  if (media?.tagName !== 'VIDEO') return null;
+  return !media.paused && !media.seeking && media.reviewFrameClock?.time != null
+    ? media.reviewFrameClock.time : media.currentTime;
+}
+
+function watchAnnotationFrames(stage, video, comments) {
+  if (video?.tagName !== 'VIDEO' || !video.requestVideoFrameCallback) return;
+  const cues = comments.filter(item => item.time_start != null && (item.x != null || item.drawing?.length));
+  const clock = video.reviewFrameClock;
+  if ((!cues.length && !video.publicFrames) || video.paused || video.seeking || video.ended) {
+    if (clock) {
+      video.cancelVideoFrameCallback(clock.handle);
+      delete video.reviewFrameClock;
+    }
+    return;
+  }
+  if (clock) {
+    clock.cues = cues;
+    return;
+  }
+  const next = {cues, time: null, handle: null};
+  video.reviewFrameClock = next;
+  function tick(_, frame) {
+    if (video.reviewFrameClock !== next) return;
+    if (!video.isConnected || video.paused || video.ended) {
+      delete video.reviewFrameClock;
+      return;
+    }
+    const previous = next.time;
+    next.time = frame.mediaTime;
+    if (video.publicFrames) updatePublicFrames(video, frame.mediaTime);
+    next.handle = video.requestVideoFrameCallback(tick);
+    // Rebuild the SVG only when crossing a cue boundary.
+    if (previous != null && !next.cues.some(cue =>
+      commentAtPlaybackTime(cue, previous) !== commentAtPlaybackTime(cue, frame.mediaTime))) return;
+    if (stage.id === 'reviewCanvas') renderReviewPins();
+    else renderPublicPins(stage.closest('[data-public-asset]'));
+  }
+  next.handle = video.requestVideoFrameCallback(tick);
 }
 
 function renderDrawingLayer(stage, comments, drafts = []) {
@@ -3304,10 +4918,10 @@ function renderDrawingLayer(stage, comments, drafts = []) {
   if (!layer) return;
   const frame = mediaFrame(stage);
   const bounds = stage.getBoundingClientRect();
-  const time = frame?.media.tagName === 'VIDEO' ? frame.media.currentTime : null;
+  watchAnnotationFrames(stage, frame?.media, comments);
+  const time = annotationPlaybackTime(frame?.media);
   const strokes = [
-    ...comments.filter(item => time == null || item.time_start == null ||
-      time >= item.time_start - .12 && time <= (item.time_end ?? item.time_start) + .20).flatMap(item => item.drawing || []),
+    ...comments.filter(item => commentAtPlaybackTime(item, time)).flatMap(item => item.drawing || []),
     ...drafts, ...(stage.activeStroke ? [stage.activeStroke] : []),
   ];
   const markup = strokes.map(stroke => {
@@ -3326,26 +4940,104 @@ function renderDrawingLayer(stage, comments, drafts = []) {
   if (layer.drawingMarkup !== markup) { layer.drawingMarkup = markup; layer.innerHTML = markup; }
 }
 
-function renderAnnotations() {
+function renderAnnotations(threads) {
   if (!state.currentAsset) return;
-  renderDrawingLayer($('#reviewCanvas'), state.currentAsset.comments.filter(item => item.version_id == null ||
-    Number(item.version_id) === Number(state.currentVersionId)), state.annotationStrokes);
+  renderDrawingLayer($('#reviewCanvas'), threads || filteredReviewThreads(), state.annotationStrokes);
 }
 
-function commentAttachmentHtml(file) {
+function commentAttachmentHtml(file, allowOriginal) {
   if (!file?.url) return '';
   const label = esc(file.original_name || file.name);
   if ((file.mime || '').startsWith('image/')) return `<a href="${esc(file.url)}" target="_blank" rel="noopener"><img class="comment-attachment-image" src="${esc(file.url)}" alt="${label}" loading="lazy"></a>`;
-  if ((file.mime || '').startsWith('video/')) return `<video class="comment-attachment-video" controls preload="metadata" src="${esc(file.url)}"></video>`;
+  if ((file.mime || '').startsWith('video/')) return `<div class="comment-video-attachment">
+    <video class="comment-attachment-video" aria-label="${label}" controls playsinline preload="metadata"
+      data-original="${esc(file.url)}" src="${esc(file.preview_url || file.url)}"></video>
+    <span class="attachment-playback-status" role="status"></span>
+    <button type="button" class="secondary" data-retry-comment-video hidden>重试预览</button>
+    ${allowOriginal ? `<a class="comment-attachment-link" href="${esc(file.url)}" download="${label}">下载原附件</a>` : ''}</div>`;
   return `<a class="comment-attachment-link" href="${esc(file.url)}" target="_blank" rel="noopener">${label}</a>`;
 }
 
-async function uploadCommentAttachment(url, file, shareAccessCode = '') {
-  const headers = { 'X-Filename': encodeURIComponent(file.name) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+async function prepareCommentVideo(video, retry = false) {
+  if (video.dataset.preparing || !video.isConnected) return;
+  video.dataset.preparing = 'true';
+  const status = $('.attachment-playback-status', video.parentElement);
+  const button = $('[data-retry-comment-video]', video.parentElement);
+  status.textContent = '正在准备兼容预览…';
+  button.hidden = true;
+  const audioOnly = video.readyState >= 1 && !video.error && !video.videoWidth;
+  try {
+    let delay = 1000;
+    while (video.isConnected) {
+      const query = new URLSearchParams({retry: String(retry), audio_only: String(audioOnly)});
+      const endpoint = video.dataset.original + '/comment-preview?' + query;
+      const result = await api(endpoint, {method:'POST'});
+      if (!video.isConnected) return;
+      if (result.status === 'audio_only') {
+        status.textContent = '';
+        return;
+      }
+      if (result.status === 'ready') {
+        status.textContent = '';
+        const time = video.currentTime;
+        const playing = !video.paused && !video.ended;
+        video.addEventListener('loadedmetadata', () => {
+          if (time > 0 && time < video.duration) video.currentTime = time;
+          if (playing) video.play().catch(() => {});
+        }, {once:true});
+        video.src = result.url;
+        return;
+      }
+      if (result.status !== 'processing') throw new Error('无法转换此视频附件');
+      retry = false;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 8000);
+    }
+  } catch (error) {
+    status.textContent = error.message;
+    button.hidden = false;
+  } finally {
+    delete video.dataset.preparing;
+  }
+}
+
+for (const container of [$('#reviewComments'), $('#publicAssets')]) {
+  container.addEventListener('loadedmetadata', event => {
+    const video = event.target;
+    if (video.matches?.('.comment-attachment-video') && video.getAttribute('src') === video.dataset.original &&
+        !video.videoWidth) prepareCommentVideo(video);
+  }, true);
+  container.addEventListener('error', event => {
+    const video = event.target;
+    if (!video.matches?.('.comment-attachment-video')) return;
+    if (video.getAttribute('src') === video.dataset.original && [3, 4].includes(video.error?.code)) {
+      prepareCommentVideo(video);
+    } else {
+      $('.attachment-playback-status', video.parentElement).textContent = '视频暂时无法播放';
+      $('[data-retry-comment-video]', video.parentElement).hidden = false;
+    }
+  }, true);
+  container.addEventListener('click', event => {
+    const retry = event.target.closest('[data-retry-comment-video]');
+    if (!retry) return;
+    const video = $('video', retry.parentElement);
+    if (video.error?.code === 2) {
+      retry.hidden = true;
+      $('.attachment-playback-status', video.parentElement).textContent = '';
+      video.load();
+    } else {
+      prepareCommentVideo(video, true);
+    }
+  });
+}
+
+async function uploadCommentAttachment(url, file, uploadKey, shareAccessCode = '') {
+  const headers = { 'X-Filename': encodeURIComponent(file.name), 'X-Attachment-Key': uploadKey };
+  if (!state.publicMode && state.token) headers.Authorization = `Bearer ${state.token}`;
   if (shareAccessCode) headers['X-Share-Access-Code'] = shareAccessCode;
   const csrf = document.cookie.split('; ').find(item => item.startsWith('nas_ai_csrf='))?.split('=').slice(1).join('=');
   if (csrf) headers['X-CSRF-Token'] = decodeURIComponent(csrf);
+  if (state.publicMode) return guestRequest(url, {headers, body: file});
   const response = await fetch(url, { method: 'POST', headers, body: file });
   if (!response.ok) {
     let detail = `附件上传失败 (${response.status})`;
@@ -3353,6 +5045,183 @@ async function uploadCommentAttachment(url, file, shareAccessCode = '') {
     throw new Error(detail);
   }
   return response.json();
+}
+
+// Keep only file descriptors in the tab session. A reload asks the author to
+// select the local file again and reuses its original upload receipt.
+const attachmentStorage = 'nasAiReviewAttachmentRetries.v1';
+const pendingAttachments = new Map();
+try {
+  for (const item of JSON.parse(sessionStorage.getItem(attachmentStorage) || '[]')) {
+    if (/^[0-9a-f]{32}$/.test(item.key) && Number.isInteger(item.commentId)) {
+      pendingAttachments.set(item.key, {...item, file: null, error: '请重新选择此文件'});
+    }
+  }
+} catch {}
+function saveAttachmentRetries() {
+  try {
+    const items = [...pendingAttachments.values()].map(({key, name, size, commentId, assetId, scope}) =>
+      ({key, name, size, commentId, assetId, scope}));
+    if (items.length) sessionStorage.setItem(attachmentStorage, JSON.stringify(items));
+    else sessionStorage.removeItem(attachmentStorage);
+  } catch { /* Files still remain available in this page if storage is full. */ }
+}
+
+function attachmentScope(share = state.publicShareData?.share) {
+  return state.publicMode ? 'share-' + share?.id : 'member-' + (state.user?.id ?? state.user?.username ?? '');
+}
+
+function uploadRows(commentId, scope) {
+  const items = [...pendingAttachments.values()].filter(item => item.commentId === commentId && item.scope === scope);
+  return items.map(item => {
+    const name = esc(item.name);
+    const action = !item.error ? '' : item.file
+      ? `<button type="button" class="secondary" data-retry-attachment="${item.key}" aria-label="重试 ${name}">重试</button>`
+      : `<label class="attachment-reselect">选择文件<input type="file" data-pick-attachment="${item.key}" aria-label="重新选择 ${name}"></label>`;
+    return `<div class="attachment-upload-row"><span><b>${name}</b> · ${esc(item.error || item.progress || '等待上传')}</span>
+      ${action}${item.error ? `<button type="button" class="secondary" data-drop-attachment="${item.key}" aria-label="放弃补传 ${name}">放弃补传</button>` : ''}</div>`;
+  }).join('');
+}
+
+function confirmUploadedFiles(comments, scope) {
+  if (!pendingAttachments.size) return;
+  // The server may have committed a file before its response reached this tab.
+  let changed = false;
+  for (const comment of comments) {
+    for (const file of comment.attachments || []) {
+      const item = pendingAttachments.get(file.upload_id);
+      if (item && item.scope === scope && item.commentId === comment.id) {
+        pendingAttachments.delete(item.key);
+        changed = true;
+      }
+    }
+  }
+  if (changed) saveAttachmentRetries();
+}
+
+function commentUploadStatus(id, scope) {
+  return `<div data-review-uploads="${id}" aria-live="polite">${uploadRows(id, scope)}</div>`;
+}
+
+function repaintUploads(id) {
+  for (const box of $$('[data-review-uploads="' + id + '"]')) box.innerHTML = uploadRows(id, attachmentScope());
+}
+
+function submissionKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+}
+
+function queueCommentFiles(comment, files, scope) {
+  const queued = files.map(file => {
+    const key = submissionKey();
+    const item = {key, file, name:file.name, size:file.size, commentId:comment.id, assetId:comment.asset_id, scope};
+    pendingAttachments.set(key, item);
+    return item;
+  });
+  if (queued.length) saveAttachmentRetries();
+  return queued;
+}
+
+async function sendCommentFile(item) {
+  if (!item.file || item.progress) return;
+  if (item.scope !== attachmentScope()) {
+    item.error = '请在原评论下重试';
+    return;
+  }
+  item.progress = '正在上传';
+  item.error = '';
+  repaintUploads(item.commentId);
+  const prefix = state.publicMode ? '/api/public/shares/' + location.pathname.split('/')[2] : '/api';
+  try {
+    const receipt = await uploadCommentAttachment(`${prefix}/comments/${item.commentId}/attachments`, item.file, item.key,
+      state.publicMode ? state.publicAccessCode : '');
+    if (!receipt) return;
+    pendingAttachments.delete(item.key);
+    saveAttachmentRetries();
+  } catch (error) {
+    item.error = error instanceof TypeError ? '连接中断' : error.message;
+  } finally {
+    item.progress = '';
+    repaintUploads(item.commentId);
+  }
+}
+
+const commentRefreshes = new Map();
+
+function visibleCommentAsset(assetId) {
+  return state.publicMode ? state.publicShareData?.assets.find(item => item.id === assetId)
+    : state.currentAsset?.id === assetId ? state.currentAsset : null;
+}
+
+function displayCommentList(asset) {
+  if (!state.publicMode) return renderReviewComments();
+  const card = $('[data-public-asset="' + asset.id + '"]');
+  if (!card) return;
+  $('.public-comment-list', card).innerHTML = publicComments(asset, state.publicVersionIds[asset.id], state.publicShareData.share);
+  renderPublicTimeline(card);
+  renderPublicPins(card);
+}
+
+function showSubmittedComment(comment) {
+  commentRefreshes.delete(comment.asset_id);
+  const asset = visibleCommentAsset(comment.asset_id);
+  if (!asset) return;
+  if (!asset.comments.some(item => item.id === comment.id)) asset.comments.push(comment);
+  displayCommentList(asset);
+}
+
+async function refreshReviewCommentList(assetId, scope) {
+  if (attachmentScope() !== scope) return;
+  const request = Symbol();
+  commentRefreshes.set(assetId, request);
+  try {
+    let snapshot, share;
+    if (state.publicMode) {
+      const data = await guestRequest('/api/public/shares/' + location.pathname.split('/')[2], {
+        json: {access_code: state.publicAccessCode, asset_id: assetId},
+      });
+      if (!data) return;
+      snapshot = data.assets[0];
+      share = data.share;
+    } else snapshot = await api('/api/assets/' + assetId);
+    if (commentRefreshes.get(assetId) !== request || attachmentScope() !== scope) return;
+    if (!snapshot) throw new Error('素材已移出当前审阅范围');
+    confirmUploadedFiles(snapshot.comments, scope);
+    const asset = visibleCommentAsset(assetId);
+    if (!asset) return;
+    asset.comments = snapshot.comments;
+    if (share && share.can_comment !== state.publicShareData.share.can_comment) {
+      await loadPublicShare(state.publicAccessCode);
+    } else {
+      if (!state.publicMode) asset.access_role = snapshot.access_role;
+      displayCommentList(asset);
+    }
+  } finally {
+    if (commentRefreshes.get(assetId) === request) commentRefreshes.delete(assetId);
+  }
+}
+
+async function finishCommentUploads(comment, files, scope) {
+  const queued = queueCommentFiles(comment, files, scope);
+  showSubmittedComment(comment);
+  for (const item of queued) await sendCommentFile(item);
+  if (attachmentScope() !== scope) return;
+  let listUnavailable = false;
+  try { await refreshReviewCommentList(comment.asset_id, scope); }
+  catch { listUnavailable = true; }
+  if (attachmentScope() !== scope) return;
+  const failed = queued.filter(item => pendingAttachments.has(item.key)).length;
+  const filteredOut = !state.publicMode && state.currentAsset?.id === comment.asset_id &&
+    (comment.version_id == null || state.currentVersionId === comment.version_id) &&
+    !$('#reviewComments [data-review-comment="' + comment.id + '"]');
+  if (failed && filteredOut) {
+    $('#reviewCommentStatus').value = 'all';
+    $('#reviewCommentScope').value = 'all';
+    renderReviewComments();
+  }
+  if (failed) toast(`意见已发布，${failed} 个附件可在原意见下补传`, true);
+  else if (filteredOut && !listUnavailable) toast('意见已发布，当前筛选条件下不显示');
+  else toast(listUnavailable ? '意见已发布，评论列表暂时无法刷新' : '审阅意见已发布', listUnavailable);
 }
 
 function commentThreads(comments, versionId) {
@@ -3401,9 +5270,8 @@ function renderCommentPins(stage, items, draft = null) {
   const bounds = stage.getBoundingClientRect();
   Object.assign(layer.style, {left: (frame.left - bounds.left) + 'px', top: (frame.top - bounds.top) + 'px',
     width: frame.width + 'px', height: frame.height + 'px'});
-  const current = frame.media.tagName === 'VIDEO' ? frame.media.currentTime : null;
-  const visible = items.filter(item => item.x != null && item.y != null && (current == null || item.time_start == null ||
-    (current >= item.time_start - .12 && current <= (item.time_end ?? item.time_start) + .20)));
+  const current = annotationPlaybackTime(frame.media);
+  const visible = items.filter(item => item.x != null && item.y != null && commentAtPlaybackTime(item, current));
   const markup = visible.map(item => `<button type="button" class="comment-pin${layer.highlightedComment === item.id ? ' highlighted' : ''}" data-focus-comment="${item.id}" style="left:${100 * item.x}%;top:${100 * item.y}%" aria-label="查看 ${esc(reviewCommentAuthor(item))} 的画面标记"></button>`).join('') +
     (draft ? `<span class="comment-pin pending" style="left:${100 * draft.x}%;top:${100 * draft.y}%"></span>` : '');
   if (layer.pinMarkup !== markup) {
@@ -3414,8 +5282,17 @@ function renderCommentPins(stage, items, draft = null) {
 
 function renderReviewPins() {
   if (!state.currentAsset) return;
-  renderCommentPins($('#reviewCanvas'), commentThreads(state.currentAsset.comments, state.currentVersionId), state.reviewAnchor);
-  renderAnnotations();
+  const threads = filteredReviewThreads();
+  renderCommentPins($('#reviewCanvas'), threads, state.reviewAnchor);
+  renderAnnotations(threads);
+}
+
+function setReviewDrawingMode(active) {
+  state.drawingActive = active;
+  $('#toggleDraw').setAttribute('aria-pressed', String(active));
+  $('#toggleDraw').classList.toggle('active', active);
+  $('#annotationLayer')?.classList.toggle('drawing', active);
+  if (!active) $('#reviewCanvas').activeStroke = null;
 }
 
 function setReviewAnchorMode(active) {
@@ -3435,6 +5312,8 @@ function setReviewReply(comment = null) {
   form.elements.external.disabled = Boolean(comment);
   for (const field of ['time_start', 'time_end']) form.elements[field].disabled = Boolean(comment);
   if (comment) {
+    state.annotationStrokes = [];
+    setReviewDrawingMode(false);
     setReviewAnchorMode(false);
     state.reviewAnchor = null;
     $('#clearReviewAnchor').hidden = true;
@@ -3443,26 +5322,34 @@ function setReviewReply(comment = null) {
   }
 }
 
+function filteredReviewThreads() {
+  const status = $('#reviewCommentStatus').value;
+  const scope = $('#reviewCommentScope').value;
+  return commentThreads(state.currentAsset.comments, state.currentVersionId).filter(item =>
+    (scope === 'all' || item.visibility === scope) &&
+    (status === 'all' || Boolean(item.resolved) === (status === 'resolved')));
+}
+
 function renderReviewComments() {
   if (!state.currentAsset) return;
-  const status = $('#reviewCommentStatus').value;
+  confirmUploadedFiles(state.currentAsset.comments, attachmentScope());
   const sort = $('#reviewCommentSort').value;
-  const threads = commentThreads(state.currentAsset.comments, state.currentVersionId)
-    .filter(item => status === 'all' || Boolean(item.resolved) === (status === 'resolved'));
+  const threads = filteredReviewThreads();
   threads.sort((left, right) => {
-    if (sort === 'newest') return right.id - left.id;
-    if (sort === 'oldest') return left.id - right.id;
-    return (left.time_start ?? -1) - (right.time_start ?? -1) || left.id - right.id;
+    if (sort === 'time') return (left.time_start ?? -1) - (right.time_start ?? -1) || left.id - right.id;
+    const order = left.created_at === right.created_at ? left.id - right.id : left.created_at < right.created_at ? -1 : 1;
+    return sort === 'newest' ? -order : order;
   });
   const manager = ['owner', 'manager'].includes(state.currentAsset.access_role);
   const canComment = manager || ['editor', 'reviewer'].includes(state.currentAsset.access_role);
   const itemMarkup = (item, isReply = false) => {
-    const attachments = (item.attachments || []).map(commentAttachmentHtml).join('');
+    const attachments = (item.attachments || []).map(file => commentAttachmentHtml(file, true)).join('');
     const canDelete = canComment && !item.replies?.length && (manager || (state.user?.username && item.username === state.user.username));
-    const jumpLabel = item.x != null ? '查看画面标记' : item.time_start != null ? fmtDuration(item.time_start) : '';
+    const jumpLabel = commentJumpLabel(item);
     return `<article class="review-comment${isReply ? ' comment-reply' : ''}${item.resolved ? ' resolved' : ''}" data-review-comment="${item.id}">
       <div class="review-comment-head"><b>${esc(reviewCommentAuthor(item))}</b>${jumpLabel ? `<button type="button" class="secondary" data-jump-review-comment="${item.id}">${esc(jumpLabel)}</button>` : ''}</div>
       <p>${esc(item.body)}</p>${attachments ? `<div class="comment-attachments">${attachments}</div>` : ''}
+      ${canComment ? commentUploadStatus(item.id, attachmentScope()) : ''}
       <div class="review-comment-foot"><span>${item.visibility === 'external' ? '外部可见' : '团队内部'} · ${esc(fmtTime(item.created_at))}</span><span>
         ${!isReply && canComment ? `<button type="button" data-reply-review="${item.id}">回复</button>
           <button type="button" data-resolve-comment="${item.id}" data-resolved="${item.resolved ? '1' : '0'}">${item.resolved ? '重新打开' : '标记解决'}</button>` : ''}
@@ -3474,7 +5361,6 @@ function renderReviewComments() {
   };
   $('#reviewComments').innerHTML = threads.length ? threads.map(item => itemMarkup(item)).join('')
     : '<div class="empty-state compact"><b>暂无符合条件的审阅意见</b></div>';
-  renderAnnotations();
   renderReviewPins();
 }
 
@@ -3482,13 +5368,15 @@ function openReviewExport(filtered = false) {
   const fields = $('#reviewExportForm').elements;
   state.reviewExportTarget = filtered ? {
     project: state.currentAsset.project_id, asset: state.currentAsset.id, version: state.currentVersionId,
+    number: state.currentAsset.versions.find(item => item.id === state.currentVersionId)?.version_number,
   } : null;
+  fields.scope.value = filtered ? $('#reviewCommentScope').value : 'all';
   fields.status.value = filtered ? $('#reviewCommentStatus').value : 'all';
   fields.sort.value = filtered ? $('#reviewCommentSort').value : 'time';
   $('#reviewExportContext').hidden = !filtered;
-  $('#reviewPromptText').hidden = true;
-  $('#reviewPromptText').value = '';
-  $('#reviewPromptStatus').textContent = '';
+  fields.media_folder.value = '';
+  fields.timeline_origin.value = 'manual';
+  updateReviewExportFields();
   openModal($('#reviewExportModal'));
 }
 
@@ -3514,7 +5402,8 @@ function updateReviewActions(version) {
   const lookButton = $('#applyLook');
   lookButton.hidden = !canEdit || !['image', 'video'].includes(version.kind);
   lookButton.disabled = version.look_status === 'processing';
-  lookButton.textContent = version.look_status === 'processing' ? 'LUT 生成中' : 'LUT 预览';
+  lookButton.textContent = version.look_status === 'processing' ? 'LUT 生成中'
+    : version.look_status === 'error' ? '重试 LUT 预览' : 'LUT 预览';
   $('#compareVersions').hidden = (state.currentAsset?.versions?.length || 0) < 2;
   $('#compareVersions').textContent = state.versionCompare ? '退出对比' : '版本对比';
 }
@@ -3537,7 +5426,7 @@ async function refreshEditingProxy(sequence = ++editingProxySequence) {
     const rate=m?.original.fps.split('/').map(Number);
     const fps=rate?Number((rate[0]/(rate[1]||1)).toFixed(2)):0;
     $('#editingProxyStatus').textContent = m
-      ? `已校验 · ${fps} fps${m.original.timecode?.includes(';')?'（丢帧时间码）':''} · ${m.original.frames} 帧 · ${m.original.timecode || '原片无时间码'} · ${m.original.audio.map(a=>a.channels+' 声道').join(' / ') || '无音轨'} · ${fmtBytes(m.proxy_bytes)}`
+      ? `已校验 · ${fps} fps${m.original.timecode?.includes(';')?'（丢帧时间码）':''} · ${m.original.frames} 帧 · ${m.original.timecode || '原片无时间码'} · ${m.original.audio.map(a=>a.channels+' 声道').join(' / ') || '无音轨'} · ${fmtBytes(m.proxy_bytes)}${m.original.display_matrix ? ' · 已保留原片显示方向' : ''}`
       : active ? (info.task.message || '正在排队准备') : info.task?.status === 'failed' ? (info.task.error || '生成失败，可重试') : '尚未生成此分辨率的剪辑代理';
     if (active) setTimeout(()=>refreshEditingProxy(sequence), 2000);
   } catch (error) {
@@ -3619,49 +5508,52 @@ async function loadReviewVersion(versionId, seekTime = null) {
   const current = () => request === reviewVersionRequest && assetRequest === assetReviewRequest &&
     state.currentAsset === asset && state.currentVersionId === Number(version.id) &&
     !state.versionCompare && $('#assetReviewModal').classList.contains('open');
+  const versionChanged = state.currentVersionId !== Number(version.id);
   state.currentVersionId = Number(version.id);
   $('#searchReviewFrame').hidden = version.kind !== 'video';
   state.versionCompare = false;
   versionCompareRequest += 1;
   $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
+  if (versionChanged || !version.look_path) state.lookPreviewEnabled = false;
   updateReviewActions(version);
-  if (!version.look_path) state.lookPreviewEnabled = false;
-  state.annotationStrokes = [];
-  state.drawingActive = false;
-  state.reviewAnchor = null;
-  setReviewReply();
+  renderLookToggle(version);
+  lookWatchRequest++;
+  if (version.look_status === 'processing') watchReviewLook(asset, version.id);
+  if (versionChanged) {
+    state.annotationStrokes = [];
+    state.reviewAnchor = null;
+    setReviewReply();
+    const form = $('#reviewCommentForm');
+    form.elements.time_start.value = '';
+    form.elements.time_end.value = '';
+  }
+  setReviewDrawingMode(false);
   setReviewAnchorMode(false);
-  $('#toggleDraw').classList.remove('active');
-  $('#toggleDraw').setAttribute('aria-pressed', 'false');
-  $('#clearReviewAnchor').hidden = true;
+  $('#clearReviewAnchor').hidden = !state.reviewAnchor;
   $('#reviewVersionSelect').value = String(version.id);
   $('#reviewFilmstrip').innerHTML = eipPreviewNote(version.file_name);
   // 切换版本 / 素材前先释放上一个 3D 查看器的 WebGL 上下文
   disposeReviewViewer();
   $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在安全读取素材…</div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg><div class="comment-pin-layer" hidden></div><span class="review-watermark" id="reviewWatermark" hidden></span>';
+  // Keep the selected version, visible comments and export target in sync even while the preview loads.
+  if (versionChanged) renderReviewComments();
   try {
     const variant = state.lookPreviewEnabled && version.look_path ? 'look' : 'best';
     const ticket = await api(`/api/asset-versions/${version.id}/ticket?variant=${variant}&include_document_preview=true&auto_prepare=true`, { method: 'POST' });
     if (!current()) return;
     if (ticket.preview_status === 'processing') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>正在准备预览</b><p>完成后将自动显示，可在任务中心查看进度。</p></div>');
-      watchAutomaticPreview(state.currentAsset.id, Number(version.id)).catch(error => toast(error.message, true));
+      watchAutomaticPreview(asset, Number(version.id), seekTime, current).catch(error => {
+        if (current()) toast(error.message, true);
+      });
     } else if (ticket.preview_status === 'error') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>预览生成失败</b><p>请到任务中心查看原因并重试。</p></div>');
     } else if (ticket.variant === 'office') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', layoutPreviewMarkup(ticket.url, version.file_name));
-    } else if (/\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
-      const isGltf = /\.(ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i.test(version.file_name || '');
-      const help = isGltf ? '拖动旋转 · 右键平移 · 滚轮缩放 · 本地 WebGL 渲染' : '拖动旋转 · 滚轮缩放 · 本地 WebGL 渲染';
-      $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden>
-        <button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button>
-        <label><input type="checkbox" data-model-wire> 线框</label>
-        <label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label>
-      </div>`);
+    } else if (MODEL_PREVIEW_PATTERN.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
+      $('#reviewCanvas').insertAdjacentHTML('afterbegin', modelPreviewMarkup());
       const modelCanvas = $('.model-review-canvas', $('#reviewCanvas'));
-      const mountViewer = isGltf
-        ? (await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer
-        : (await import('/assets/model-viewer.js?v=3')).mountModelViewer;
+      const mountViewer = await modelPreviewLoader(version.file_name);
       if (!current() || !modelCanvas.isConnected) return;
       const disposeViewer = await mountViewer(modelCanvas, ticket.url, version.file_name);
       // 挂载期间弹窗可能已关闭或又切了版本：画布已不在 DOM 时立即释放，不占用上下文
@@ -3700,11 +5592,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     const media = reviewMedia();
     if (media) {
       media.addEventListener('timeupdate', updateReviewTimecode);
-      if (seekTime != null && Number.isFinite(Number(seekTime))) {
-        const seek = () => { media.currentTime = Math.max(0, Math.min(Number(seekTime), media.duration || Infinity)); };
-        if (media.readyState >= 1) seek();
-        else media.addEventListener('loadedmetadata', seek, { once: true });
-      }
+      seekReviewTime(media, seekTime);
     }
     const artifacts = [];
     if (version.filmstrip_path) artifacts.push('filmstrip');
@@ -3725,14 +5613,258 @@ async function loadReviewVersion(versionId, seekTime = null) {
     $('#reviewCanvas').innerHTML = `<div class="empty-state"><b>素材暂时无法预览</b><p>${esc(error.message)}</p></div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>`;
   }
   if (!current()) return;
+  if (!versionChanged) renderReviewComments();
+}
+
+function renderLookToggle(version) {
   $('#toggleLookPreview').hidden = !version.look_path;
   $('#toggleLookPreview').textContent = state.lookPreviewEnabled ? '查看原片' : `查看 ${version.look_name || 'LUT'}`;
-  renderReviewComments();
 }
+
+let lookWatchRequest = 0;
+async function watchReviewLook(asset, versionId) {
+  const request = ++lookWatchRequest;
+  const current = () => request === lookWatchRequest && state.currentAsset === asset &&
+    state.currentVersionId === versionId && $('#assetReviewModal').classList.contains('open');
+  let errors = 0;
+  for (let attempt = 0; current(); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(1000 + 500 * attempt, 10000)));
+    if (!current()) return;
+    let refreshed;
+    try {
+      refreshed = await api(`/api/assets/${asset.id}`);
+    } catch (error) {
+      if (!current()) return;
+      if (++errors < 3) continue;
+      toast('无法读取 LUT 进度，请重新打开素材查看', true);
+      return;
+    }
+    if (!current()) return;
+    errors = 0;
+    const latest = refreshed.versions.find(item => item.id === versionId);
+    const version = asset.versions.find(item => item.id === versionId);
+    if (!latest || !version) return;
+    if (latest.look_status === 'processing') continue;
+    for (const key of ['look_status', 'look_path', 'look_name', 'look_error']) version[key] = latest[key];
+    updateReviewActions(version);
+    renderLookToggle(version);
+    if (version.look_status === 'ready') {
+      if (state.lookPreviewEnabled && !state.versionCompare) {
+        await loadReviewVersion(versionId, reviewMedia()?.currentTime ?? null);
+      }
+      toast('LUT 预览已生成');
+    } else {
+      toast(version.look_status === 'error' ? 'LUT 预览失败，请检查调色表后重试' : 'LUT 预览已取消', true);
+    }
+    return;
+  }
+}
+
+const reviewTagPicker = $('#reviewTagPicker');
+const reviewTagSearch = $('#reviewTagSearch');
+const reviewTagOptions = $('#reviewTagOptions');
+let tagNextCursor = null;
+let tagSearchRequest = 0;
+let tagSearchTimer;
+let pendingTagNames = new Set();
+let tagWrites = Promise.resolve();
+let tagAssignmentRevision = 0;
+
+function canEditReviewTags() {
+  return ['owner', 'manager', 'editor'].includes(state.currentAsset?.access_role);
+}
+
+function closeReviewTagPicker(returnFocus = false) {
+  clearTimeout(tagSearchTimer);
+  tagSearchRequest++;
+  reviewTagPicker.hidden = true;
+  $('#editReviewTags').setAttribute('aria-expanded', 'false');
+  if (returnFocus) $('#editReviewTags').focus();
+}
+
+function renderAssignedTags() {
+  const tags = state.currentAsset?.tags || [];
+  const canEdit = canEditReviewTags();
+  const applied = $('#reviewAssignedTags');
+  const focusedName = document.activeElement?.dataset.removeTag;
+  applied.replaceChildren();
+  for (const name of tags) {
+    const chip = document.createElement(canEdit ? 'button' : 'span');
+    chip.className = 'applied-project-tag';
+    chip.textContent = name;
+    if (canEdit) {
+      chip.type = 'button';
+      chip.dataset.removeTag = name;
+      chip.setAttribute('aria-label', '移除标签 ' + name);
+      chip.setAttribute('aria-disabled', String(pendingTagNames.has(name)));
+    }
+    applied.append(chip);
+  }
+  if (!tags.length) applied.textContent = '暂无标签';
+  $('#editReviewTags').hidden = !canEdit;
+  if (focusedName && canEdit) {
+    const next = [...applied.children].find(chip => chip.dataset.removeTag === focusedName);
+    (next || $('#editReviewTags')).focus({preventScroll:true});
+  }
+}
+
+function tagOption(name, key, selected, create = false) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.name = name;
+  if (create) {
+    button.dataset.create = 'true';
+    button.textContent = '创建并添加“' + name + '”';
+  } else {
+    button.dataset.key = key;
+    button.setAttribute('aria-label', name);
+    button.setAttribute('aria-pressed', String(selected));
+    button.textContent = name;
+  }
+  button.setAttribute('aria-disabled', String(pendingTagNames.has(name)));
+  return button;
+}
+
+function syncAssignedOptions(assigned) {
+  const keys = new Set(assigned.map(tag => tag.tag_key));
+  for (const button of reviewTagOptions.querySelectorAll('[data-key]')) {
+    button.setAttribute('aria-pressed', String(keys.has(button.dataset.key)));
+  }
+  state.currentAsset.tags = assigned.map(tag => tag.name);
+  renderAssignedTags();
+}
+
+async function loadReviewTagOptions(after = '') {
+  const assetId = state.currentAsset?.id;
+  if (!assetId || reviewTagPicker.hidden) return;
+  const request = ++tagSearchRequest;
+  const revision = tagAssignmentRevision;
+  const params = new URLSearchParams({q: reviewTagSearch.value, after});
+  const more = $('#moreReviewTags');
+  const fromMore = after && document.activeElement === more;
+  more.setAttribute('aria-disabled', 'true');
+  try {
+    const data = await api(`/api/assets/${assetId}/tag-options?${params}`);
+    if (request !== tagSearchRequest || assetId !== state.currentAsset?.id) return;
+    if (revision !== tagAssignmentRevision) return loadReviewTagOptions(after);
+    const restoreSearchFocus = !after && reviewTagOptions.contains(document.activeElement);
+    if (!after) reviewTagOptions.replaceChildren();
+    if (!after && data.new_name) reviewTagOptions.append(tagOption(data.new_name, '', false, true));
+    const firstNew = reviewTagOptions.childElementCount;
+    for (const item of data.items) reviewTagOptions.append(tagOption(item.name, item.tag_key, false));
+    syncAssignedOptions(data.assigned);
+    tagNextCursor = data.next_cursor;
+    more.hidden = !tagNextCursor;
+    $('#reviewTagHint').textContent = reviewTagOptions.childElementCount ? '' : '没有匹配的项目标签';
+    if (restoreSearchFocus) reviewTagSearch.focus();
+    if (fromMore && (document.activeElement === more || document.activeElement === document.body)) reviewTagOptions.children[firstNew]?.focus();
+  } catch (error) {
+    if (request === tagSearchRequest) $('#reviewTagHint').textContent = error.message;
+  } finally {
+    if (request === tagSearchRequest) more.setAttribute('aria-disabled', 'false');
+  }
+}
+
+function setTagPending(name, pending) {
+  for (const button of $$('#assetReviewTags button[data-name], #assetReviewTags button[data-remove-tag]')) {
+    if ((button.dataset.name ?? button.dataset.removeTag) === name) {
+      button.setAttribute('aria-disabled', String(pending));
+    }
+  }
+}
+
+function changeReviewTag(name, add, create = false) {
+  const asset = state.currentAsset;
+  if (!canEditReviewTags() || pendingTagNames.has(name)) return;
+  const review = assetReviewRequest;
+  pendingTagNames.add(name);
+  setTagPending(name, true);
+  // Accept consecutive selections immediately. Persist each delta in click order.
+  tagWrites = tagWrites.then(async () => {
+    try {
+      await api(`/api/projects/${asset.project_id}/assets/batch`, {
+        method: 'PATCH',
+        body: JSON.stringify({asset_ids:[asset.id], [add ? 'add_tags' : 'remove_tags']:[name]}),
+      });
+      if (state.currentProjectId === asset.project_id) loadProjectAssets();
+      if (state.currentAsset?.id !== asset.id) return;
+      const visibleReview = assetReviewRequest;
+      const current = await api(`/api/assets/${asset.id}/tag-options?limit=1`);
+      if (visibleReview !== assetReviewRequest || state.currentAsset?.id !== asset.id) return;
+      tagAssignmentRevision++;
+      syncAssignedOptions(current.assigned);
+      if (create) await loadReviewTagOptions();
+    } catch (error) {
+      if (review === assetReviewRequest) toast(error.message, true);
+    } finally {
+      if (review === assetReviewRequest) {
+        pendingTagNames.delete(name);
+        setTagPending(name, false);
+      }
+    }
+  });
+}
+
+$('#editReviewTags').addEventListener('click', () => {
+  if (!reviewTagPicker.hidden) return closeReviewTagPicker(true);
+  reviewTagSearch.value = '';
+  reviewTagOptions.replaceChildren();
+  $('#moreReviewTags').hidden = true;
+  $('#reviewTagHint').textContent = '';
+  reviewTagPicker.hidden = false;
+  $('#editReviewTags').setAttribute('aria-expanded', 'true');
+  reviewTagSearch.focus();
+  loadReviewTagOptions();
+});
+reviewTagSearch.addEventListener('input', () => {
+  tagSearchRequest++;
+  clearTimeout(tagSearchTimer);
+  reviewTagOptions.replaceChildren();
+  $('#moreReviewTags').hidden = true;
+  $('#reviewTagHint').textContent = '';
+  tagSearchTimer = setTimeout(() => loadReviewTagOptions(), 120);
+});
+reviewTagOptions.addEventListener('click', event => {
+  const button = event.target.closest('button[data-name]');
+  if (button) changeReviewTag(button.dataset.name, button.getAttribute('aria-pressed') !== 'true', Boolean(button.dataset.create));
+});
+$('#reviewAssignedTags').addEventListener('click', event => {
+  const button = event.target.closest('[data-remove-tag]');
+  if (button) changeReviewTag(button.dataset.removeTag, false);
+});
+$('#moreReviewTags').addEventListener('click', event => {
+  if (tagNextCursor && event.currentTarget.getAttribute('aria-disabled') !== 'true') loadReviewTagOptions(tagNextCursor);
+});
+reviewTagPicker.addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  if (event.key === 'Escape') {
+    event.preventDefault(); event.stopPropagation(); closeReviewTagPicker(true);
+    return;
+  }
+  const options = [...reviewTagOptions.children];
+  if (!options.length) return;
+  if (event.target === reviewTagSearch && event.key === 'Enter') {
+    event.preventDefault(); options[0].click();
+  } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    event.preventDefault();
+    const index = options.indexOf(event.target);
+    const next = event.key === 'ArrowDown' ? (index + 1) % options.length : (index <= 0 ? options.length - 1 : index - 1);
+    options[next].focus();
+  }
+});
+document.addEventListener('click', event => {
+  if (!reviewTagPicker.hidden && !event.target.closest('#assetReviewTags')) closeReviewTagPicker();
+});
 
 async function openAssetReview(assetId, seekTime = null, target = {}) {
   const request = ++assetReviewRequest;
+  closeReviewTagPicker();
+  $('#assetReviewTags').hidden = true;
+  pendingTagNames = new Set();
   state.currentAsset = null;
+  state.currentVersionId = null;
+  $('#assetReviewModal').setAttribute('aria-busy', 'true');
+  $('#assetQc').replaceChildren();
   disposeReviewViewer();
   $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在读取素材…</div>';
   $('#reviewComments').replaceChildren();
@@ -3747,10 +5879,11 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     const requestedVersion = target.version || linkedComment?.version_id;
     if (requestedVersion && !asset.versions.some(item => item.id === requestedVersion)) throw new Error('这个素材版本已移除或你没有访问权限');
     if (linkedComment?.version_id && requestedVersion !== linkedComment.version_id) throw new Error('评论与素材版本不匹配');
-    if (!state.projectDetails || Number(state.projectDetails.project.id) !== Number(asset.project_id)) {
-      state.projectDetails = await api(`/api/projects/${asset.project_id}`);
-    }
+    const details = Number(state.projectDetails?.project.id) === Number(asset.project_id)
+      ? state.projectDetails : await api(`/api/projects/${asset.project_id}`);
     if (request !== assetReviewRequest || !$('#assetReviewModal').classList.contains('open')) return;
+    details.folders = projectFolderTree(details.folders);
+    state.projectDetails = details;
     state.currentAsset = asset;
     $('#reviewProjectName').textContent = asset.project_name;
     $('#reviewAssetTitle').textContent = asset.title;
@@ -3761,12 +5894,28 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     detailForm.elements.description.value = asset.description || '';
     detailForm.elements.rating.value = String(asset.rating || 0);
     const palette = $('#assetColorPalette');
-    palette.hidden = !asset.colors?.length;
-    palette.innerHTML = (asset.colors || []).filter(color => /^#[\da-f]{6}$/i.test(color))
-      .map(color => `<span style="--asset-swatch:${color}">${color}</span>`).join('');
-    detailForm.elements.status.innerHTML = asset.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
+    palette.replaceChildren();
+    for (const [name, colors] of [['当前封面', asset.cover_colors], ['导入色板', asset.imported_colors ?? asset.colors]]) {
+      const valid = (colors || []).filter(color => /^#[\da-f]{6}$/i.test(color));
+      if (!valid.length) continue;
+      const label = document.createElement('b');
+      label.textContent = name;
+      palette.append(label);
+      for (const color of valid) {
+        const swatch = document.createElement('span');
+        swatch.style.setProperty('--asset-swatch', color);
+        swatch.textContent = color;
+        palette.append(swatch);
+      }
+    }
+    palette.hidden = !palette.childElementCount;
+    detailForm.elements.status.innerHTML = '<option value="">无状态</option>' + asset.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
     detailForm.elements.status.value = asset.status;
     detailForm.elements.assignee_id.innerHTML = '<option value="">未分配</option>' + asset.members.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(projectRoleLabel(item.role))}</option>`).join('');
+    // A team-wide project can retain an assignee whose explicit role was removed.
+    if (asset.assignee_id && !asset.members.some(item => item.id === asset.assignee_id)) {
+      detailForm.elements.assignee_id.add(new Option(asset.assignee_name || '现有负责人', String(asset.assignee_id)));
+    }
     detailForm.elements.assignee_id.value = asset.assignee_id || '';
     fillFolderSelect('#assetDetailForm [name=folder_id]', state.projectDetails?.folders || [], asset.folder_id);
     const canEdit = ['owner', 'manager', 'editor'].includes(asset.access_role);
@@ -3774,6 +5923,9 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     $('#manageReviewVersions').hidden = !canEdit;
     $('#shareReviewVersion').hidden = !['owner', 'manager'].includes(asset.access_role) ||
       Number(asset.project_id) !== Number(state.currentProjectId) || !$('#view-project').classList.contains('active');
+    $('#assetReviewTags').hidden = false;
+    renderAssignedTags();
+    $('#assetDetailForm button').disabled = !canEdit;
     $('#assetDetailForm button').hidden = !canEdit;
     $$('#assetDetailForm input, #assetDetailForm textarea, #assetDetailForm select').forEach(element => { element.disabled = !canEdit; });
     const canComment = ['owner', 'manager', 'editor', 'reviewer'].includes(asset.access_role);
@@ -3781,12 +5933,12 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     $('#toggleAnchor').hidden = !canComment;
     $('#toggleDraw').hidden = !canComment;
     $('#clearDrawing').hidden = !canComment;
-    state.drawingActive = false;
-    $('#toggleDraw').classList.remove('active');
+    $('#assetReviewModal').removeAttribute('aria-busy');
     await loadReviewVersion(requestedVersion || asset.cover_version_id || asset.versions[0]?.id, linkedAnchor?.time_start ?? seekTime);
     if (request !== assetReviewRequest || state.currentAsset?.id !== asset.id) return;
     if (linkedComment) focusReviewComment(linkedComment);
     const qc = await api(`/api/assets/${asset.id}/qc`);
+    if (request !== assetReviewRequest || state.currentAsset !== asset) return;
     $('#assetQc').innerHTML = qc.checks.map(item => `<div class="qc-check ${esc(item.level)}"><i></i><div><b>${esc(item.name)}</b><span>${esc(item.detail)}</span></div></div>`).join('');
   } catch (error) {
     if (request !== assetReviewRequest) return;
@@ -3795,24 +5947,19 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
   }
 }
 
-const automaticPreviewWatchers = new Set();
-async function watchAutomaticPreview(assetId, versionId) {
-  const key = `${assetId}:${versionId}`;
-  if (automaticPreviewWatchers.has(key)) return;
-  automaticPreviewWatchers.add(key);
-  try {
-    for (let attempt = 0; attempt < 120; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 2500));
-      if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
-      const ticket = await api(`/api/asset-versions/${versionId}/ticket?auto_prepare=true`, {method:'POST'});
-      if (ticket.preview_status === 'processing') continue;
-      const asset = await api(`/api/assets/${assetId}`);
-      if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
-      state.currentAsset.versions = asset.versions;
-      await loadReviewVersion(versionId);
-      return;
-    }
-  } finally { automaticPreviewWatchers.delete(key); }
+async function watchAutomaticPreview(asset, versionId, seekTime, current) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    if (!current()) return;
+    const ticket = await api(`/api/asset-versions/${versionId}/ticket?auto_prepare=true`, { method: 'POST' });
+    if (!current()) return;
+    if (ticket.preview_status === 'processing') continue;
+    const refreshed = await api(`/api/assets/${asset.id}`);
+    if (!current()) return;
+    asset.versions = refreshed.versions;
+    await loadReviewVersion(versionId, seekTime);
+    return;
+  }
 }
 
 async function watchReviewProxy(assetId, versionId) {
@@ -3954,75 +6101,249 @@ $('#versionManagementList').addEventListener('click', async event => {
   finally { if (button.isConnected) button.disabled = false; }
 });
 
+const MEDIA_PAGE_SIZE = 50;
+const mediaPickers = {
+  asset: { request: 0, modal: '#addAssetModal' },
+  version: { request: 0, modal: '#versionModal' },
+};
+let targetRequest = 0;
+let addSession;
+
 async function openAssetPicker(fileId = null) {
-  const projects = state.projects.length ? state.projects : await loadProjects(true);
+  const session = addSession = new Map();
+  let projects;
+  try { projects = await api('/api/projects'); }
+  catch (error) { if (session === addSession) toast(error.message, true); return; }
+  if (session !== addSession) return;
   if (!projects.length) {
     toast('请先创建项目', true);
     return openModal($('#projectModal'));
   }
-  $('#assetTargetProject').value = state.currentProjectId && projects.some(item => item.id === state.currentProjectId)
-    ? String(state.currentProjectId)
-    : String(projects[0].id);
-  await refreshAssetTargetFolders();
+  const editable = projects.filter(project => ['owner', 'manager', 'editor'].includes(project.access_role));
+  if (!editable.length) return toast('暂无可编辑的项目，请联系项目管理员', true);
+  const target = $('#assetTargetProject');
+  target.replaceChildren(...editable.map(project => new Option(project.name, project.id)));
+  if (editable.some(item => item.id === state.currentProjectId)) target.value = String(state.currentProjectId);
+  $('#assetPickerForm').elements.q.value = '';
   openModal($('#addAssetModal'));
-  if (fileId) {
-    const file = await api(`/api/files/${fileId}`);
-    renderAssetPickerResults([file]);
-  } else {
-    await loadAssetPickerResults('');
-  }
+  refreshAssetTargetFolders();
+  return loadMediaPage('asset', '', 0, fileId);
+}
+
+function updateAddButtons() {
+  const folder = $('#assetTargetFolder');
+  const target = `${$('#assetTargetProject').value}:${folder.value}:`;
+  $$('#assetPickerResults [data-add-picked-file]').forEach(button => {
+    const status = addSession?.get(target + button.dataset.addPickedFile);
+    button.disabled = folder.disabled || Boolean(status);
+    button.textContent = status || '添加';
+  });
 }
 
 async function refreshAssetTargetFolders() {
+  const request = ++targetRequest;
   const projectId = Number($('#assetTargetProject').value);
-  if (!projectId) return;
-  const details = projectId === state.currentProjectId && state.projectDetails
-    ? state.projectDetails
-    : await api(`/api/projects/${projectId}`);
-  fillFolderSelect('#assetTargetFolder', details.folders);
-}
-
-async function loadAssetPickerResults(query) {
+  const folder = $('#assetTargetFolder');
+  $('#retryAssetFolders').hidden = true;
+  folder.disabled = true;
+  folder.replaceChildren(new Option('正在读取文件夹…', ''));
+  updateAddButtons();
   try {
-    const data = query
-      ? await api(`/api/search?q=${encodeURIComponent(query)}&limit=80&semantic=false`)
-      : await api('/api/files?limit=80&sort=newest');
-    renderAssetPickerResults(data.results || data.items || []);
-  } catch (error) { toast(error.message, true); }
+    const current = projectId === state.currentProjectId;
+    const details = current && state.projectDetails?.project.id === projectId
+      ? state.projectDetails : await api(`/api/projects/${projectId}`);
+    if (request !== targetRequest) return;
+    const selected = current && details.folders.some(item => item.id === state.projectFolderId) ? state.projectFolderId : '';
+    fillFolderSelect('#assetTargetFolder', projectFolderTree(details.folders), selected);
+    folder.disabled = false;
+    updateAddButtons();
+  } catch (error) {
+    if (request !== targetRequest) return;
+    folder.replaceChildren(new Option('读取失败，请重试', ''));
+    $('#retryAssetFolders').hidden = false;
+    toast(error.message, true);
+  }
 }
 
-function renderAssetPickerResults(items) {
-  $('#assetPickerResults').innerHTML = items.length
-    ? items.map(item => `<article class="asset-picker-row">${assetCardPreview(item)}<div><b>${esc(item.name)}</b><small>${esc(item.relative_path || item.path || '')} · ${fmtBytes(item.size)}</small></div><button class="primary" data-add-picked-file="${item.id}">添加</button></article>`).join('')
-    : '<div class="empty-state compact"><b>没有匹配文件</b></div>';
-  loadResultThumbnails($('#assetPickerResults'));
-}
-
-async function loadVersionPickerResults(query = '') {
+async function loadMediaPage(kind, query = '', offset = 0, fileId = null) {
+  const picker = mediaPickers[kind];
+  const request = ++picker.request;
+  Object.assign(picker, { query, offset, fileId });
+  const results = $(`#${kind}PickerResults`);
+  const previous = $(`#${kind}PickerPrevious`);
+  const next = $(`#${kind}PickerNext`);
+  const retry = $(`#${kind}PickerRetry`);
+  const status = $(`#${kind}PickerStatus`);
+  const current = () => picker.request === request && $(picker.modal).classList.contains('open');
+  previous.hidden = next.hidden = retry.hidden = true;
+  status.textContent = '正在查找资料…';
+  results.setAttribute('aria-busy', 'true');
+  $$('img[data-thumbnail]', results).forEach(image => thumbnailObserver?.unobserve(image));
+  results.replaceChildren();
   try {
-    const data = query
-      ? await api(`/api/search?q=${encodeURIComponent(query)}&limit=60&semantic=false`)
-      : await api('/api/files?limit=60&sort=newest');
-    const items = data.results || data.items || [];
-    $('#versionPickerResults').innerHTML = items.length
-      ? items.map(item => `<article class="asset-picker-row">${assetCardPreview(item)}<div><b>${esc(item.name)}</b><small>${esc(item.relative_path || item.path || '')} · ${fmtBytes(item.size)}</small></div><button class="secondary" type="button" data-version-file="${item.id}" data-version-name="${esc(item.name)}">选择</button></article>`).join('')
-      : '<div class="empty-state compact"><b>没有匹配文件</b></div>';
-    loadResultThumbnails($('#versionPickerResults'));
-  } catch (error) { toast(error.message, true); }
+    const params = new URLSearchParams({ q: query, limit: MEDIA_PAGE_SIZE, offset });
+    if (fileId) params.set('file_id', fileId);
+    const { items, total } = await api(`/api/project-media?${params}`);
+    if (!current()) return;
+    if (offset && offset >= total) {
+      return loadMediaPage(kind, query, Math.max(0, Math.ceil(total / MEDIA_PAGE_SIZE) - 1) * MEDIA_PAGE_SIZE);
+    }
+    const selection = $('#versionForm').elements.file_id.value;
+    results.innerHTML = items.map(item => {
+      const path = `${item.library_name} / ${item.relative_path || item.name}`;
+      const active = String(item.id) === selection;
+      const action = kind === 'asset'
+        ? `<button class="primary" type="button" data-add-picked-file="${item.id}">添加</button>`
+        : `<button class="${active ? 'primary' : 'secondary'}" type="button" aria-pressed="${active}" data-version-file="${item.id}" data-version-name="${esc(path)}">${active ? '已选择' : '选择'}</button>`;
+      return `<article class="asset-picker-row">${assetCardPreview({...item, file_id:item.id})}<div><b>${esc(item.name)}</b><small>${esc(path)} · ${fmtBytes(item.size)}</small></div>${action}</article>`;
+    }).join('');
+    results.scrollTop = 0;
+    if (kind === 'asset') updateAddButtons();
+    loadResultThumbnails(results);
+    previous.hidden = !offset;
+    next.hidden = offset + items.length >= total;
+    status.textContent = total ? `第 ${fmtCount(offset + 1)}–${fmtCount(offset + items.length)} 项，共 ${fmtCount(total)} 项`
+      : fileId ? '此文件已离线或无权访问' : query ? '没有匹配文件' : '可访问的媒体库中暂无文件';
+  } catch (error) {
+    if (!current()) return;
+    status.textContent = `读取失败。${error.message}`;
+    retry.hidden = false;
+  } finally {
+    if (current()) results.removeAttribute('aria-busy');
+  }
 }
 
-async function loadLookPickerResults(query = '') {
+for (const [kind, picker] of Object.entries(mediaPickers)) {
+  $(`#${kind}PickerPrevious`).addEventListener('click', () => loadMediaPage(kind, picker.query, Math.max(0, picker.offset - MEDIA_PAGE_SIZE)));
+  $(`#${kind}PickerNext`).addEventListener('click', () => loadMediaPage(kind, picker.query, picker.offset + MEDIA_PAGE_SIZE));
+  $(`#${kind}PickerRetry`).addEventListener('click', () => loadMediaPage(kind, picker.query, picker.offset, picker.fileId));
+}
+
+const LOOK_PAGE_SIZE = 50;
+let lookPickerRequest = 0;
+let lookPickerSession = null;
+let lookPickerOffset = 0;
+let lookPickerQuery = '';
+
+async function loadLookPickerResults(query = '', offset = 0) {
+  const request = ++lookPickerRequest;
+  const form = $('#lookForm');
+  const results = $('#lookPickerResults');
+  const previous = $('#lookPrevious');
+  const next = $('#lookNext');
+  const status = $('#lookPageStatus');
+  lookPickerQuery = query;
+  lookPickerOffset = offset;
+  previous.hidden = next.hidden = true;
+  status.textContent = '正在查找 LUT…';
+  results.replaceChildren();
   try {
-    const data = await api('/api/files?limit=200&sort=newest');
-    const normalized = query.trim().toLocaleLowerCase('zh-CN');
-    const items = (data.items || []).filter(item => (
-      ['.cube', '.3dl', '.look', '.lut'].includes(String(item.extension || '').toLowerCase())
-      && (!normalized || `${item.name} ${item.relative_path || ''}`.toLocaleLowerCase('zh-CN').includes(normalized))
-    ));
-    $('#lookPickerResults').innerHTML = items.length
-      ? items.map(item => `<article class="asset-picker-row"><span class="lut-file-icon">LUT</span><div><b>${esc(item.name)}</b><small>${esc(item.relative_path || item.path || '')} · ${fmtBytes(item.size)}</small></div><button class="secondary" type="button" data-look-file="${item.id}" data-look-name="${esc(item.name)}">选择</button></article>`).join('')
-      : '<div class="empty-state compact"><b>没有找到受支持的 LUT</b><p>可先上传 LUT 文件，再回到这里选择。</p></div>';
-  } catch (error) { toast(error.message, true); }
+    const params = new URLSearchParams({ q: query, limit: LOOK_PAGE_SIZE, offset });
+    const data = await api(`/api/look-files?${params}`);
+    if (request !== lookPickerRequest) return;
+    if (offset && offset >= data.total) {
+      return loadLookPickerResults(query, Math.max(0, Math.ceil(data.total / LOOK_PAGE_SIZE) - 1) * LOOK_PAGE_SIZE);
+    }
+    const selected = form.elements.lut_file_id.value;
+    results.innerHTML = data.items.map(item => {
+      const path = `${item.library_name} / ${item.relative_path || item.name}`;
+      const active = String(item.id) === selected;
+      return `<article class="asset-picker-row"><span class="lut-file-icon">LUT</span><div><b>${esc(item.name)}</b><small>${esc(path)} · ${fmtBytes(item.size)}</small></div><button class="${active ? 'primary' : 'secondary'}" type="button" aria-pressed="${active}" data-look-file="${item.id}" data-look-name="${esc(path)}">${active ? '已选择' : '选择'}</button></article>`;
+    }).join('');
+    results.scrollTop = 0;
+    previous.hidden = offset === 0;
+    next.hidden = offset + data.items.length >= data.total;
+    status.textContent = data.total ? `第 ${fmtCount(offset + 1)}–${fmtCount(offset + data.items.length)} 项，共 ${fmtCount(data.total)} 项`
+      : query ? '没有匹配的 LUT 文件' : '可访问的媒体库中暂无 LUT 文件';
+  } catch (error) {
+    if (request === lookPickerRequest) status.textContent = `读取失败，请重新搜索。 ${error.message}`;
+  }
+}
+
+function getShareFolderPaths(folders) {
+  return new Map(folders.map(folder => [folder.id, folder.path]));
+}
+
+function renderShareFolderChoices(paths, currentFolderId) {
+  const choices = [...paths].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'));
+  $('#shareFolderChoices').innerHTML = choices.map(([id, path]) =>
+    `<label class="check-row"><input type="checkbox" name="folder_ids" value="${id}" ${id === currentFolderId ? 'checked' : ''}><span>${esc(path)}</span></label>`).join('');
+}
+
+const SHARE_ASSET_PAGE_SIZE = 50;
+let shareAssetRequest = 0;
+let shareVersionRequest = 0;
+let shareAssetTimer;
+let shareAssetOffset = 0;
+let shareAssetFolderPaths = new Map();
+
+function shareAssetLabel(asset) {
+  const parts = [asset.title];
+  if (asset.file_name && asset.file_name !== asset.title) parts.push(asset.file_name);
+  const folder = shareAssetFolderPaths.get(asset.folder_id);
+  if (folder) parts.push(folder);
+  return parts.join(' · ');
+}
+
+function showShareAssetChoice() {
+  const select = $('#shareForm').elements.asset_id;
+  const option = select.selectedOptions[0];
+  const outside = option?.parentElement.tagName === 'OPTGROUP';
+  const note = $('#shareAssetChoice');
+  note.classList.toggle('outside-results', outside);
+  note.hidden = !select.value;
+  note.textContent = select.value ? `${outside ? '保留已选素材' : '当前交付'} · ${option.text}` : '';
+}
+
+async function loadShareAssetPage(offset = 0) {
+  clearTimeout(shareAssetTimer);
+  const request = ++shareAssetRequest;
+  const projectId = state.currentProjectId;
+  const fields = $('#shareForm').elements;
+  if (!projectId || fields.scope.value !== 'asset') return;
+  const status = $('#shareAssetPageStatus');
+  const previous = $('#shareAssetPrevious');
+  const next = $('#shareAssetNext');
+  const retry = $('#shareAssetRetry');
+  const query = $('#shareAssetSearch').value.trim();
+  const select = fields.asset_id;
+  const chosen = select.value ? new Option(select.selectedOptions[0].text, select.value, false, true) : null;
+  const placeholder = () => new Option('请选择', '');
+  select.replaceChildren(placeholder(), ...(chosen ? [chosen] : []));
+  if (chosen) select.value = chosen.value;
+  showShareAssetChoice();
+  previous.hidden = next.hidden = retry.hidden = true;
+  status.textContent = '正在读取素材…';
+  shareAssetOffset = offset;
+  const params = new URLSearchParams({ q: query, limit: SHARE_ASSET_PAGE_SIZE, offset });
+  try {
+    const page = await api(`/api/projects/${projectId}/assets?${params}`);
+    if (request !== shareAssetRequest || projectId !== state.currentProjectId || fields.scope.value !== 'asset') return;
+    if (offset && offset >= page.total) {
+      return loadShareAssetPage(Math.max(0, Math.ceil(page.total / SHARE_ASSET_PAGE_SIZE) - 1) * SHARE_ASSET_PAGE_SIZE);
+    }
+    const selected = select.value;
+    const options = page.items.map(asset => new Option(shareAssetLabel(asset), String(asset.id)));
+    if (selected && !options.some(option => option.value === selected)) {
+      const group = document.createElement('optgroup');
+      group.label = '已选素材';
+      group.append(chosen);
+      select.replaceChildren(placeholder(), group, ...options);
+    } else {
+      select.replaceChildren(placeholder(), ...options);
+    }
+    select.value = selected;
+    showShareAssetChoice();
+    previous.hidden = offset === 0;
+    next.hidden = offset + page.items.length >= page.total;
+    status.textContent = page.total
+      ? `第 ${fmtCount(offset + 1)}–${fmtCount(offset + page.items.length)} 项，共 ${fmtCount(page.total)} 项`
+      : query ? '没有匹配素材' : '项目暂无素材';
+  } catch (error) {
+    if (request !== shareAssetRequest || projectId !== state.currentProjectId || fields.scope.value !== 'asset') return;
+    status.textContent = `素材读取失败：${error.message}`;
+    retry.hidden = false;
+  }
 }
 
 function updateShareOptions() {
@@ -4043,11 +6364,19 @@ function updateShareOptions() {
     if (input.disabled) input.checked = false;
   }
   $('#shareWatermarkHelp').hidden = !fields.file_watermark.checked;
+  $('#shareWatermarkResolution').hidden = !fields.file_watermark.checked;
+  fields.watermark_resolution.disabled = !fields.file_watermark.checked;
+  const resolution = fields.watermark_resolution.value || state.branding?.watermark_resolution;
+  const limited = fields.file_watermark.checked && resolution === '480p';
+  fields.cloud_quality.querySelector('[value="720p"]').disabled = limited;
+  if (limited && fields.cloud_quality.value === '720p') fields.cloud_quality.value = '480p';
   fields.watermark_text.required = fields.file_watermark.checked && !fields.watermark_logo.checked;
   $('#shareDownloadLabel').textContent = fields.file_watermark.checked ? '允许下载带水印副本' : '允许下载原文件';
+  $('#sharePlaybackHint').hidden = fields.file_watermark.checked || fields.can_download.checked;
 }
 
 async function loadShareVersions(preferredId = '') {
+  const request = ++shareVersionRequest;
   const fields = $('#shareForm').elements;
   const assetId = fields.asset_id.value;
   const projectId = state.currentProjectId;
@@ -4057,13 +6386,13 @@ async function loadShareVersions(preferredId = '') {
   select.innerHTML = '<option value="">正在读取版本…</option>';
   try {
     const asset = await api(`/api/assets/${assetId}`);
-    if (fields.asset_id.value !== assetId || fields.version_mode.value !== 'locked' || state.currentProjectId !== projectId) return;
+    if (request !== shareVersionRequest || fields.asset_id.value !== assetId || fields.version_mode.value !== 'locked' || state.currentProjectId !== projectId) return;
     select.innerHTML = asset.versions.map(version =>
       `<option value="${version.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</option>`).join('');
     select.value = String(preferredId || asset.cover_version_id || '');
     if (select.selectedIndex < 0 && select.options.length) select.selectedIndex = 0;
   } catch (error) {
-    if (fields.asset_id.value !== assetId || fields.version_mode.value !== 'locked' || state.currentProjectId !== projectId) return;
+    if (request !== shareVersionRequest || fields.asset_id.value !== assetId || fields.version_mode.value !== 'locked' || state.currentProjectId !== projectId) return;
     select.innerHTML = '<option value="">版本读取失败</option>';
     toast(error.message, true);
   }
@@ -4075,18 +6404,27 @@ async function openShareCreator(assetId = '', scope = '') {
   const selectedAtOpen = [...state.projectSelectedAssets];
   try {
     if (!state.projectDetails) await loadProjectWorkspace(projectId, true);
-    const data = await api(`/api/projects/${projectId}/assets?limit=200`);
     if (projectId !== state.currentProjectId || !state.projectDetails || !$('#view-project').classList.contains('active')) return;
     const form = $('#shareForm');
     form.reset();
     const fields = form.elements;
     state.shareSelection = selectedAtOpen;
-    const assets = new Map([...data.items, ...state.projectAssets].map(item => [item.id, item]));
-    fields.asset_id.innerHTML = '<option value="">请选择</option>' + [...assets.values()].map(item => `<option value="${item.id}">${esc(item.title)}</option>`).join('');
-    fields.asset_id.value = assetId ? String(assetId) : '';
-    fields.folder_id.innerHTML = '<option value="">请选择</option>' + state.projectDetails.folders.map(folder =>
-      `<option value="${folder.id}">${'　'.repeat(folderDepth(folder, state.projectDetails.folders))}${esc(folder.name)}</option>`).join('');
+    clearTimeout(shareAssetTimer);
+    shareAssetRequest++;
+    shareAssetFolderPaths = getShareFolderPaths(state.projectDetails.folders);
+    fields.asset_id.replaceChildren(new Option('请选择', ''));
+    if (assetId) {
+      const chosen = Number(state.currentAsset?.id) === Number(assetId) ? state.currentAsset
+        : state.projectAssets.find(asset => asset.id === Number(assetId));
+      fields.asset_id.add(new Option(chosen ? shareAssetLabel(chosen) : `素材 #${assetId}`, String(assetId), false, true));
+    }
+    fields.folder_id.innerHTML = '<option value="">请选择</option>' + projectFolderOptions(state.projectDetails.folders);
     fields.folder_id.value = state.projectFolderId || '';
+    renderShareFolderChoices(shareAssetFolderPaths, state.projectFolderId);
+    fields.scope.querySelector('[value=folders]').disabled = !state.projectDetails.folders.length;
+    $('#shareIncludeSelected').hidden = !selectedAtOpen.length;
+    $('#shareIncludeSelected span').textContent = `同时分享已选的 ${fmtCount(selectedAtOpen.length)} 项素材`;
+    fields.include_selected.checked = selectedAtOpen.length > 0;
     fields.smart_folder_id.innerHTML = '<option value="">请选择</option>' + state.projectDetails.smart_folders.map(folder =>
       `<option value="${folder.id}">${esc(folder.name)}</option>`).join('');
     fields.smart_folder_id.value = state.projectSmartFolderId || '';
@@ -4102,8 +6440,13 @@ async function openShareCreator(assetId = '', scope = '') {
     fields.version_mode.value = assetId ? 'locked' : 'current';
     $('#shareSelectedSummary').textContent = `已选 ${fmtCount(state.shareSelection.length)} 项素材`;
     updateShareOptions();
+    sharePopupSession++;
+    $('#shareForm button.primary').disabled = false;
+    $('#shareWatermarkProgress').hidden = true;
+    $('#shareCloudProgress').hidden = true;
     $('#shareCreated').hidden = true;
     openModal($('#shareModal'));
+    if (fields.scope.value === 'asset') loadShareAssetPage();
     await loadShareVersions(Number(state.currentAsset?.id) === Number(assetId) ? state.currentVersionId : '');
   } catch (error) { toast(error.message, true); }
 }
@@ -4128,6 +6471,7 @@ function openEagleImport() {
   if (!canEditProjectAssets()) return;
   closeModal($('#projectInboxModal'));
   $('#eagleImportForm').reset();
+  $('#eaglePackageName').textContent = '在目标位置创建与素材包同名的文件夹';
   fillFolderSelect('#eagleImportForm [name=folder_id]', state.projectDetails?.folders || [], state.projectFolderId || null);
   $('#eagleImportStatus').textContent = '';
   openModal($('#eagleImportModal'));
@@ -4145,21 +6489,37 @@ async function parseStoredEagle(button) {
   finally { button.disabled = false; }
 }
 
-function openVersionForm(assetId) {
+function openVersionForm(assetId, droppedFile = null) {
+  const asset = state.projectAssets.find(item => item.id === Number(assetId))
+    || (state.currentAsset?.id === Number(assetId) ? state.currentAsset : null);
+  $('#versionModalTitle').textContent = asset ? `为「${asset.title}」添加新版本` : '添加新版本';
   const form = $('#versionForm');
   form.reset();
   form.dataset.assetId = assetId;
+  delete form.dataset.versionRequest;
   form.dataset.openCount = String(Number(form.dataset.openCount || 0) + 1);
-  form.querySelector('[type=submit]').disabled = false;
+  form.querySelector('fieldset').disabled = false;
   form.elements.file_id.value = '';
-  $('#versionFileSelection').textContent = '尚未选择版本文件';
+  if (droppedFile) {
+    const transfer = new DataTransfer();
+    transfer.items.add(droppedFile);
+    form.elements.local_file.files = transfer.files;
+  }
+  $('#versionFileSelection').textContent = '';
+  $('#versionFileSelection').hidden = true;
+  $('#versionLibraryPicker').open = !droppedFile;
+  mediaPickers.version.request++;
+  $('#versionPickerStatus').textContent = '';
+  $$('#versionPickerPages button').forEach(button => { button.hidden = true; });
+  $('#versionPickerResults').removeAttribute('aria-busy');
+  $('#versionPickerResults').replaceChildren();
   openModal($('#versionModal'));
-  return loadVersionPickerResults('');
+  if (!droppedFile) return loadMediaPage('version', '');
 }
 
 $('#projectAssets').addEventListener('contextmenu', event => {
   const card = event.target.closest('[data-asset]');
-  if (!card || !canEditProjectAssets()) return;
+  if (!card || !canEditProjectAssets() || event.target.closest('select')) return;
   event.preventDefault();
   const modal = $('#assetActionsModal');
   modal.dataset.assetId = card.dataset.asset;
@@ -4180,6 +6540,11 @@ $('#cardParseEagle').addEventListener('click', () => {
   if (button) parseStoredEagle(button);
 });
 
+$('#eagleImportForm [name=package]').addEventListener('change', event => {
+  const file = event.target.files[0];
+  $('#eaglePackageName').textContent = file?.name || '在目标位置创建与素材包同名的文件夹';
+  $('#eagleImportStatus').textContent = '';
+});
 $('#eagleImportForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -4194,22 +6559,37 @@ $('#eagleImportForm').addEventListener('submit', async event => {
     const endpoint = `/api/projects/${projectId}/eagle-import${folderId ? `?folder_id=${encodeURIComponent(folderId)}` : ''}`;
     const task = await uploadOne(file, value => { status.textContent = `正在上传 ${Math.round(value * 100)}%`; }, endpoint);
     form.elements.package.value = '';
+    $('#eaglePackageName').textContent = '在目标位置创建与素材包同名的文件夹';
     status.textContent = `已提交导入，可在任务中心查看任务 #${task.task_id}。`;
     await loadTasks(true);
   } catch (error) { status.textContent = error.message; }
   finally { button.disabled = false; }
 });
 
+let notificationRequest = 0;
 async function loadNotifications() {
-  if (!state.user?.id) return;
+  const request = ++notificationRequest;
+  const userId = state.user?.id;
+  const current = () => request === notificationRequest && userId === state.user?.id;
+  const clear = () => {
+    $('#notificationCount').hidden = true;
+    $('#notificationCount').textContent = '';
+    $('#notificationList').replaceChildren();
+  };
+  if (!userId) return clear();
   try {
     const data = await api('/api/notifications');
+    if (!current()) return;
     $('#notificationCount').hidden = !data.unread;
     $('#notificationCount').textContent = data.unread;
     $('#notificationList').innerHTML = data.items.length
-      ? data.items.map(item => `<article class="notification-row ${item.read_at ? '' : 'unread'}" data-notification="${item.id}" data-notification-target="${esc(item.target_type)}" data-notification-target-id="${esc(item.target_id)}"><b>${esc(item.title)}</b><span>${esc(item.body)}</span><small>${esc(fmtTime(item.created_at))}</small></article>`).join('')
+      ? data.items.map(item => `<article class="notification-row ${item.read_at ? '' : 'unread'}" data-notification="${item.id}" data-notification-target="${esc(item.target_type)}" data-notification-target-id="${esc(item.target_id)}" data-notification-comment="${esc(item.comment_id || '')}"><b>${esc(item.title)}</b><span>${esc(item.body)}</span><small>${esc(fmtTime(item.created_at))}</small></article>`).join('')
       : '<div class="empty-state compact"><b>暂无协作通知</b></div>';
-  } catch {}
+  } catch {
+    if (!current()) return;
+    clear();
+    $('#notificationList').textContent = '无法读取通知，请稍后重试';
+  }
 }
 
 async function loadProjectCaptureKeys() {
@@ -4224,8 +6604,14 @@ async function loadProjectCaptureKeys() {
 const MODEL_PREVIEW_PATTERN = /\.(obj|ply|glb|gltf|stl|3ds|3mf|fbx|pcd|xyz|vtk|vtp|amf|dae|mtl|usd|usda|usdc|usdz|step|stp|iges|igs|brep|brp|3dm|ifc|dxf|dwg|blend)$/i;
 let publicModelDispose = null;
 let fileModelDispose = null;
+async function modelPreviewLoader(name) {
+  if (/\.obj$/i.test(name)) return (await import('/assets/model-viewer.js?v=5')).mountModelViewer;
+  return (await import('/assets/gltf-viewer.js?v=16')).mountGltfViewer;
+}
+
 function modelPreviewMarkup() {
-  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">拖动旋转 · 滚轮缩放 · 右键或 Shift 拖动平移</span><div class="model-preview-controls" hidden><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
+  const help = matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '拖动旋转 · 滚轮缩放 · 右键或 Shift 拖动平移';
+  return `<canvas class="model-review-canvas" aria-label="3D 模型预览"></canvas><span class="model-review-help">${help}</span><div class="model-preview-controls" hidden><label hidden>图纸<select data-cad-layout aria-label="图纸布局"></select></label><button class="secondary" type="button" data-model-rotate aria-pressed="false">自动旋转</button><button class="secondary" type="button" data-model-reset hidden>复位视图</button><label><input type="checkbox" data-model-wire> 线框</label><label>环境光<input type="range" min="0" max="2" step=".1" value="1" data-model-light></label><label hidden>点大小<input type="range" min="1" max="10" step="1" value="3" data-model-points></label></div>`;
 }
 async function openPublicModel(button) {
   const card = button.closest('[data-public-asset]'), asset=currentPublicAsset(card);
@@ -4236,7 +6622,7 @@ async function openPublicModel(button) {
   const canvas=$('canvas',stage);let dispose=null;
   publicModelDispose=()=>{dispose?.();if(canvas.isConnected)stage.innerHTML=publicStageContent(version,state.publicShareData.share);};
   try {
-    const loader=/\.obj$/i.test(version.file_name)?(await import('/assets/model-viewer.js?v=3')).mountModelViewer:(await import('/assets/gltf-viewer.js?v=7')).mountGltfViewer;
+    const loader = await modelPreviewLoader(version.file_name);
     dispose=await loader(canvas,version.media_url,version.file_name);
     if(!canvas.isConnected){dispose();return;}
   }catch(error){if(canvas.isConnected)stage.innerHTML=`<div class="empty-state"><b>模型暂时无法预览</b><p>${esc(error.message)}</p></div>`;}
@@ -4265,13 +6651,21 @@ function publicStage(version) {
   if (version?.watermark_status === 'error') return '<div class="empty-state"><b>水印生成失败，请联系项目负责人</b></div>';
   if (version?.watermark_status === 'unavailable') return '<div class="empty-state"><b>此素材暂无带水印的预览</b></div>';
   if (!version?.media_url) return '<div class="empty-state"><b>媒体暂时离线</b></div>';
+  if (version.preview_format === 'pdf_pages') {
+    const count = version.page_count;
+    const controls = count > 1 ? `<nav aria-label="PDF 翻页"><button type="button" class="secondary" data-page-step="-1" disabled>上一页</button><span aria-live="polite">1 / ${count}</span><button type="button" class="secondary" data-page-step="1">下一页</button></nav>` : '';
+    return `<div class="public-pdf-pages" data-total="${count}" data-page="1" data-src="${esc(version.media_url)}"><img src="${esc(version.media_url)}" alt="PDF 第 1 页">${controls}</div>`;
+  }
+  if (version.preview_format === 'text') {
+    return `<iframe class="public-text-preview" sandbox loading="lazy" title="${esc(version.file_name)} · 文本预览" src="${esc(version.media_url)}"></iframe>`;
+  }
   if (MODEL_PREVIEW_PATTERN.test(version.file_name||'')) return '<button type="button" class="secondary" data-open-public-model>打开交互式模型预览</button>';
   if (version.kind === 'image') return `<img src="${esc(version.media_url)}" alt="">`;
   if (version.kind === 'video') {
     const cloud = version.cloud_quality && version.qualities?.[version.cloud_quality];
     return `<video controls playsinline preload="metadata" src="${esc(cloud || version.media_url)}"${cloud ? ' data-cloud-playback' : ''}></video>`;
   }
-  if (version.kind === 'audio') return `<audio controls src="${esc(version.media_url)}"></audio>`;
+  if (version.kind === 'audio') return `<audio controls preload="metadata" src="${esc(version.media_url)}"></audio>`;
   if (version.mime_type === 'application/pdf') return layoutPreviewMarkup(version.media_url, version.file_name);
   return `<a class="secondary" href="${esc(version.media_url)}" target="_blank" rel="noopener">打开 ${esc(version.file_name)}</a>`;
 }
@@ -4284,9 +6678,93 @@ function publicQuality(version) {
     `<option value="${esc(url)}"${quality === version.cloud_quality ? ' selected data-cloud-source' : ''}>${esc(labels[quality] || quality)}${quality === version.cloud_quality ? ' · 云缓存' : ''}</option>`).join('')}</select></label>`;
 }
 
+// Use the playback origin, not an embedded camera timecode. A frame number here
+// is a non-drop count at the nominal rate, even for e.g. 30000/1001 material.
+function frameTimecode(frame, rate) {
+  const base = Math.max(1, Math.round(rate));
+  const seconds = Math.floor(frame / base);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, frame % base]
+    .map(value => String(value).padStart(2, '0')).join(':');
+}
+
+function renderPublicTimeline(card) {
+  const video = $('.public-asset-stage > video', card);
+  const bar = $('.public-frame-controls', card);
+  if (!bar || !video || !(video.duration > 0 && Number.isFinite(video.duration))) return;
+  const asset = currentPublicAsset(card);
+  const cues = commentThreads(asset.comments || [], state.publicVersionIds[asset.id])
+    .filter(item => item.time_start != null && item.time_start >= 0 && item.time_start <= video.duration)
+    .sort((a, b) => a.time_start - b.time_start || a.id - b.id);
+  const picker = $('[data-public-cue-picker]', bar);
+  const previous = picker.value;
+  const track = $('.public-comment-track', bar);
+  picker.hidden = track.hidden = !cues.length;
+  const label = item => esc(commentJumpLabel(item) + ' · ' + (item.body || '').slice(0, 80));
+  picker.innerHTML = `<option value="">按时间查看 ${cues.length} 条意见</option>` + cues.map(item =>
+    `<option value="${item.id}">${label(item)}</option>`).join('');
+  if (cues.some(item => String(item.id) === previous)) picker.value = previous;
+  // The picker also reaches overlapping markers on small screens and replies
+  // stay attached to their original thread instead of adding duplicate stops.
+  track.innerHTML = cues.map(item => {
+    const start = item.time_start / video.duration;
+    const end = Math.min(video.duration, item.time_end ?? item.time_start) / video.duration;
+    const range = end > start ? `<i style="left:${start * 100}%;width:${(end - start) * 100}%"></i>` : '';
+    return `${range}<button type="button" data-public-cue="${item.id}" style="left:${start * 100}%"
+      aria-label="${label(item)}" title="${label(item)}"></button>`;
+  }).join('');
+}
+
+function updatePublicFrames(video, seconds = video.currentTime) {
+  const tools = video.publicFrames;
+  if (!tools) return;
+  const {clock, rate, last, back, forward, track} = tools;
+  const frame = frameAt(seconds, rate, last);
+  const text = tools.known ? frameTimecode(frame, rate) : reviewTimeLabel(seconds);
+  if (clock.textContent !== text) clock.textContent = text;
+  if (back.disabled !== (frame === 0)) back.disabled = frame === 0;
+  if (forward.disabled !== (frame >= last)) forward.disabled = frame >= last;
+  if (!track.hidden) track.style.setProperty('--played', Math.min(100, seconds / video.duration * 100) + '%');
+}
+
+function initPublicFrames(card, video) {
+  if (video.readyState < 1 || !Number.isFinite(video.duration) || video.duration <= 0) return;
+  const sourceRate = Number(publicDisplayVersion(currentPublicAsset(card))?.frame_rate);
+  const known = sourceRate > 0 && sourceRate <= 240;
+  const rate = known ? sourceRate : 25;
+  const stage = video.parentElement;
+  $('.public-frame-controls', card)?.remove();
+  stage.insertAdjacentHTML('afterend', `<div class="public-frame-controls" role="group" aria-label="视频逐帧审阅">
+    <div class="public-frame-line">
+      <div class="public-frame-buttons">
+        <button class="secondary" type="button" data-public-frame-step="-1">上一帧</button>
+        <span data-public-timecode></span>
+        <button class="secondary" type="button" data-public-frame-step="1">下一帧</button>
+      </div>
+      <small title="${known ? '平均帧率 ' + rate + ' fps。' : ''}从视频开头计时，按非丢帧时码定位。可变帧率或转码视频可能有偏差。">${known
+        ? Number(rate.toFixed(3)) + ' fps · 相对时码' : '帧率未知 · 按 25 fps 估算'}</small>
+      <select data-public-cue-picker aria-label="按时间查看评论" hidden></select>
+    </div>
+    <div class="public-comment-track" role="group" aria-label="评论时间轴" hidden></div>
+  </div>`);
+  const bar = stage.nextElementSibling;
+  video.publicFrames = {
+    known, rate, last: finalFrame(video, rate),
+    clock: $('[data-public-timecode]', bar), track: $('.public-comment-track', bar),
+    back: $('[data-public-frame-step="-1"]', bar), forward: $('[data-public-frame-step="1"]', bar),
+  };
+  renderPublicTimeline(card);
+  updatePublicFrames(video);
+}
+
+function stepPublicFrame(video, direction) {
+  if (!video?.publicFrames || video.readyState < 1) return;
+  seekAdjacentFrame(video, video.publicFrames.rate, direction);
+  updatePublicFrames(video);
+}
+
 function publicAssetFields(asset, version) {
   const details = [
-    asset.status ? `状态：${asset.status_label || asset.status}` : '',
+    asset.status != null ? `状态：${asset.status_label || asset.status || '无状态'}` : '',
     asset.rating != null ? `评级：${asset.rating} / 5` : '',
     version?.width && version.height ? `${version.width} × ${version.height}` : '',
     version?.duration ? fmtDuration(version.duration) : '',
@@ -4300,7 +6778,7 @@ function publicAssetEditor(asset, share) {
   if (!share.editable_fields?.length) return '';
   const inputs = {
     description: `<label>描述<textarea name="description" maxlength="4000">${esc(asset.description || '')}</textarea></label>`,
-    status: `<label>流程状态<select name="status">${share.editable_statuses.map(item =>
+    status: `<label>流程状态<select name="status"><option value="">无状态</option>${share.editable_statuses.map(item =>
       `<option value="${esc(item.key)}"${asset.status === item.key ? ' selected' : ''}>${esc(item.name)}</option>`).join('')}</select></label>`,
     rating: `<label>评级<select name="rating">${[0, 1, 2, 3, 4, 5].map(value =>
       `<option value="${value}"${asset.rating === value ? ' selected' : ''}>${value ? value : '未评级'}</option>`).join('')}</select></label>`,
@@ -4331,12 +6809,14 @@ function publicWatermark(share) {
 }
 
 function publicComments(asset, versionId, share) {
+  confirmUploadedFiles(asset.comments || [], attachmentScope(share));
+  const attachment = file => commentAttachmentHtml(file, share.can_download && !share.file_watermark);
   return commentThreads(asset.comments || [], versionId).map(item => {
     const replyMarkup = item.replies.map(reply => `<article class="public-comment comment-reply"><b>${esc(reviewCommentAuthor(reply))}</b>
-      <p>${esc(reply.body)}</p>${(reply.attachments || []).map(commentAttachmentHtml).join('')}</article>`).join('');
+      <p>${esc(reply.body)}</p>${(reply.attachments || []).map(attachment).join('')}${share.can_comment ? commentUploadStatus(reply.id, attachmentScope(share)) : ''}</article>`).join('');
     return `<article class="public-comment" data-public-review="${item.id}"><b>${esc(reviewCommentAuthor(item))}</b>
-      ${item.time_start != null || item.x != null ? `<button type="button" class="secondary" data-jump-public-comment="${item.id}">${item.x != null ? '查看画面标记' : esc(fmtDuration(item.time_start))}</button>` : ''}
-      <p>${esc(item.body)}</p>${(item.attachments || []).map(commentAttachmentHtml).join('')}
+      ${item.time_start != null || item.x != null ? `<button type="button" class="secondary" data-jump-public-comment="${item.id}">${esc(commentJumpLabel(item))}</button>` : ''}
+      <p>${esc(item.body)}</p>${(item.attachments || []).map(attachment).join('')}${share.can_comment ? commentUploadStatus(item.id, attachmentScope(share)) : ''}
       ${share.can_comment ? `<button type="button" class="secondary" data-reply-public="${item.id}">回复</button>` : ''}
       ${replyMarkup ? `<div class="review-comment-replies">${replyMarkup}</div>` : ''}
     </article>`;
@@ -4355,39 +6835,116 @@ function renderPublicPins(card) {
   const stage = $('.public-asset-stage', card);
   const comments = (asset.comments || []).filter(item => item.version_id == null || item.version_id === state.publicVersionIds[asset.id]);
   renderCommentPins(stage, commentThreads(asset.comments || [], state.publicVersionIds[asset.id]), draft);
-  renderDrawingLayer(stage, comments, stage.draftDrawing || []);
+  renderDrawingLayer(stage, comments, form?.draftDrawing || []);
 }
 
-function resetPublicCommentContext(card) {
-  const form = $('[data-public-comment-form]', card);
+function resetPublicCommentContext(card, form = $('[data-public-comment-form]', card)) {
   if (!form) return;
   delete form.dataset.replyTo;
   delete form.dataset.anchorX;
   delete form.dataset.anchorY;
-  const stage = $('.public-asset-stage', card);
-  stage.classList.remove('placing-pin');
-  stage.draftDrawing = []; stage.activeStroke = null;
-  $('[data-public-drawing]', stage)?.classList.remove('drawing');
+  form.draftDrawing = [];
+  if (card.contains(form)) {
+    const stage = $('.public-asset-stage', card);
+    stage.classList.remove('placing-pin');
+    stage.activeStroke = null;
+    $('[data-public-drawing]', stage)?.classList.remove('drawing');
+  }
   $('[data-public-draw]', form)?.setAttribute('aria-pressed', 'false');
   $('[data-public-anchor]', form).setAttribute('aria-pressed', 'false');
   $('[data-public-cancel-context]', form).hidden = true;
   $('[data-public-comment-context]', form).textContent = '';
-  form.elements.time_start.disabled = false;
+  for (const field of [form.elements.time_start, form.elements.time_end]) {
+    field.disabled = false;
+    field.value = '';
+  }
+  for (const button of $$('[data-public-current-time], [data-public-end-time]', form)) button.disabled = false;
+}
+
+function publicCommentForm(assetId, version) {
+  return `<form class="public-comment-form" data-public-comment-form="${assetId}" data-public-form-version="${version?.id || ''}"><input name="guest_name" required maxlength="80" placeholder="你的名字">
+    <textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea>
+    <div class="public-comment-tools">
+      <button type="button" class="secondary" data-public-current-time${['audio','video'].includes(version?.kind) ? '' : ' hidden'}>设为开始时间</button>
+      <button type="button" class="secondary" data-public-end-time${['audio','video'].includes(version?.kind) ? '' : ' hidden'}>设为结束时间</button>
+      <button type="button" class="secondary" data-public-anchor aria-pressed="false"${publicFrameToolsVisible(version) ? '' : ' hidden'}>标记画面位置</button>
+      <button type="button" class="secondary" data-public-draw aria-pressed="false"${publicFrameToolsVisible(version) ? '' : ' hidden'}>画笔批注</button>
+      <button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div>
+    <div class="public-cue-fields" data-public-cue-fields${['audio','video'].includes(version?.kind) ? '' : ' hidden'}><label>开始（秒）<input name="time_start" type="number" min="0" step="0.001"></label><label>结束（秒，可选）<input name="time_end" type="number" min="0" step="0.001"></label></div>
+    <label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label>
+    <button class="primary">发布意见</button>
+  </form>`;
+}
+
+// Keep the form node itself so the browser retains its selected local files.
+function switchPublicCommentForm(card, assetId, version) {
+  const form = $('[data-public-comment-form]', card);
+  if (!form || Number(form.dataset.publicFormVersion) === version.id) return;
+  const drafts = card.versionForms ||= new Map();
+  rememberPublicForm(card, form, drafts);
+  const previous = drafts.get(version.id);
+  if (previous) {
+    drafts.delete(version.id);
+    form.replaceWith(previous);
+  } else {
+    form.insertAdjacentHTML('afterend', publicCommentForm(assetId, version));
+    form.nextElementSibling.elements.guest_name.value = form.elements.guest_name.value;
+    form.remove();
+  }
+}
+
+function rememberPublicForm(card, form, drafts) {
+  const media = $('.public-asset-stage video, .public-asset-stage audio', card);
+  if (media?.readyState >= 1) form.playbackTime = media.currentTime;
+  drafts.set(Number(form.dataset.publicFormVersion), form);
+}
+
+function restorePublicDraftTools(card) {
+  const form = $('[data-public-comment-form]', card);
+  const stage = $('.public-asset-stage', card);
+  stage.classList.toggle('placing-pin', form?.querySelector('[data-public-anchor]')?.getAttribute('aria-pressed') === 'true');
+  $('[data-public-drawing]', stage).classList.toggle('drawing', form?.querySelector('[data-public-draw]')?.getAttribute('aria-pressed') === 'true');
+  if (form?.playbackTime) seekReviewTime($('video, audio', stage), form.playbackTime);
+}
+
+function publicDisplayVersion(asset) {
+  return asset.versions.find(v => v.id === state.publicVersionIds[asset.id])
+    || asset.versions.find(v => v.id === asset.current_version_id) || asset.versions[0];
+}
+
+function publicVersionDescription(asset, version) {
+  return `<p>${esc(asset.description || version?.caption || '')}</p>${eipPreviewNote(version?.file_name)}`;
+}
+
+function publicVersionButtons(asset, current) {
+  return asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}" aria-pressed="${version.id === current?.id}">V${version.version_number} · ${esc(version.label || version.file_name)}${asset.versions.length > 1 && version.id === asset.current_version_id ? ' · 当前' : ''}</button>`).join('');
 }
 
 function publicStageContent(version, share) {
   return `${publicStage(version)}<svg data-public-drawing viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>${publicWatermark(share)}<div class="comment-pin-layer" hidden></div>`;
 }
 
+function publicFrameToolsVisible(version) {
+  return version?.kind !== 'audio' && version?.preview_format !== 'text' && !MODEL_PREVIEW_PATTERN.test(version?.file_name || '');
+}
+
 function updatePublicVersion(card, asset, version, share) {
   if(publicModelDispose){publicModelDispose();publicModelDispose=null;}
+  switchPublicCommentForm(card, asset.id, version);
   state.publicVersionIds[asset.id] = Number(version.id);
   const stage = $('.public-asset-stage', card);
+  stage.activeStroke = null;
+  $('.public-frame-controls', card)?.remove();
   stage.innerHTML = publicStageContent(version, share);
   $('.public-comment-list', card).innerHTML = publicComments(asset, version.id, share);
-  resetPublicCommentContext(card);
-  const model = MODEL_PREVIEW_PATTERN.test(version.file_name || '');
-  for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = model;
+  for (const button of $$('[data-public-version]', card)) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.publicVersion) === Number(version.id)));
+  }
+  restorePublicDraftTools(card);
+  $('.public-version-description', card).innerHTML = publicVersionDescription(asset, version);
+  for (const button of $$('[data-public-anchor], [data-public-draw]', card)) button.hidden = !publicFrameToolsVisible(version);
+  const timed = ['video', 'audio'].includes(version.kind);
+  for (const control of $$('[data-public-cue-fields], [data-public-current-time], [data-public-end-time]', card)) control.hidden = !timed;
   renderPublicPins(card);
   $('.public-download', card).innerHTML = publicDownload(version, share);
   $('.public-quality-slot', card).innerHTML = publicQuality(version);
@@ -4400,15 +6957,19 @@ async function refreshPublicWatermark(button) {
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
   button.disabled = true;
   try {
-    const data = await api(`/api/public/shares/${encodeURIComponent(token)}`, {
-      method: 'POST', body: JSON.stringify({access_code: state.publicAccessCode, asset_id: id}),
+    const data = await guestRequest(`/api/public/shares/${encodeURIComponent(token)}`, {
+      json: {access_code: state.publicAccessCode, asset_id: id},
     });
+    if (!data) return;
     const asset = data.assets[0];
     if (!asset) throw new Error('这项素材已移出分享范围');
+    if (!card.isConnected || !state.publicShareData) return;
     const index = state.publicShareData.assets.findIndex(item => item.id === id);
-    if (index < 0 || !card.isConnected) return;
+    if (index < 0) return;
     state.publicShareData.assets[index] = asset;
-    const version = asset.versions.find(item => item.id === state.publicVersionIds[id]) || asset.versions[0];
+    const version = publicDisplayVersion(asset);
+    for (const button of $$('[data-public-version]', card)) button.remove();
+    $('.public-download', card).insertAdjacentHTML('beforebegin', publicVersionButtons(asset, version));
     if (version) updatePublicVersion(card, asset, version, data.share);
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
@@ -4428,18 +6989,45 @@ function renderPublicShare(data, append = false) {
   $('#publicShareTitle').textContent = data.share.name;
   $('#publicShareDescription').textContent = data.share.project_description || data.share.project_name;
   const markup = data.assets.map(asset => {
-    const selectedId = state.publicVersionIds[asset.id];
-    const current = asset.versions.find(version => Number(version.id) === Number(selectedId)) || asset.versions[0];
+    const current = publicDisplayVersion(asset);
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><p>${esc(asset.description || current?.caption || '')}</p>${eipPreviewNote(current?.file_name)}<div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}">V${version.version_number} · ${esc(version.label || version.file_name)}</button>`).join('')}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? `<form class="public-comment-form" data-public-comment-form="${asset.id}"><input name="guest_name" required maxlength="80" placeholder="你的名字"><textarea name="body" rows="3" required maxlength="4000" placeholder="输入审阅意见"></textarea><div class="public-comment-tools"><button type="button" class="secondary" data-public-anchor aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>标记画面位置</button><button type="button" class="secondary" data-public-draw aria-pressed="false"${MODEL_PREVIEW_PATTERN.test(current?.file_name||'')?' hidden':''}>画笔批注</button><button type="button" class="secondary" data-public-cancel-context hidden>取消</button><span data-public-comment-context aria-live="polite"></span></div><input name="time_start" type="number" min="0" step="0.01" placeholder="视频时间点（秒，可选）"><label class="attachment-picker"><span class="attach-btn">添加附件</span><input name="attachments" type="file" accept="image/*,video/*" multiple><span class="attach-name">未选择文件</span></label><button class="primary">发布意见</button></form>` : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><div class="public-version-description">${publicVersionDescription(asset, current)}</div><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${publicVersionButtons(asset, current)}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? publicCommentForm(asset.id, current) : ''}</div></div>
     </article>`;
   }).join('');
-  if (append) $('#publicAssets').insertAdjacentHTML('beforeend', markup);
-  else $('#publicAssets').innerHTML = markup;
+  const container = $('#publicAssets');
+  if (append) container.insertAdjacentHTML('beforeend', markup);
+  else {
+    // A guest metadata edit reloads this list. Reattach drafts only for versions
+    // still visible and commentable in the same share.
+    const previous = new Map();
+    if (data.share.can_comment && data.share.id === state.publicShareData?.share.id) {
+      for (const card of container.querySelectorAll('[data-public-asset]')) {
+        const form = $('[data-public-comment-form]', card);
+        if (!form) continue;
+        const drafts = card.versionForms || new Map();
+        rememberPublicForm(card, form, drafts);
+        previous.set(Number(card.dataset.publicAsset), drafts);
+      }
+    }
+    container.innerHTML = markup;
+    for (const asset of data.assets) {
+      const drafts = previous.get(asset.id);
+      if (!drafts) continue;
+      const card = $(`[data-public-asset="${asset.id}"]`, container);
+      const activeForm = $('[data-public-comment-form]', card);
+      card.versionForms = new Map();
+      for (const {id} of asset.versions) {
+        const saved = drafts.get(id);
+        if (!saved) continue;
+        if (id === Number(activeForm.dataset.publicFormVersion)) activeForm.replaceWith(saved);
+        else card.versionForms.set(id, saved);
+      }
+      restorePublicDraftTools(card);
+    }
+  }
   const pagination = data.pagination || { total: data.assets.length, offset: 0, has_more: false };
-  state.publicShareNextOffset = Number(pagination.offset || 0) + data.assets.length;
   state.publicShareHasMore = Boolean(pagination.has_more);
   $('#publicLoadMore').hidden = !state.publicShareHasMore;
   state.publicShareData = append && state.publicShareData
@@ -4447,27 +7035,149 @@ function renderPublicShare(data, append = false) {
     : data;
 }
 
-async function loadPublicShare(accessCode = '', offset = 0, append = false) {
-  const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
-  const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ access_code: accessCode, limit: 200, offset }),
-  });
+let publicShareRevision = 0;
+let publicShareRefreshing = false;
+let stopGuestExpiry;
+let guestDeadline = Infinity;
+const guestExpired = '分享已过期，请联系分享者获取新链接。';
+
+// Every guest action can discover that the whole link has been withdrawn.
+// A missing individual version, asset or comment must leave other drafts intact.
+async function guestRequest(url, {json, ...options}) {
+  const revision = publicShareRevision;
+  const sentAt = performance.now();
+  if (sentAt >= guestDeadline) return clearGuestView(guestExpired);
+  if (json) {
+    options.headers = {'Content-Type': 'application/json'};
+    options.body = JSON.stringify(json);
+  }
+  const permissions = state.publicShareData?.share.permission_revision;
+  if (permissions) options.headers = {...options.headers, 'X-Share-Permissions': permissions};
+  const response = await fetch(url, {method: 'POST', ...options});
+  if (revision !== publicShareRevision) return;
+  const data = response.ok ? await response.json() : await response.json().catch(() => ({}));
+  if (revision !== publicShareRevision) return;
   if (response.status === 401) {
-    $('#publicAccessForm').hidden = false;
-    if (accessCode) toast('访问码错误', true);
+    const notify = state.publicShareData || json?.access_code;
+    clearGuestView();
+    if (notify) toast('访问码错误，请重新输入', true);
+    return;
+  }
+  if (response.status === 404 && data.detail === '分享不存在、已关闭或已过期') {
+    return clearGuestView(data.detail);
+  }
+  if (response.status === 409 && data.detail === '访客权限已变更，请刷新分享页面') {
+    clearGuestView(data.detail);
+    clearTimeout(toast.timer);
+    $('#toast').className = 'toast';
+    const refresh = document.createElement('button');
+    refresh.className = 'primary';
+    refresh.dataset.refreshRights = '';
+    refresh.textContent = '刷新并查看';
+    refresh.onclick = () => location.reload();
+    $('#publicAssets [role=status]').append(refresh);
     return;
   }
   if (!response.ok) {
-    let detail = '分享不存在或已过期';
-    try { detail = (await response.json()).detail || detail; } catch {}
-    $('#publicAssets').innerHTML = `<div class="empty-state"><b>${esc(detail)}</b></div>`;
-    return;
+    const error = new Error(data.detail || `请求失败 (${response.status})`);
+    error.status = response.status;
+    throw error;
   }
-  state.publicAccessCode = accessCode;
-  $('#publicAccessForm').hidden = true;
-  renderPublicShare(await response.json(), append);
+  const deadline = data.share ? deliveryDeadline(data.share, sentAt) : Infinity;
+  if (Math.min(deadline, guestDeadline) <= performance.now()) return clearGuestView(guestExpired);
+  if (deadline < guestDeadline) {
+    guestDeadline = deadline;
+    stopGuestExpiry?.();
+    stopGuestExpiry = watchShareExpiry(deadline, () => clearGuestView(guestExpired));
+  }
+  if (revision === publicShareRevision) return data;
+}
+
+function clearGuestView(message = '') {
+  // Invalidate in-flight page loads before detaching media and guest drafts.
+  publicShareRevision++;
+  publicShareRefreshing = false;
+  stopGuestExpiry?.();
+  stopGuestExpiry = null;
+  guestDeadline = Infinity;
+  if (state.publicShareData) {
+    const scope = attachmentScope();
+    for (const [key, item] of pendingAttachments) {
+      if (item.scope === scope) pendingAttachments.delete(key);
+    }
+    saveAttachmentRetries();
+  }
+  if (publicModelDispose) {
+    publicModelDispose();
+    publicModelDispose = null;
+  }
+  const container = $('#publicAssets');
+  for (const media of $$('video, audio', container)) {
+    media.pause();
+    media.removeAttribute('src');
+    media.replaceChildren();
+    media.load();
+  }
+  container.replaceChildren();
+  if (message) {
+    const info = document.createElement('div');
+    info.className = 'empty-state';
+    info.setAttribute('role', 'status');
+    info.textContent = message;
+    container.append(info);
+  }
+  state.publicShareData = null;
+  state.publicShareHasMore = false;
+  state.publicShareNextOffset = 0;
+  state.publicVersionIds = {};
+  state.publicAccessCode = '';
+  $('#publicAccessForm').reset();
+  $('#publicAccessForm').hidden = Boolean(message);
+  $('#publicLoadMore').hidden = true;
+  $('#publicShareTitle').textContent = '素材审阅';
+  $('#publicShareDescription').textContent = '';
+  $('#publicBrandLogo').hidden = true;
+  $('#publicBrandLogo').removeAttribute('src');
+  $('#publicBrand').textContent = 'NAS AI Space';
+  $('#publicBrand').closest('.public-share-head').style.removeProperty('--share-brand');
+}
+
+async function loadPublicShare(accessCode = '', offset = 0, append = false) {
+  if (append && (publicShareRefreshing || !state.publicShareData)) return;
+  const revision = append ? publicShareRevision : ++publicShareRevision;
+  if (!append) publicShareRefreshing = true;
+  const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
+  const loaded = !append && state.publicShareData ? state.publicShareNextOffset : 0;
+  const existing = new Set(append ? state.publicShareData.assets.map(item => item.id) : []);
+  const assets = new Map();
+  let next = offset;
+  let data;
+  try {
+    do {
+      const limit = next > offset && loaded > next ? Math.min(200, loaded - next) : 200;
+      data = await guestRequest(`/api/public/shares/${encodeURIComponent(token)}`, {
+        json: { access_code: accessCode, limit, offset: next },
+      });
+      if (!data || revision !== publicShareRevision) return;
+      for (const item of data.assets) {
+        if (!existing.has(item.id)) assets.set(item.id, item);
+      }
+      next += data.assets.length;
+    } while (data.assets.length && data.pagination?.has_more && next < loaded);
+    if (performance.now() >= guestDeadline) return clearGuestView(guestExpired);
+    state.publicAccessCode = accessCode;
+    $('#publicAccessForm').hidden = true;
+    renderPublicShare({...data, assets: [...assets.values()]}, append);
+    state.publicShareNextOffset = next;
+  } catch (error) {
+    if (revision !== publicShareRevision) return;
+    if (state.publicShareData && (error.status >= 500 || error.status === 429)) {
+      toast('暂时无法更新分享，请稍后重试', true);
+    } else if (error.status) clearGuestView(error.message);
+    else toast(error.message || '暂时无法读取分享', true);
+  } finally {
+    if (!append && revision === publicShareRevision) publicShareRefreshing = false;
+  }
 }
 
 function bootPublicShare() {
@@ -4859,6 +7569,20 @@ document.addEventListener('click', async event => {
   }
   const editUser = event.target.closest('[data-edit-user]');
   if (editUser) return openUserModal(state.users.find(user => user.id === Number(editUser.dataset.editUser)));
+  const formatButton = event.target.closest('#toggleBackupFormat');
+  if (formatButton) {
+    formatButton.disabled = true;
+    try {
+      await api('/api/operations/backups/format/' + formatButton.dataset.next, {method: 'PUT'});
+      await loadOperations();
+    } catch (error) { toast(error.message, true); } finally { formatButton.disabled = false; }
+    return;
+  }
+  if (event.target.closest('#downloadSelectedBackup')) {
+    const name = $('#backupExportPoint').value;
+    if (!name) return;
+    return downloadAuthenticated('/api/operations/backups/' + encodeURIComponent(name) + '/download', name);
+  }
   if (event.target.closest('#createBackup')) {
     try {
       const backup = await api('/api/operations/backups', { method: 'POST' });
@@ -5309,8 +8033,11 @@ document.addEventListener('click', async event => {
       version:comment.version_id || state.currentVersionId, comment:comment.id, time:anchor?.time_start});
   }
   if (event.target.closest('#createProject')) {
-    $('#projectCreateVisibility').hidden = !isAdmin();
-    $('#projectForm').elements.all_members.checked = false;
+    if ($('#projectForm button.primary').disabled) return;
+    $('#projectForm').reset();
+    $('#projectCreateNas').hidden = !isAdmin();
+    $('#clearCreateNas').hidden = true;
+    $('#projectCreateError').hidden = true;
     return openModal($('#projectModal'));
   }
   const project = event.target.closest('.project-card[data-project]');
@@ -5352,7 +8079,7 @@ document.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('#createProjectFolder')) {
-    fillFolderSelect('#folderForm [name=parent_id]', state.projectDetails?.folders || []);
+    fillFolderSelect('#folderForm [name=parent_id]', state.projectDetails?.folders || [], state.projectFolderId);
     return openModal($('#folderModal'));
   }
   if (event.target.closest('#projectInboxButton')) return openProjectInbox();
@@ -5378,7 +8105,7 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#projectMemberNext')) return loadProjectMemberManagement(Number($('#projectMemberModal').dataset.offset) + 100);
   const removeMember = event.target.closest('[data-remove-project-member]');
   if (removeMember) {
-    if (!(await confirmDialog({ title: '移除项目成员', body: $('#projectMemberModal').dataset.allMembers === 'true' ? '移除该用户的单独授权？项目仍为全员可见，该用户仍可查看。' : '从当前项目移除该成员？', danger: true, confirmText: '移除' }))) return;
+    if (!(await confirmDialog({ title: '移除项目成员', body: $('#projectMemberModal').dataset.allMembers === 'true' ? '移除该用户的单独授权？项目仍为全员可见，该用户仍可查看。' : '从当前项目移除该成员？如果该成员失去访问权，其负责的素材将改为未分配。', danger: true, confirmText: '移除' }))) return;
     try {
       await api(`/api/projects/${state.currentProjectId}/members/${removeMember.dataset.removeProjectMember}`, { method: 'DELETE' });
       await loadProjectWorkspace(state.currentProjectId);
@@ -5396,23 +8123,33 @@ document.addEventListener('click', async event => {
   const picked = event.target.closest('[data-add-picked-file]');
   if (picked) {
     const projectId = Number($('#assetTargetProject').value);
-    const folderId = $('#assetTargetFolder').value ? Number($('#assetTargetFolder').value) : null;
+    const folder = $('#assetTargetFolder');
+    const folderId = folder.value ? Number(folder.value) : null;
+    const session = addSession;
+    const key = `${projectId}:${folder.value}:${picked.dataset.addPickedFile}`;
+    if (!session || !projectId || folder.disabled || session.has(key)) return;
+    session.set(key, '添加中');
+    updateAddButtons();
     try {
       await api(`/api/projects/${projectId}/assets`, {
         method: 'POST',
         body: JSON.stringify({ file_id: Number(picked.dataset.addPickedFile), folder_id: folderId, title: '' }),
       });
-      picked.disabled = true;
-      picked.textContent = '已添加';
+      session.set(key, '已添加');
+      if (session === addSession) updateAddButtons();
       toast('素材已加入项目');
       if (projectId === state.currentProjectId) await loadProjectWorkspace(projectId, true);
-    } catch (error) { toast(error.message, true); }
+    } catch (error) {
+      session.delete(key);
+      if (session === addSession) updateAddButtons();
+      toast(error.message, true);
+    }
     return;
   }
   const parseEagle = event.target.closest('[data-parse-eagle]');
   if (parseEagle) return parseStoredEagle(parseEagle);
   const asset = event.target.closest('[data-asset]');
-  if (asset && !event.target.closest('.project-asset-check, .asset-drag-handle')) return openAssetReview(asset.dataset.asset);
+  if (asset && !event.target.closest('.project-asset-check, .asset-drag-handle, label.card-field')) return openAssetReview(asset.dataset.asset);
   const layout = event.target.closest('[data-asset-layout]');
   if (layout) {
     cancelProjectBox();
@@ -5428,10 +8165,12 @@ document.addEventListener('click', async event => {
     {version:Number(review.dataset.reviewVersion) || null, comment:Number(review.dataset.reviewCommentId) || null});
   if (event.target.closest('#closeAssetReview')) return closeReview();
   if (event.target.closest('#compareVersions')) return toggleVersionCompare();
-  if (event.target.closest('#openVersionModal')) return openVersionForm(state.currentAsset.id);
+  if (event.target.closest('#openVersionModal') && state.currentAsset) return openVersionForm(state.currentAsset.id);
   if (event.target.closest('#applyLook')) {
     const form = $('#lookForm');
+    lookPickerSession = { asset: state.currentAsset, versionId: state.currentVersionId };
     form.reset();
+    form.querySelector('button.primary:not([data-look-file])').disabled = false;
     form.elements.lut_file_id.value = '';
     $('#lookFileSelection').textContent = '尚未选择 LUT';
     openModal($('#lookModal'));
@@ -5439,14 +8178,18 @@ document.addEventListener('click', async event => {
   }
   if (event.target.closest('#toggleLookPreview') && state.currentVersionId) {
     state.lookPreviewEnabled = !state.lookPreviewEnabled;
-    return loadReviewVersion(state.currentVersionId);
+    return loadReviewVersion(state.currentVersionId, reviewMedia()?.currentTime ?? null);
   }
   const versionFile = event.target.closest('[data-version-file]');
   if (versionFile) {
+    delete $('#versionForm').dataset.versionRequest;
     $('#versionForm').elements.local_file.value = '';
     $('#versionForm').elements.file_id.value = versionFile.dataset.versionFile;
+    $('#versionLibraryPicker').open = false;
+    $('#versionFileSelection').hidden = false;
     $('#versionFileSelection').innerHTML = `<b>已选择</b><span>${esc(versionFile.dataset.versionName)}</span>`;
     $$('#versionPickerResults [data-version-file]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button === versionFile));
       button.classList.toggle('primary', button === versionFile);
       button.classList.toggle('secondary', button !== versionFile);
       button.textContent = button === versionFile ? '已选择' : '选择';
@@ -5458,6 +8201,7 @@ document.addEventListener('click', async event => {
     $('#lookForm').elements.lut_file_id.value = lookFile.dataset.lookFile;
     $('#lookFileSelection').innerHTML = `<b>已选择</b><span>${esc(lookFile.dataset.lookName)}</span>`;
     $$('#lookPickerResults [data-look-file]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button === lookFile));
       button.classList.toggle('primary', button === lookFile);
       button.classList.toggle('secondary', button !== lookFile);
       button.textContent = button === lookFile ? '已选择' : '选择';
@@ -5522,14 +8266,12 @@ document.addEventListener('click', async event => {
     const media = reviewMedia();
     if (media && comment?.time_start != null) {
       media.pause();
-      media.currentTime = comment.time_start;
+      seekReviewTime(media, comment.time_start);
     }
     const layer = $('#reviewCanvas .comment-pin-layer');
     if (layer) layer.highlightedComment = id;
     renderReviewPins();
     if (pin) {
-      const filter = $('#reviewCommentStatus');
-      if (filter.value !== 'all') { filter.value = 'all'; renderReviewComments(); }
       $(`[data-review-comment="${id}"]`)?.scrollIntoView({block: 'nearest'});
     }
     return;
@@ -5547,10 +8289,7 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#toggleAnchor')) {
     if (!state.placingReviewAnchor && !mediaFrame($('#reviewCanvas'))) return toast('此素材还没有可标记的画面', true);
     if (state.reviewReply) setReviewReply();
-    state.drawingActive = false;
-    $('#toggleDraw').classList.remove('active');
-    $('#toggleDraw').setAttribute('aria-pressed', 'false');
-    $('#annotationLayer')?.classList.remove('drawing');
+    setReviewDrawingMode(false);
     reviewMedia()?.pause();
     setReviewAnchorMode(!state.placingReviewAnchor);
     return;
@@ -5566,7 +8305,7 @@ document.addEventListener('click', async event => {
     if (!point) return;
     state.reviewAnchor = point;
     const form = $('#reviewCommentForm');
-    if (reviewMedia()) form.elements.time_start.value = reviewMedia().currentTime.toFixed(2);
+    captureAnnotationTime(form, reviewMedia());
     $('#clearReviewAnchor').hidden = false;
     setReviewAnchorMode(false);
     renderReviewPins();
@@ -5613,11 +8352,9 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#toggleDraw')) {
     if (!$('#annotationLayer') || !mediaFrame($('#reviewCanvas'))) return toast('此素材还没有可标记的画面', true);
     reviewMedia()?.pause();
+    if (state.reviewReply) setReviewReply();
     setReviewAnchorMode(false);
-    state.drawingActive = !state.drawingActive;
-    $('#toggleDraw').setAttribute('aria-pressed', String(state.drawingActive));
-    $('#toggleDraw').classList.toggle('active', state.drawingActive);
-    $('#annotationLayer').classList.toggle('drawing', state.drawingActive);
+    setReviewDrawingMode(!state.drawingActive);
     return;
   }
   if (event.target.closest('#clearDrawing')) {
@@ -5638,12 +8375,22 @@ document.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('#projectShareButton')) return openShareCreator();
+  const progressButton = event.target.closest('[data-delivery-watermark]');
+  if (progressButton) {
+    $('#watermarkTitle').textContent = progressButton.closest('.delivery-row').querySelector('b').textContent;
+    openModal($('#watermarkModal'));
+    return showWatermarkProgress($('#deliveryWatermarkProgress'), progressButton.dataset.deliveryWatermark);
+  }
+  const manageDelivery = event.target.closest('[data-delivery-settings]');
+  if (manageDelivery) return openDeliverySettings(manageDelivery.dataset.deliverySettings);
   const toggleDelivery = event.target.closest('[data-toggle-delivery]');
   if (toggleDelivery) {
     const enabled = toggleDelivery.dataset.deliveryEnabled !== '1';
     if (!enabled && !await openDialog({
       title: '关闭客户链接',
-      body: '客户将无法继续访问这个链接。没有其他链接使用的缓存将按闲置策略处理。',
+      body: $('.delivery-actions [data-edit-share-cloud]', toggleDelivery.closest('.delivery-row'))?.dataset.cloudQuality
+        ? '客户将无法继续访问分享。已签发的云端播放地址最多还可使用 5 分钟。没有其他链接使用的缓存将按闲置策略处理。'
+        : '客户将无法继续访问这个链接。',
       confirmText: '关闭链接',
     })) return;
     toggleDelivery.disabled = true;
@@ -5651,15 +8398,26 @@ document.addEventListener('click', async event => {
       await api(`/api/shares/${toggleDelivery.dataset.toggleDelivery}/enabled?enabled=${enabled}`, {method: 'PUT'});
       toast(enabled ? '链接已启用' : '链接已关闭');
       await loadDeliveries();
-    } catch (error) { toast(error.message, true); }
-    finally { toggleDelivery.disabled = false; }
+    } catch (error) {
+      toast(error.message, true);
+      if (error.status === 409) await loadDeliveries();
+    } finally { toggleDelivery.disabled = false; }
     return;
   }
   const editCloud = event.target.closest('[data-edit-share-cloud]');
   if (editCloud) {
     const form = $('#shareCloudForm');
+    cloudEditorSession++;
     form.dataset.share = editCloud.dataset.editShareCloud;
+    form.elements.quality.querySelector('[value="720p"]').disabled = editCloud.dataset.watermarkResolution === '480p';
     form.elements.quality.value = editCloud.dataset.cloudQuality || '';
+    $('button.primary', form).disabled = false;
+    updateCloudSettingsHint();
+    cloudRows.unobserve(editCloud);
+    stopDeliveryProgress(editCloud);
+    const panel = $('#deliveryCloudProgress');
+    panel.hidden = !form.elements.quality.value;
+    if (!panel.hidden) observeCloudProgress(form.dataset.share, panel);
     return openModal($('#shareCloudModal'));
   }
   if (event.target.closest('#manageReviewVersions') && state.currentAsset) {
@@ -5710,10 +8468,15 @@ document.addEventListener('click', async event => {
   const delivery = event.target.closest('[data-open-project-delivery]');
   if (delivery) {
     await openProject(delivery.dataset.openProjectDelivery);
-    return openShareCreator();
+    // A fresh link must not silently broaden a partial delivery to the whole project.
+    return openShareCreator('', 'asset');
   }
   if (event.target.closest('#notificationButton')) {
+    // Never reopen a cached list while a later refresh or account switch is pending.
+    $('#notificationList').replaceChildren();
+    const userId = state.user?.id;
     await loadNotifications();
+    if (!userId || state.user?.id !== userId) return;
     return openModal($('#notificationModal'));
   }
   if (event.target.closest('#readAllNotifications')) {
@@ -5729,7 +8492,9 @@ document.addEventListener('click', async event => {
       await api(`/api/notifications/read?notification_id=${notification.dataset.notification}`, { method: 'POST' });
       if (notification.dataset.notificationTarget === 'asset') {
         closeModal($('#notificationModal'));
-        openAssetReview(notification.dataset.notificationTargetId);
+        openAssetReview(notification.dataset.notificationTargetId, null, {
+          comment: Number(notification.dataset.notificationComment) || null,
+        });
       } else if (notification.dataset.notificationTarget === 'task') {
         closeModal($('#notificationModal'));
         showView('tasks');
@@ -5738,12 +8503,17 @@ document.addEventListener('click', async event => {
     } catch (error) { toast(error.message, true); }
     return;
   }
-  if (event.target.closest('#copyShareLink')) {
-    const input = $('#shareCreated input');
+  const copyLink = event.target.closest('#copyShareLink, #copyVerifiedLink');
+  if (copyLink) {
+    const input = $('input', copyLink.closest('.share-created'));
     try {
       await navigator.clipboard.writeText(input.value);
       toast('分享链接已复制');
-    } catch { input.select(); }
+    } catch {
+      input.select();
+      if (!document.execCommand('copy')) toast('链接已选中，请手动复制');
+      else toast('分享链接已复制');
+    }
     return;
   }
   const publicVersion = event.target.closest('[data-public-version]');
@@ -5751,7 +8521,9 @@ document.addEventListener('click', async event => {
     const assetData = state.publicShareData.assets.find(item => Number(item.id) === Number(publicVersion.dataset.publicAssetId));
     const version = assetData?.versions.find(item => Number(item.id) === Number(publicVersion.dataset.publicVersion));
     const card = publicVersion.closest('.public-asset');
-    if (version && card) updatePublicVersion(card, assetData, version, state.publicShareData.share);
+    if (version && card && state.publicVersionIds[assetData.id] !== Number(version.id)) {
+      updatePublicVersion(card, assetData, version, state.publicShareData.share);
+    }
   }
   if (event.target.closest('[data-refresh-watermark]')) {
     return refreshPublicWatermark(event.target.closest('[data-refresh-watermark]'));
@@ -5948,7 +8720,9 @@ document.addEventListener('click', async event => {
 function drawingContext(layer) {
   const stage = layer.parentElement;
   const internal = layer.id === 'annotationLayer';
-  return {stage, internal, drafts: internal ? state.annotationStrokes : (stage.draftDrawing ||= [])};
+  if (internal) return {stage, internal, drafts: state.annotationStrokes};
+  const form = $('[data-public-comment-form]', stage.closest('[data-public-asset]'));
+  return {stage, internal, drafts: form ? (form.draftDrawing ||= []) : []};
 }
 
 function refreshDrawingContext(layer) {
@@ -5958,7 +8732,7 @@ function refreshDrawingContext(layer) {
 
 document.addEventListener('pointerdown', event => {
   const layer = event.target.closest?.('#annotationLayer, [data-public-drawing]');
-  if (!layer?.classList.contains('drawing') || event.button !== 0) return;
+  if (!layer?.classList.contains('drawing') || event.button !== 0 || !event.isPrimary) return;
   const {stage, drafts} = drawingContext(layer);
   const point = pointOnFrame(stage, event);
   if (!point) return;
@@ -5987,13 +8761,12 @@ for (const name of ['pointerup','pointercancel']) document.addEventListener(name
   const stroke = stage.activeStroke;
   if (!stroke || stroke.pointerId !== event.pointerId) return;
   delete stroke.pointerId;
-  if (name === 'pointerup' && stroke.points.length > 1) drafts.push(stroke);
-  stage.activeStroke = null;
-  if (!internal) {
-    const form = $('[data-public-comment-form]', stage.closest('[data-public-asset]'));
-    const video = $('video', stage);
-    if (video) form.elements.time_start.value = video.currentTime.toFixed(3);
+  if (name === 'pointerup' && stroke.points.length > 1) {
+    drafts.push(stroke);
+    const form = internal ? $('#reviewCommentForm') : $('[data-public-comment-form]', stage.closest('[data-public-asset]'));
+    captureAnnotationTime(form, $('video', stage));
   }
+  stage.activeStroke = null;
   refreshDrawingContext(layer);
 });
 
@@ -6369,17 +9142,35 @@ $('#userForm').addEventListener('submit', async event => {
 $('#projectForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
-  const values = Object.fromEntries(new FormData(form));
+  const button = $('button.primary', form);
+  if (button.disabled) return;
+  const errorBox = $('#projectCreateError');
+  const session = projectCreateSession;
+  errorBox.hidden = true;
+  const fields = form.elements;
+  const values = {name: fields.name.value, description: fields.description.value, color: fields.color.value};
+  if (isAdmin()) {
+    if (!$('#projectNasPicker').hidden) return toast('请先使用当前目录或取消选择', true);
+    values.all_members = fields.all_members.checked;
+    values.exclude_ai = fields.exclude_ai.checked;
+    if (fields.directory.value) values.directory = fields.directory.value;
+  }
+  button.disabled = true;
   try {
-    values.all_members = isAdmin() && form.elements.all_members.checked;
     const project = await api('/api/projects', { method: 'POST', body: JSON.stringify(values) });
+    if (session !== projectCreateSession) return loadProjects(true);
     closeModal($('#projectModal'));
     form.reset();
-    form.elements.color.value = '#7c8cff';
-    toast('项目已创建');
+    toast(values.directory ? '项目已创建，点「同步目录」导入素材' : '项目已创建');
     await loadProjects();
-    openProject(project.id);
-  } catch (error) { toast(error.message, true); }
+    await openProject(project.id);
+  } catch (error) {
+    if (session !== projectCreateSession) return;
+    errorBox.hidden = false;
+    errorBox.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 });
 
 $('#folderForm').addEventListener('submit', async event => {
@@ -6414,10 +9205,12 @@ $('#projectMemberForm').addEventListener('submit', async event => {
 
 $('#assetPickerForm').addEventListener('submit', event => {
   event.preventDefault();
-  loadAssetPickerResults(new FormData(event.currentTarget).get('q').trim());
+  loadMediaPage('asset', new FormData(event.currentTarget).get('q').trim());
 });
 
 $('#assetTargetProject').addEventListener('change', refreshAssetTargetFolders);
+$('#assetTargetFolder').addEventListener('change', updateAddButtons);
+$('#retryAssetFolders').addEventListener('click', refreshAssetTargetFolders);
 
 $('#projectAssetSearch').addEventListener('submit', event => {
   event.preventDefault();
@@ -6447,6 +9240,7 @@ $('#clearProjectSelection').addEventListener('click', clearProjectAssetSelection
 $('#saveProjectSmartFolder').addEventListener('click', saveCurrentProjectSmartFolder);
 const projectAssetGrid = $('#projectAssets');
 projectAssetGrid.addEventListener('change', event => {
+  if (event.target.matches('[data-card-field]')) return saveCardField(event.target);
   if (event.target.matches('[data-project-asset-check]')) {
     selectProjectAssetIds([Number(event.target.dataset.projectAssetCheck)], event.target.checked);
   }
@@ -6471,7 +9265,23 @@ function clearProjectDrag() {
 }
 projectAssetGrid.addEventListener('dragend', clearProjectDrag);
 const assetDropRail = $('#view-project');
+function localVersionDrop(event) {
+  return event.dataTransfer?.types.includes('Files');
+}
+
+function localVersionCard(event) {
+  if (!canEditProjectAssets() || state.projectBatchBusy || state.projectAssetLoading) return null;
+  return event.target.closest('#projectAssets [data-asset]');
+}
+
 assetDropRail.addEventListener('dragover', event => {
+  if (localVersionDrop(event)) {
+    event.preventDefault();
+    const card = localVersionCard(event);
+    event.dataTransfer.dropEffect = card ? 'copy' : 'none';
+    card?.classList.add('local-version-target');
+    return;
+  }
   const target = projectAssetDropTarget(event);
   if (!target) return;
   event.preventDefault();
@@ -6479,8 +9289,8 @@ assetDropRail.addEventListener('dragover', event => {
   target.classList.add('asset-drop-target');
 });
 assetDropRail.addEventListener('dragleave', event => {
-  const target = event.target.closest('.asset-drop-target');
-  if (target && !target.contains(event.relatedTarget)) target.classList.remove('asset-drop-target');
+  const target = event.target.closest('.asset-drop-target, .local-version-target');
+  if (target && !target.contains(event.relatedTarget)) target.classList.remove('asset-drop-target', 'local-version-target');
 });
 function projectAssetDropTarget(event) {
   const drag = projectAssetDrag;
@@ -6491,6 +9301,17 @@ function projectAssetDropTarget(event) {
   return card && drag.ids.length === 1 && !drag.ids.includes(Number(card.dataset.asset)) ? card : null;
 }
 assetDropRail.addEventListener('drop', async event => {
+  if (localVersionDrop(event)) {
+    event.preventDefault();
+    $$('.local-version-target', assetDropRail).forEach(card => card.classList.remove('local-version-target'));
+    const card = localVersionCard(event);
+    if (!card) return;
+    const {files, items} = event.dataTransfer;
+    if (files.length !== 1 || Array.from(items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+      return toast('请拖入一个文件作为新版本', true);
+    }
+    return openVersionForm(card.dataset.asset, files[0]);
+  }
   const target = projectAssetDropTarget(event);
   if (!target) return;
   event.preventDefault();
@@ -6574,9 +9395,74 @@ async function applyProjectAssetChanges(changes) {
 }
 
 $('#reviewCommentStatus').addEventListener('change', renderReviewComments);
+$('#reviewCommentScope').addEventListener('change', renderReviewComments);
 $('#reviewCommentSort').addEventListener('change', renderReviewComments);
 
 $('#reviewVersionSelect').addEventListener('change', event => loadReviewVersion(Number(event.currentTarget.value)));
+
+async function retryCommentFile(item) {
+  if (!item?.error || item.scope !== attachmentScope()) return;
+  item.progress = '正在核对';
+  item.error = '';
+  repaintUploads(item.commentId);
+  try {
+    await refreshReviewCommentList(item.assetId, item.scope);
+  } catch (error) {
+    if ([401, 403, 404].includes(error.status)) {
+      item.error = error.message;
+      return;
+    }
+    // An independent retry receipt also protects a POST if the list is unavailable.
+  } finally {
+    item.progress = '';
+    repaintUploads(item.commentId);
+  }
+  if (attachmentScope() !== item.scope) return;
+  if (!pendingAttachments.has(item.key)) return toast('已确认附件在原意见中');
+  await sendCommentFile(item);
+  if (!pendingAttachments.has(item.key)) {
+    toast('附件已补传');
+    try { await refreshReviewCommentList(item.assetId, item.scope); }
+    catch (error) { toast('附件已保存，刷新评论时遇到问题：' + error.message, true); }
+  }
+}
+
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-retry-attachment], [data-drop-attachment]');
+  if (!button) return;
+  const item = pendingAttachments.get(button.dataset.retryAttachment || button.dataset.dropAttachment);
+  if (!item?.error || item.scope !== attachmentScope()) return;
+  if (button.hasAttribute('data-retry-attachment')) retryCommentFile(item);
+  else { pendingAttachments.delete(item.key); saveAttachmentRetries(); repaintUploads(item.commentId); }
+});
+
+document.addEventListener('change', event => {
+  const input = event.target.closest('[data-pick-attachment]');
+  const file = input?.files[0], item = input && pendingAttachments.get(input.dataset.pickAttachment);
+  if (!file || !item?.error || item.scope !== attachmentScope()) return;
+  if (file.name !== item.name || file.size !== item.size) {
+    input.value = '';
+    return toast('请选择原先的文件：' + item.name, true);
+  }
+  item.file = file;
+  retryCommentFile(item);
+});
+
+// The same form may already contain a new draft when the POST returns.
+function clearPublishedFields(form, values, selection, sameContext) {
+  const body = form.elements.body, input = form.elements.attachments;
+  const sameText = body.value === values.body, sameFiles = input.files === selection;
+  const reset = sameContext && sameFiles && sameText &&
+    ['time_start','time_end','guest_name'].every(name => !form.elements[name] || form.elements[name].disabled ||
+      form.elements[name].value === (values[name] || ''));
+  if (sameText) body.value = '';
+  if (sameFiles) {
+    input.value = '';
+    const name = $('.attach-name', form);
+    if (name) name.textContent = '未选择文件';
+  }
+  return reset;
+}
 
 $('#reviewCommentForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -6585,6 +9471,10 @@ $('#reviewCommentForm').addEventListener('submit', async event => {
   const assetId = state.currentAsset.id;
   const versionId = state.currentVersionId;
   const button = $('button.primary', form);
+  if (button.disabled) return;
+  const selection = form.elements.attachments.files;
+  const files = [...selection];
+  const scope = attachmentScope();
   const values = Object.fromEntries(new FormData(form));
   const media = reviewMedia();
   const automaticTime = media ? Number(media.currentTime.toFixed(3)) : null;
@@ -6609,61 +9499,68 @@ $('#reviewCommentForm').addEventListener('submit', async event => {
         visibility: reply?.visibility || (form.elements.external.checked ? 'external' : 'team'),
       }),
     });
-    const files = [...(form.elements.attachments?.files || [])];
-    let failed = 0;
-    for (const file of files) {
-      try { await uploadCommentAttachment(`/api/comments/${comment.id}/attachments`, file); }
-      catch { failed++; }
+    if (attachmentScope() !== scope) return;
+    const sameContext = state.currentAsset?.id === assetId && state.currentVersionId === versionId &&
+      state.reviewReply === reply && state.reviewAnchor === point;
+    if (clearPublishedFields(form, values, selection, sameContext)) {
+      setReviewReply();
+      form.reset();
+      state.reviewAnchor = null;
+      $('#clearReviewAnchor').hidden = true;
+      setReviewAnchorMode(false);
+      state.annotationStrokes = [];
+      setReviewDrawingMode(false);
     }
-    if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
-    setReviewReply();
-    form.reset();
-    // 附件选择后的文件名提示随表单一起复位
-    const attachName = form.querySelector('.attach-name');
-    if (attachName) attachName.textContent = '未选择文件';
-    state.reviewAnchor = null;
-    $('#clearReviewAnchor').hidden = true;
-    setReviewAnchorMode(false);
-    state.annotationStrokes = [];
-    const refreshed = await api(`/api/assets/${assetId}`);
-    if (state.currentAsset?.id !== assetId || state.currentVersionId !== versionId) return;
-    state.currentAsset = refreshed;
-    renderReviewComments();
-    await loadCurrentProjectReviewTasks();
-    toast(failed ? `意见已发布，有 ${failed} 个附件上传失败` : '审阅意见已发布', Boolean(failed));
+    await finishCommentUploads(comment, files, scope);
+    await loadCurrentProjectReviewTasks().catch(() => toast('意见已发布，待办列表暂时无法刷新', true));
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
 });
+
+function changedAssetFields(asset, values) {
+  return Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== asset[key]));
+}
 
 $('#assetDetailForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (!state.currentAsset) return;
   const form = event.currentTarget;
-  const values = Object.fromEntries(new FormData(form));
+  const asset = state.currentAsset;
+  const raw = Object.fromEntries(new FormData(form));
+  const values = {...raw, rating:Number(raw.rating), folder_id:raw.folder_id ? Number(raw.folder_id) : null,
+                  assignee_id:raw.assignee_id ? Number(raw.assignee_id) : null};
+  const changes = changedAssetFields(asset, values);
+  const request = assetReviewRequest;
+  const button = form.querySelector('button.primary');
+  if (button.disabled) return;
+  button.disabled = true;
   try {
-    state.currentAsset = await api(`/api/assets/${state.currentAsset.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        title: values.title,
-        description: values.description,
-        status: values.status,
-        rating: Number(values.rating),
-        folder_id: values.folder_id ? Number(values.folder_id) : null,
-        assignee_id: values.assignee_id ? Number(values.assignee_id) : null,
-      }),
-    });
+    const url = `/api/assets/${asset.id}`;
+    const changed = Object.keys(changes).length > 0;
+    const updated = changed ? await api(url, {method:'PATCH', body:JSON.stringify(changes)}) : await api(url);
+    if (request !== assetReviewRequest) return;
+    for (const [key, before] of Object.entries(raw)) {
+      if (form.elements[key].value === before) form.elements[key].value = updated[key] ?? '';
+    }
+    Object.assign(state.currentAsset, updated);
     $('#reviewAssetTitle').textContent = state.currentAsset.title;
     $('#reviewAssetStatus').textContent = assetStatusName(state.currentAsset.status);
     toast('素材信息已保存');
     if (state.currentProjectId) await loadProjectWorkspace(state.currentProjectId, true);
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { if (request === assetReviewRequest) toast(error.message, true); }
+  finally { if (request === assetReviewRequest) button.disabled = false; }
 });
 
 $('#versionForm [name=local_file]').addEventListener('change', event => {
   const file = event.target.files[0];
   if (!file) return;
+  delete $('#versionForm').dataset.versionRequest;
   $('#versionForm').elements.file_id.value = '';
-  $('#versionFileSelection').textContent = file.name;
+  $('#versionLibraryPicker').open = false;
+  mediaPickers.version.request++;
+  $('#versionPickerResults').removeAttribute('aria-busy');
+  $('#versionPickerResults').replaceChildren();
+  $('#versionFileSelection').hidden = true;
 });
 
 $('#versionForm').addEventListener('submit', async event => {
@@ -6671,15 +9568,18 @@ $('#versionForm').addEventListener('submit', async event => {
   const form = event.currentTarget;
   const assetId = form.dataset.assetId;
   const opened = form.dataset.openCount;
+  const requestKey = form.dataset.versionRequest ||= submissionKey();
   const sameForm = () => form.dataset.openCount === opened && $('#versionModal').classList.contains('open');
   const local = form.elements.local_file.files[0];
   const values = Object.fromEntries(new FormData(form));
   if (!values.file_id && !local) return toast('请先选择版本文件', true);
-  const submit = form.querySelector('[type=submit]');
-  if (submit.disabled) return;
-  submit.disabled = true;
+  const fields = form.querySelector('fieldset');
+  if (fields.disabled) return;
+  fields.disabled = true;
   try {
     if (local) {
+      $('#versionFileSelection').hidden = false;
+      $('#versionFileSelection').textContent = `${local.name} · 正在上传`;
       const uploaded = await uploadOne(local, fraction => {
         if (sameForm()) $('#versionFileSelection').textContent = `${local.name} · 正在上传 ${Math.round(fraction * 100)}%`;
       });
@@ -6691,7 +9591,7 @@ $('#versionForm').addEventListener('submit', async event => {
       }
     }
     const version = await api(`/api/assets/${assetId}/versions`, {
-      method:'POST', body:JSON.stringify({file_id:Number(values.file_id), label:values.label, notes:values.notes}),
+      method:'POST', body:JSON.stringify({file_id:Number(values.file_id), label:values.label, notes:values.notes, request_key:requestKey}),
     });
     toast(`V${version.version_number} 已添加`);
     if (sameForm()) {
@@ -6700,35 +9600,74 @@ $('#versionForm').addEventListener('submit', async event => {
       await openAssetReview(assetId);
     }
   } catch (error) { toast(error.message, true); }
-  finally { if (form.dataset.openCount === opened) submit.disabled = false; }
+  finally { if (form.dataset.openCount === opened) fields.disabled = false; }
+});
+
+$('#versionLibraryPicker').addEventListener('toggle', event => {
+  const results = $('#versionPickerResults');
+  if (event.currentTarget.open && $('#versionModal').classList.contains('open') &&
+      !results.childElementCount && !results.hasAttribute('aria-busy')) {
+    loadMediaPage('version', $('#versionForm').elements.file_query.value.trim());
+  }
+});
+
+$('#versionForm [name=file_query]').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    loadMediaPage('version', event.currentTarget.value.trim());
+  }
 });
 
 $('#searchVersionFiles').addEventListener('click', () => {
-  loadVersionPickerResults($('#versionForm').elements.file_query.value.trim());
+  loadMediaPage('version', $('#versionForm').elements.file_query.value.trim());
 });
 
 $('#searchLookFiles').addEventListener('click', () => {
   loadLookPickerResults($('#lookForm').elements.file_query.value.trim());
 });
 
+$('#lookForm [name=file_query]').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    loadLookPickerResults(event.currentTarget.value.trim());
+  }
+});
+$('#lookPrevious').addEventListener('click', () => loadLookPickerResults(lookPickerQuery, Math.max(0, lookPickerOffset - LOOK_PAGE_SIZE)));
+$('#lookNext').addEventListener('click', () => loadLookPickerResults(lookPickerQuery, lookPickerOffset + LOOK_PAGE_SIZE));
+
 $('#lookForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
-  if (!form.elements.lut_file_id.value || !state.currentVersionId) return toast('请先选择 LUT 文件', true);
+  const session = lookPickerSession;
+  const submit = form.querySelector('button.primary:not([data-look-file])');
+  if (!session || submit.disabled) return;
+  const { asset, versionId } = session;
+  const current = () => lookPickerSession === session && state.currentAsset === asset && state.currentVersionId === versionId;
+  if (!current() || !asset || !versionId) return toast('请重新打开要处理的版本', true);
+  if (!form.elements.lut_file_id.value) return toast('请先选择 LUT 文件', true);
+  submit.disabled = true;
   try {
-    const result = await api(`/api/asset-versions/${state.currentVersionId}/look-preview`, {
+    const result = await api(`/api/asset-versions/${versionId}/look-preview`, {
       method: 'POST',
       body: JSON.stringify({ lut_file_id: Number(form.elements.lut_file_id.value) }),
     });
-    closeModal($('#lookModal'));
-    toast(result.existing ? '该版本的 LUT 任务正在运行' : 'LUT 预览已加入硬件加速队列');
-    const version = state.currentAsset.versions.find(item => Number(item.id) === Number(state.currentVersionId));
+    if (state.currentAsset !== asset || state.currentVersionId !== versionId) return;
+    if (current()) {
+      closeModal($('#lookModal'));
+      toast(result.existing ? '该版本的 LUT 任务正在运行' : 'LUT 预览已加入队列');
+    }
+    const version = asset.versions.find(item => item.id === versionId);
     if (version) {
       version.look_status = 'processing';
       updateReviewActions(version);
+      watchReviewLook(asset, versionId);
     }
     await loadTasks(true);
-  } catch (error) { toast(error.message, true); }
+  } catch (error) {
+    if (current()) toast(error.message, true);
+  } finally {
+    if (current()) submit.disabled = false;
+  }
 });
 
 $('#shareForm').addEventListener('submit', async event => {
@@ -6743,18 +9682,27 @@ $('#shareForm').addEventListener('submit', async event => {
   if (versionMode === 'locked' && !versionId) return toast('请选择指定交付版本', true);
   const range = {};
   if (scope === 'selection') range.asset_ids = state.shareSelection;
+  if (scope === 'folders') {
+    range.folder_ids = data.getAll('folder_ids').map(Number);
+    if (!range.folder_ids.length) return toast('请至少选择一个分享文件夹', true);
+    if (range.folder_ids.length > 500) return toast('一次最多分享 500 个文件夹', true);
+    if (data.has('include_selected') && state.shareSelection.length) range.asset_ids = state.shareSelection;
+  }
   for (const [kind, field] of [['asset', 'asset_id'], ['folder', 'folder_id'], ['smart', 'smart_folder_id']]) {
     if (scope !== kind) continue;
     if (!data.get(field)) return toast('请选择具体分享对象', true);
     range[field] = Number(data.get(field));
   }
   const file = data.get('brand_logo');
-  if (file?.size > 512 * 1024) return toast('品牌标识不能超过 512 KB', true);
   const button = $('button.primary', form);
+  const session = sharePopupSession;
   button.disabled = true;
   try {
     const logo = await readBrandFile(file);
-    const share = await api(`/api/projects/${projectId}/shares`, {
+    if (session !== sharePopupSession) return;
+    const endpoint = `/api/projects/${projectId}/shares${scope === 'folders' ? '/folders' : ''}`;
+    const sentAt = performance.now();
+    const share = await api(endpoint, {
       method: 'POST',
       body: JSON.stringify({
         name: data.get('name'),
@@ -6772,6 +9720,7 @@ $('#shareForm').addEventListener('submit', async event => {
         watermark_position: data.get('watermark_position'),
         watermark_scale: Number(data.get('watermark_scale') || 55),
         file_watermark: form.elements.file_watermark.checked,
+        watermark_resolution: data.get('watermark_resolution') || null,
         visible_fields: data.getAll('visible_fields'),
         editable_fields: data.getAll('editable_fields'),
         layout: data.get('layout'),
@@ -6782,35 +9731,71 @@ $('#shareForm').addEventListener('submit', async event => {
         can_download: form.elements.can_download.checked,
       }),
     });
-    $('#shareCreated input').value = share.public_url || new URL(share.url, location.origin).href;
-    const qr = $('#shareQr');
-    qr.hidden = !share.qr_image;
-    if (share.qr_image) {
-      $('img', qr).src = share.qr_image;
-      $('a', qr).href = share.qr_image;
-    }
-    $('#shareCreated').hidden = false;
-    $('#shareCreated').scrollIntoView({ block: 'nearest' });
+    if (session !== sharePopupSession) return;
+    const deadline = deliveryDeadline(share, sentAt);
+    schedulePreviewExpiry(deadline);
+    if (deadline <= performance.now()) return;
+    const panel = $('#shareWatermarkProgress');
+    stopDeliveryProgress(panel);
+    panel.hidden = !share.file_watermark;
+    $('#copyShareLink').disabled = Boolean(share.file_watermark);
+    displayShareResult($('#shareCreated'), share, !share.file_watermark);
+    if (share.file_watermark) showWatermarkProgress(panel, share.id);
+    const cloud = $('#shareCloudProgress');
+    stopDeliveryProgress(cloud);
+    cloud.hidden = !data.get('cloud_quality');
+    if (!cloud.hidden) observeCloudProgress(share.id, cloud);
+    (share.file_watermark ? panel : cloud.hidden ? $('#shareCreated') : cloud).scrollIntoView({ block: 'nearest' });
     if (share.cloud_task_failed) toast('分享已创建，云缓存未开始。可到交付页面重试。', true);
+    else if (share.watermark_task_failed) toast('链接已创建，请在水印进度中重新生成。', true);
     else toast(share.cloud_task_id ? '分享已创建，正在准备云缓存' : '安全分享已创建');
     if (projectId === state.currentProjectId) await loadProjectWorkspace(projectId, true);
-  } catch (error) { toast(error.message, true); }
-  finally { button.disabled = false; }
+  } catch (error) { if (session === sharePopupSession) toast(error.message, true); }
+  finally { if (session === sharePopupSession) button.disabled = false; }
 });
 
-$('#shareForm [name=scope]').addEventListener('change', updateShareOptions);
+$('#shareForm [name=scope]').addEventListener('change', () => {
+  updateShareOptions();
+  loadShareAssetPage();
+});
+$('#shareAssetSearch').addEventListener('input', () => {
+  shareAssetRequest++;
+  $('#shareAssetPrevious').hidden = $('#shareAssetNext').hidden = $('#shareAssetRetry').hidden = true;
+  $('#shareAssetPageStatus').textContent = '正在读取素材…';
+  clearTimeout(shareAssetTimer);
+  shareAssetTimer = setTimeout(() => loadShareAssetPage(), 180);
+});
+$('#shareAssetSearch').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    loadShareAssetPage();
+  }
+});
+$('#shareAssetPrevious').addEventListener('click', () => loadShareAssetPage(Math.max(0, shareAssetOffset - SHARE_ASSET_PAGE_SIZE)));
+$('#shareAssetNext').addEventListener('click', () => loadShareAssetPage(shareAssetOffset + SHARE_ASSET_PAGE_SIZE));
+$('#shareAssetRetry').addEventListener('click', () => loadShareAssetPage(shareAssetOffset));
 $('#shareForm [name=version_mode]').addEventListener('change', () => {
   updateShareOptions();
   loadShareVersions();
 });
-$('#shareForm [name=asset_id]').addEventListener('change', () => loadShareVersions());
+$('#shareForm [name=asset_id]').addEventListener('change', () => {
+  showShareAssetChoice();
+  loadShareVersions();
+});
 $('#shareForm [name=file_watermark]').addEventListener('change', updateShareOptions);
+$('#shareForm [name=can_download]').addEventListener('change', updateShareOptions);
+$('#shareForm [name=watermark_resolution]').addEventListener('change', updateShareOptions);
 $('#shareForm [name=watermark_logo]').addEventListener('change', updateShareOptions);
 for (const input of $$('#shareForm [name=visible_fields]')) input.addEventListener('change', updateShareOptions);
 
 $('#publicAssets').addEventListener('change', event => {
+  if (event.target.matches('[data-public-cue-picker]')) {
+    const id = Number(event.target.value);
+    if (id) jumpPublicComment(event.target.closest('[data-public-asset]'), id);
+    return;
+  }
   if (!event.target.matches('[data-public-quality]')) return;
-  const video = $('video', event.target.closest('.public-asset'));
+  const video = $('.public-asset-stage > video', event.target.closest('.public-asset'));
   if (!video) return;
   video.toggleAttribute('data-cloud-playback', event.target.selectedOptions[0]?.hasAttribute('data-cloud-source'));
   switchPublicPlayback(video, event.target.value);
@@ -6831,30 +9816,74 @@ function switchPublicPlayback(video, url) {
   video.src = url;
 }
 
+function jumpPublicComment(card, id, focusList = false) {
+  const stage = $('.public-asset-stage', card);
+  const comment = currentPublicAsset(card)?.comments.find(item => item.id === id);
+  const media = $('video, audio', stage);
+  if (media && comment?.time_start != null) {
+    media.pause();
+    seekReviewTime(media, comment.time_start);
+  }
+  const picker = $('[data-public-cue-picker]', card);
+  if (picker) picker.value = String(id);
+  const layer = $('.comment-pin-layer', stage);
+  if (layer) layer.highlightedComment = id;
+  renderPublicPins(card);
+  if (focusList) $(`[data-public-review="${id}"]`, card)?.scrollIntoView({block: 'nearest'});
+  else stage.scrollIntoView({block: 'nearest'});
+}
+
+$('#publicAssets').addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || ![',', '.'].includes(event.key)) return;
+  if (!event.target.matches('.public-asset-stage > video, [data-public-frame-step], [data-public-cue]')) return;
+  event.preventDefault();
+  stepPublicFrame($('.public-asset-stage > video', event.target.closest('[data-public-asset]')), event.key === '.' ? 1 : -1);
+});
+
 $('#publicAssets').addEventListener('click', event => {
   const card = event.target.closest('[data-public-asset]');
   if (!card) return;
+  const step = event.target.closest('[data-page-step]');
+  if (step) {
+    const viewer = step.closest('.public-pdf-pages');
+    const total = Number(viewer.dataset.total);
+    const page = Math.max(1, Math.min(total, Number(viewer.dataset.page) + Number(step.dataset.pageStep)));
+    const url = new URL(viewer.dataset.src, location.origin);
+    url.searchParams.set('page', page);
+    const image = $('img', viewer);
+    image.alt = `PDF 第 ${page} 页`;
+    image.src = url.href;
+    viewer.dataset.page = String(page);
+    $('nav span', viewer).textContent = `${page} / ${total}`;
+    $('[data-page-step="-1"]', viewer).disabled = page === 1;
+    $('[data-page-step="1"]', viewer).disabled = page === total;
+    return;
+  }
   const form = $('[data-public-comment-form]', card);
   const stage = $('.public-asset-stage', card);
   const reply = event.target.closest('[data-reply-public]');
   const anchor = event.target.closest('[data-public-anchor]');
-  const jump = event.target.closest('[data-jump-public-comment], [data-focus-comment]');
+  const frame = event.target.closest('[data-public-frame-step]');
+  if (frame) {
+    stepPublicFrame($('video', stage), Number(frame.dataset.publicFrameStep));
+    return;
+  }
+  const jump = event.target.closest('[data-jump-public-comment], [data-focus-comment], [data-public-cue]');
   if (jump) {
-    const id = Number(jump.dataset.jumpPublicComment || jump.dataset.focusComment);
-    const comment = currentPublicAsset(card)?.comments.find(item => item.id === id);
-    const video = $('video', stage);
-    if (video && comment?.time_start != null) {
-      video.pause();
-      video.currentTime = comment.time_start;
-    }
-    const layer = $('.comment-pin-layer', stage);
-    if (layer) layer.highlightedComment = id;
-    renderPublicPins(card);
-    if (jump.dataset.focusComment) $(`[data-public-review="${id}"]`, card)?.scrollIntoView({block: 'nearest'});
-    else stage.scrollIntoView({block: 'nearest'});
+    const id = Number(jump.dataset.jumpPublicComment || jump.dataset.focusComment || jump.dataset.publicCue);
+    jumpPublicComment(card, id, Boolean(jump.dataset.focusComment));
     return;
   }
   if (!form) return;
+  const cueButton = event.target.closest('[data-public-current-time], [data-public-end-time]');
+  if (cueButton) {
+    const media = $('video, audio', stage);
+    if (form.elements.time_start.disabled) return;
+    if (!(media?.readyState >= 1) || !Number.isFinite(media.currentTime)) return toast('请在预览就绪后取用播放时间');
+    const field = cueButton.hasAttribute('data-public-end-time') ? form.elements.time_end : form.elements.time_start;
+    field.value = String(Number(media.currentTime.toFixed(3)));
+    return;
+  }
   const context = $('[data-public-comment-context]', form);
   const cancel = $('[data-public-cancel-context]', form);
   if (reply) {
@@ -6862,7 +9891,8 @@ $('#publicAssets').addEventListener('click', event => {
     if (!comment) return;
     resetPublicCommentContext(card);
     form.dataset.replyTo = comment.id;
-    form.elements.time_start.disabled = true;
+    form.elements.time_start.disabled = form.elements.time_end.disabled = true;
+    for (const button of $$('[data-public-current-time], [data-public-end-time]', form)) button.disabled = true;
     context.textContent = `回复 ${reviewCommentAuthor(comment)}`;
     cancel.hidden = false;
     renderPublicPins(card);
@@ -6883,9 +9913,15 @@ $('#publicAssets').addEventListener('click', event => {
     const frame = mediaFrame(stage);
     if (!frame) return toast('此素材还没有可标记的画面', true);
     const wasPlacing = stage.classList.contains('placing-pin');
-    resetPublicCommentContext(card);
-    renderPublicPins(card);
-    if (wasPlacing) return;
+    if (form.dataset.replyTo) resetPublicCommentContext(card);
+    $('[data-public-drawing]', stage)?.classList.remove('drawing');
+    $('[data-public-draw]', form).setAttribute('aria-pressed', 'false');
+    if (wasPlacing) {
+      stage.classList.remove('placing-pin');
+      anchor.setAttribute('aria-pressed', 'false');
+      context.textContent = '';
+      return;
+    }
     if (frame.media.tagName === 'VIDEO') frame.media.pause();
     stage.classList.add('placing-pin');
     anchor.setAttribute('aria-pressed', 'true');
@@ -6900,7 +9936,7 @@ $('#publicAssets').addEventListener('click', event => {
     form.dataset.anchorX = point.x;
     form.dataset.anchorY = point.y;
     const video = $('video', stage);
-    if (video) form.elements.time_start.value = video.currentTime.toFixed(2);
+    captureAnnotationTime(form, video);
     stage.classList.remove('placing-pin');
     $('[data-public-anchor]', form).setAttribute('aria-pressed', 'false');
     context.textContent = '已标记画面位置';
@@ -6909,12 +9945,25 @@ $('#publicAssets').addEventListener('click', event => {
   }
 });
 
-for (const name of ['load', 'loadedmetadata', 'timeupdate']) {
+for (const name of ['load', 'loadedmetadata', 'timeupdate', 'seeking', 'seeked', 'playing', 'pause', 'ended']) {
   $('#publicAssets').addEventListener(name, event => {
     const card = event.target.closest?.('[data-public-asset]');
+    if (card && event.target.matches('.public-asset-stage > video')) {
+      const video = event.target;
+      if (name === 'loadedmetadata') initPublicFrames(card, video);
+      else updatePublicFrames(video, annotationPlaybackTime(video));
+    }
     if (card && event.target.matches('.public-asset-stage > img, .public-asset-stage > video')) renderPublicPins(card);
   }, true);
   $('#reviewCanvas').addEventListener(name, renderReviewPins, true);
+}
+for (const name of ['emptied', 'error']) {
+  $('#publicAssets').addEventListener(name, event => {
+    const video = event.target;
+    if (!video.matches('.public-asset-stage > video')) return;
+    delete video.publicFrames;
+    $('.public-frame-controls', video.closest('[data-public-asset]'))?.remove();
+  }, true);
 }
 window.addEventListener('resize', () => {
   renderReviewPins();
@@ -6935,74 +9984,213 @@ $('#publicAssets').addEventListener('submit', async event => {
   const form = event.target.closest('[data-public-edit]');
   if (!form) return;
   event.preventDefault();
-  const changes = Object.fromEntries(new FormData(form));
-  if ('rating' in changes) changes.rating = Number(changes.rating);
+  const asset = currentPublicAsset(form.closest('[data-public-asset]'));
+  if (!asset) return;
+  const values = Object.fromEntries(new FormData(form));
+  if ('rating' in values) values.rating = Number(values.rating);
+  const changes = changedAssetFields(asset, values);
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
   const endpoint = `/api/public/shares/${encodeURIComponent(token)}/assets/${form.dataset.publicEdit}`;
   const button = $('button', form);
   button.disabled = true;
   try {
-    await api(endpoint, {method: 'PATCH', body: JSON.stringify({...changes, access_code: state.publicAccessCode})});
-    toast('素材信息已保存');
+    if (Object.keys(changes).length) {
+      const result = await guestRequest(endpoint, {method: 'PATCH', json: {...changes, access_code: state.publicAccessCode}});
+      if (!result) return;
+      toast('素材信息已保存');
+    }
     await loadPublicShare(state.publicAccessCode);
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
 });
 
 const reviewExportForm = $('#reviewExportForm');
-reviewExportForm.elements.format.addEventListener('change', () => {
-  $('#reviewExportTiming').hidden = !['premiere', 'edl', 'fcpxml'].includes(reviewExportForm.elements.format.value);
-});
-async function exportReview(copyPrompt = false) {
+let reviewPromptRevision = 0;
+let reviewMediaPanel = null;
+function updateReviewDownload() {
+  const field = reviewExportForm.elements.media_folder;
+  const match = !state.reviewExportTarget && !field.disabled && field.value.trim();
+  $('button.primary', reviewExportForm).textContent = reviewMediaPanel ? '确认路径并下载' : match ? '核对原片' : '导出';
+}
+function resetReviewPrompt() {
+  reviewPromptRevision += 1;
+  reviewMediaPanel?.dispose();
+  reviewMediaPanel = null;
+  updateReviewDownload();
+  $('#reviewPromptText').hidden = true;
+  $('#reviewPromptText').value = '';
+  $('#reviewPromptStatus').textContent = '';
+}
+for (const key of ['scope', 'status', 'sort']) {
+  reviewExportForm.elements[key].addEventListener('change', resetReviewPrompt);
+}
+function updateReviewExportFields() {
   const fields = reviewExportForm.elements;
+  const format = fields.format.value;
+  $('#reviewExportTiming').hidden = !['premiere', 'edl', 'fcpxml'].includes(format);
+  const useSource = fields.timeline_origin.value === 'source';
+  $('#reviewExportManualTiming').hidden = useSource;
+  $('#reviewExportSourceTiming').hidden = !useSource;
+  const importHelp = {
+    edl: '在 Resolve 中选中目标时间线，用「从 EDL 导入时间线标记」载入意见。请核对时间线起点和帧率。同一帧有多条意见时，打开标记备注可查看每个人的意见和范围。多个版本会打包为 ZIP。',
+    premiere: '在 Premiere Pro 中导入 XML，打开生成的审阅时间线并关联同版原片。多个版本会打包为 ZIP。',
+    fcpxml: '在 Final Cut Pro 中导入 FCPXML 并关联同版原片。范围结束时间保存在标记备注中。使用原片起点时，图片和素材级意见从零开始。多个版本会打包为 ZIP。',
+  };
+  $('#reviewExportImportHelp').textContent = importHelp[format] || '';
+  const target = state.reviewExportTarget;
+  const version = target && state.currentAsset?.versions?.find(item => item.id === target.version);
+  const allowFolder = (!target || version?.kind === 'video') && ['premiere', 'fcpxml'].includes(format);
+  $('#reviewExportFolder').hidden = !allowFolder;
+  fields.media_folder.disabled = !allowFolder;
+  resetReviewPrompt();
+}
+reviewExportForm.elements.format.addEventListener('change', updateReviewExportFields);
+reviewExportForm.elements.timeline_origin.addEventListener('change', updateReviewExportFields);
+for (const key of ['timeline_start', 'drop_frame', 'media_folder']) {
+  reviewExportForm.elements[key].addEventListener('input', resetReviewPrompt);
+}
+$('#pickReviewFolder').addEventListener('click', () => $('#reviewMediaPlan input[type=file]').click());
+function previewReviewSheet({project, items}) {
+  const target = state.reviewExportTarget;
+  const context = target ? (target.number ? `当前素材 V${target.number}（含跨版本意见）` : '当前素材') : '全部素材和版本';
+  const filters = ['scope', 'status', 'sort'].map(key => reviewExportForm.elements[key].selectedOptions[0].textContent);
+  const internal = items.filter(item => item.visibility === 'team').length;
+  const stamp = value => {
+    const ms = Math.round(value * 1000);
+    return `${fmtDuration(ms / 1000)}.${String(ms % 1000).padStart(3, '0')}`;
+  };
+  const entries = items.map((item, index) => {
+    const timing = [item.time_start, item.time_end].filter(t => t != null).map(stamp).join(' – ');
+    const version = item.version_number ? 'V' + item.version_number : '跨版本';
+    const meta = [item.author, fmtTime(item.created_at), item.visibility === 'team' ? '团队内部' : '对外可见',
+      item.resolved ? '已解决' : '待处理', item.file_name].filter(Boolean);
+    return `<article>
+      <h3><span>${String(index + 1).padStart(2, '0')}</span> ${esc(item.title)} · ${esc(version)}${timing ? ` · <time>${esc(timing)}</time>` : ''}</h3>
+      <p>${esc(meta.join(' · '))}</p>
+      <div class="review-print-body">${esc(item.body)}</div>
+    </article>`;
+  }).join('');
+  $('#reviewPrintSheet').innerHTML = `
+    <div class="review-print-heading">
+      <strong>审阅单 · ${fmtCount(items.length)} 条意见</strong>
+      <h2>${esc(project)}</h2>
+      <p>${esc([context, ...filters].join(' · '))}</p>
+      ${internal ? `<b>含 ${fmtCount(internal)} 条团队内部意见，请勿直接对外分发。</b>` : ''}
+    </div>
+    ${entries || '<p>当前筛选没有审阅意见，请返回调整筛选。</p>'}`;
+  $('#printReviewSheet').disabled = !items.length;
+  document.documentElement.classList.add('printing-review');
+  openModal($('#reviewPrintModal'));
+  $('#reviewPrintModal .modal-card').scrollTop = 0;
+}
+async function exportReview(action = 'download') {
+  const fields = reviewExportForm.elements;
+  const revision = reviewPromptRevision;
+  const currentExport = () => revision === reviewPromptRevision && $('#reviewExportModal').classList.contains('open');
   const project = state.reviewExportTarget?.project || state.currentProjectId;
   if (!project) return;
-  const format = copyPrompt ? 'prompt' : fields.format.value;
+  const format = action === 'download' ? fields.format.value : action;
+  const mediaFolder = action === 'download' && !fields.media_folder.disabled ? fields.media_folder.value.trim() : '';
   const params = new URLSearchParams({format, scope: fields.scope.value,
     status: fields.status.value, sort: fields.sort.value});
+  const batch = !!mediaFolder && !state.reviewExportTarget;
+  if (batch) params.set('media_manifest', 'true');
   if (state.reviewExportTarget) {
     params.set('asset_id', state.reviewExportTarget.asset);
     if (state.reviewExportTarget.version) params.set('version_id', state.reviewExportTarget.version);
   }
   if (['premiere', 'edl', 'fcpxml'].includes(format)) {
-    params.set('timeline_start', fields.timeline_start.value.trim());
-    params.set('drop_frame', String(fields.drop_frame.checked));
+    params.set('timeline_origin', fields.timeline_origin.value);
+    if (fields.timeline_origin.value === 'manual') {
+      params.set('timeline_start', fields.timeline_start.value.trim());
+      params.set('drop_frame', String(fields.drop_frame.checked));
+    }
   }
-  const buttons = [$('button.primary', reviewExportForm), $('#copyReviewPrompt')];
+  const buttons = [$('button.primary', reviewExportForm), $('#copyReviewPrompt'), $('#previewReviewPrint')];
   buttons.forEach(button => button.disabled = true);
-  if (copyPrompt) {
+  if (action !== 'download') {
     $('#reviewPromptText').value = '';$('#reviewPromptText').hidden = true;
-    $('#reviewPromptStatus').textContent = '正在生成当前筛选的修改提示词…';
+    $('#reviewPromptStatus').textContent = action === 'print' ? '正在生成审阅单…' : '正在生成当前筛选的修改提示词…';
   }
   try {
+    const matchRevision = reviewMediaPanel?.revision;
+    const paths = batch && reviewMediaPanel ? reviewMediaPanel.paths() : null;
+    if (batch && reviewMediaPanel && !paths) return;
     const headers = state.token ? {Authorization: `Bearer ${state.token}`} : {};
     const response = await fetch(`/api/projects/${project}/review-export?${params}`, {headers});
+    if (!currentExport()) return;
     if (!response.ok) {
+      if (batch && [401, 403, 404].includes(response.status)) {
+        reviewMediaPanel?.dispose();
+        reviewMediaPanel = null;
+        updateReviewDownload();
+      }
       const body = await response.json();
       throw new Error(typeof body.detail === 'string' ? body.detail : '审阅导出失败');
     }
-    if (copyPrompt) {
+    if (action === 'print') {
+      const sheet = await response.json();
+      if (!currentExport()) return;
+      $('#reviewPromptStatus').textContent = '';
+      previewReviewSheet(sheet);
+      return;
+    }
+    if (action === 'prompt') {
+      const text = await response.text();
+      if (!currentExport()) return;
       const input = $('#reviewPromptText');
-      input.value = await response.text();input.hidden = false;
+      input.value = text;input.hidden = false;
       let copied = false;
       try { await navigator.clipboard.writeText(input.value);copied = true; }
       catch {
+        if (!currentExport()) return;
         input.focus();input.select();
         try { copied = document.execCommand('copy'); } catch { copied = false; }
       }
+      if (!currentExport()) return;
       $('#reviewPromptStatus').textContent = copied ? '已复制当前筛选的修改提示词。发送前可在下方核对。' : '请选中下方内容，按复制快捷键复制。';
       return;
     }
     const encoded = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') || '');
-    const url = URL.createObjectURL(await response.blob());
+    let file = await response.blob();
+    let download = encoded ? decodeURIComponent(encoded[1]) : 'project-review';
+    if (batch) {
+      const {projectMediaPlan} = await import('./review-media-path.js?v=135');
+      const {showMediaPlan} = await import('./review-media-panel.js?v=135');
+      const plan = await projectMediaPlan(file, mediaFolder);
+      if (!currentExport()) return;
+      if (paths && matchRevision !== reviewMediaPanel?.revision) {
+        toast('路径已修改，请重新确认下载。', true);
+        return;
+      }
+      // Fetch again on confirmation. Permissions and the selected versions may have changed.
+      if ((paths && reviewMediaPanel.signature !== JSON.stringify(plan.manifest)) || (!paths && plan.manifest.length)) {
+        reviewMediaPanel?.dispose();
+        reviewMediaPanel = plan.manifest.length ? showMediaPlan($('#reviewMediaPlan'), {
+          manifest: plan.manifest, windows: plan.windows
+        }) : null;
+        updateReviewDownload();
+        if (paths) toast('导出范围已变化，请重新核对原片。', true);
+        return;
+      }
+      const result = plan.download(paths || []);
+      file = result.file;
+      download = result.name || download;
+    } else if (mediaFolder) {
+      const {linkReviewMedia} = await import('./review-media-path.js?v=135');
+      file = await linkReviewMedia(file, mediaFolder);
+    }
+    if (!currentExport()) return;
+    const url = URL.createObjectURL(file);
     const link = Object.assign(document.createElement('a'), {
-      href: url, download: encoded ? decodeURIComponent(encoded[1]) : 'project-review',
+      href: url, download,
     });
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     closeModal($('#reviewExportModal'));
   } catch (error) {
-    if (copyPrompt) $('#reviewPromptStatus').textContent = error.message;
+    if (!currentExport()) return;
+    if (action !== 'download') $('#reviewPromptStatus').textContent = error.message;
     toast(error.message, true);
   }
   finally { buttons.forEach(button => button.disabled = false); }
@@ -7010,7 +10198,10 @@ async function exportReview(copyPrompt = false) {
 reviewExportForm.addEventListener('submit', event => {
   event.preventDefault();exportReview();
 });
-$('#copyReviewPrompt').addEventListener('click', () => exportReview(true));
+$('#copyReviewPrompt').addEventListener('click', () => exportReview('prompt'));
+$('#previewReviewPrint').addEventListener('click', () => exportReview('print'));
+$('#printReviewSheet').addEventListener('click', () => window.print());
+window.addEventListener('hashchange', () => closeModal($('#reviewExportModal')));
 
 $('#publicAccessForm').addEventListener('submit', event => {
   event.preventDefault();
@@ -7035,43 +10226,49 @@ document.addEventListener('submit', async event => {
   if (!form) return;
   event.preventDefault();
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
+  const selection = form.elements.attachments.files;
+  const files = [...selection];
+  const card = form.closest('[data-public-asset]');
+  const versionId = Number(form.dataset.publicFormVersion);
+  const replyTo = form.dataset.replyTo;
+  const scope = attachmentScope();
   const values = Object.fromEntries(new FormData(form));
+  const start = values.time_start ? Number(values.time_start) : null;
+  const end = values.time_end ? Number(values.time_end) : null;
+  if (end != null && (start == null || end < start)) {
+    (start == null ? form.elements.time_start : form.elements.time_end).focus();
+    return toast(start == null ? '请先设置开始时间' : '结束时间不能早于开始时间', true);
+  }
   const button = $('button.primary', form);
+  if (button.disabled) return;
   button.disabled = true;
   try {
-    const response = await fetch(`/api/public/shares/${encodeURIComponent(token)}/comments`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const comment = await guestRequest(`/api/public/shares/${encodeURIComponent(token)}/comments`, {
+      json: {
         access_code: state.publicAccessCode,
         asset_id: Number(form.dataset.publicCommentForm),
-        version_id: state.publicVersionIds[form.dataset.publicCommentForm] || null,
+        version_id: versionId || null,
         guest_name: values.guest_name,
         body: values.body,
         parent_id: form.dataset.replyTo ? Number(form.dataset.replyTo) : null,
-        time_start: !values.time_start ? null : Number(values.time_start),
+        time_start: start,
+        time_end: end,
         x: form.dataset.anchorX == null ? null : Number(form.dataset.anchorX),
         y: form.dataset.anchorY == null ? null : Number(form.dataset.anchorY),
-        drawing: $('.public-asset-stage', form.closest('[data-public-asset]')).draftDrawing || [],
-      }),
+        drawing: form.draftDrawing || [],
+      },
     });
-    if (!response.ok) {
-      const payload = await response.json();
-      throw new Error(payload.detail || '评论发布失败');
+    if (!comment || scope !== attachmentScope()) return;
+    if (clearPublishedFields(form, values, selection, replyTo === form.dataset.replyTo)) {
+      form.reset();
+      form.elements.guest_name.value = values.guest_name;
+      resetPublicCommentContext(form.closest('[data-public-asset]') || card, form);
     }
-    const comment = await response.json();
-    const files = [...(form.elements.attachments?.files || [])];
-    for (const file of files) {
-      await uploadCommentAttachment(
-        `/api/public/shares/${encodeURIComponent(token)}/comments/${comment.id}/attachments`,
-        file,
-        state.publicAccessCode,
-      );
-    }
-    form.reset();
-    toast('审阅意见已发布');
-    await loadPublicShare(state.publicAccessCode);
-  } catch (error) { toast(error.message, true); }
+    await finishCommentUploads(comment, files, scope);
+  } catch (error) {
+    toast(error.status === 404 && error.message === '分享版本不存在'
+      ? '这个版本已移出分享范围。请先复制草稿，刷新页面后核对当前版本。' : error.message, true);
+  }
   finally { button.disabled = false; }
 });
 
@@ -7184,6 +10381,8 @@ setInterval(() => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !state.authReady || state.publicMode) return;
+  if ($('#view-project').classList.contains('active')) refreshProjectColorStatus(true);
+  if ($('#view-deliveries').classList.contains('active')) loadDeliveries();
   loadNotifications();
   if ($('#view-home').classList.contains('active')) {
     loadDashboard(true);
@@ -7414,7 +10613,7 @@ $('#clipForm').addEventListener('submit',async event=>{
 });
 async function loadRecovery(){
  if(!isAdmin())return;
- try{const data=await api('/api/operations/recovery');$('#externalNotifyStatus').textContent=data.notifications.configured?'外部通知已启用':'外部通知未配置';$('#recoveryList').innerHTML=data.items.length?data.items.map(item=>`<div class="snapshot-row"><span>${icon('backup')}</span><div><b>${esc(item.name)}</b><small>${fmtBytes(item.bytes)} · ${fmtTime(item.created_at)} · ${item.verified?'已校验':'需要校验'}</small></div><button class="secondary" data-recovery-verify="${esc(item.name)}">校验</button><button class="secondary" data-recovery-download="${esc(item.name)}">下载</button></div>`).join(''):'<div class="empty-state compact"><b>尚无完整恢复包</b><p>点击立即备份，或等待自动备份。</p></div>';}catch(error){toast(error.message,true)}
+ try{const data=await api('/api/operations/recovery');$('#externalNotifyStatus').textContent=data.notifications.configured?'外部通知已启用':'外部通知未配置';$('#recoveryList').innerHTML=data.items.length?data.items.map(item=>`<div class="snapshot-row"><span>${icon('backup')}</span><div><b>${esc(item.name)}</b><small>${fmtBytes(item.bytes)} · ${fmtTime(item.created_at)} · ${item.verified?'已校验':'需要校验'}</small></div><button class="secondary" data-recovery-verify="${esc(item.name)}">校验</button><button class="secondary" data-recovery-download="${esc(item.name)}">下载</button></div>`).join(''):(data.multimodal_enabled?'<div class="empty-state compact"><b>尚无完整恢复包</b><p>点击立即备份，或等待自动备份。</p></div>':'<p class="hint">轻量模式保存数据库。启用素材语义检索后，备份还会包含双索引恢复包。</p>');}catch(error){toast(error.message,true)}
 }
 
 

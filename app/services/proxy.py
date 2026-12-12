@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import shutil
@@ -9,7 +10,7 @@ import time
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from app.config import Settings
 from app.database import Database
@@ -66,24 +67,102 @@ def low_bitrate_path(source: Path, quality: str) -> Path:
     return source.with_name(f"{source.stem}-{quality}.mp4")
 
 
-def generate_low_bitrate_variants(source: Path, cancelled: Callable[[], bool]) -> None:
-    for quality, (width, height, rate, buffer, audio_rate) in LOW_BITRATE_PROFILES.items():
+def usable_proxy(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _render_low_bitrate(source: Path, output: Path, quality: str, input_format: str = "", *, fit_portrait: bool = False) -> None:
+    width, height, rate, buffer, audio_rate = LOW_BITRATE_PROFILES[quality]
+    input_options = ["-protocol_whitelist", "file", "-f", input_format] if input_format else []
+    max_w, max_h = str(width), str(height)
+    if fit_portrait:
+        max_w, max_h = f"if(gte(iw,ih),{width},{height})", f"if(gte(iw,ih),{height},{width})"
+    scale = f"scale='min(iw,{max_w})':'min(ih,{max_h})':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    if fit_portrait:
+        scale += ",setsar=1"
+    _run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *input_options,
+        "-i", str(source), "-map", "0:v:0?" if input_format else "0:v:0", "-map", "0:a:0?",
+        "-vf", scale,
+        "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "25",
+        "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", audio_rate, "-movflags", "+faststart", str(output),
+    ])
+
+
+def generate_low_bitrate_variants(source: Path, cancelled: Callable[[], bool], *,
+                                  qualities: Iterable[str] = LOW_BITRATE_PROFILES, fit_portrait: bool = False) -> None:
+    for quality in qualities:
         if cancelled():
             raise InterruptedError
         with tempfile.TemporaryDirectory(prefix=".quality-", dir=source.parent) as work:
             destination = low_bitrate_path(source, quality)
             temporary = Path(work) / destination.name
-            _run([
-                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
-                "-vf", f"scale='min(iw,{width})':'min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2",
-                "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "25",
-                "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", audio_rate, "-movflags", "+faststart", str(temporary),
-            ])
+            _render_low_bitrate(source, temporary, quality, fit_portrait=fit_portrait)
             if cancelled():
                 raise InterruptedError
             temporary.replace(destination)
+
+
+def comment_video_cache(settings: Settings, source: Path) -> Path:
+    return settings.cache_dir / "comment-video" / hashlib.sha256(source.name.encode()).hexdigest()
+
+
+def comment_video_revision(source: Path) -> str:
+    info = source.stat()
+    return f"{info.st_size}-{info.st_mtime_ns}"
+
+
+COMMENT_VIDEO_FORMATS = {
+    "video/quicktime": "mov", "video/mp4": "mov", "video/webm": "matroska", "video/x-matroska": "matroska",
+}
+
+
+@lru_cache(maxsize=128)
+def comment_is_audio_only(source: Path, revision: str, mime: str) -> bool:
+    # A browser may read only the audio track of a MOV with an unsupported picture codec.
+    try:
+        streams = subprocess.run([
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", COMMENT_VIDEO_FORMATS[mime],
+            "-show_entries", "stream=codec_type:stream_disposition=attached_pic", "-of", "json", str(source),
+        ], capture_output=True, timeout=12, check=True)
+        tracks = json.loads(streams.stdout)["streams"]
+        return (any(t.get("codec_type") == "audio" for t in tracks)
+                and not any(t.get("codec_type") == "video" and not t.get("disposition", {}).get("attached_pic")
+                            for t in tracks))
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def generate_comment_video(settings: Settings, db: Database, comment_id: int, name: str,
+                           revision: str, cancelled: Callable[[], bool]) -> None:
+    if not name or Path(name).name != name or name in {".", ".."}:
+        raise ValueError("不支持的视频附件")
+    source = settings.data_dir / "comment-attachments" / name
+    lookup = "SELECT mime FROM comment_attachments WHERE comment_id=? AND name=?"
+    row = db.fetchone(lookup, (comment_id, name))
+    input_format = COMMENT_VIDEO_FORMATS.get(row["mime"]) if row else None
+    if not input_format or comment_video_revision(source) != revision:
+        raise ValueError("视频附件已移除或更改")
+    directory = comment_video_cache(settings, source)
+    destination = directory / (revision + ".mp4")
+    if destination.is_file():
+        return
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".render-", dir=directory.parent) as work:
+        staged = Path(work) / "preview.mp4"
+        _render_low_bitrate(source, staged, "720p", input_format)
+        if cancelled():
+            raise InterruptedError
+        # Serialize publication with the comment deletion that removes this cache.
+        with db.transaction() as connection:
+            if not connection.execute(lookup, (comment_id, name)).fetchone() or comment_video_revision(source) != revision:
+                raise ValueError("视频附件已移除或更改")
+            directory.mkdir(exist_ok=True)
+            staged.replace(destination)
 
 
 def _run(command: list[str], timeout: int = 7200) -> None:
@@ -257,123 +336,169 @@ def generate_library_proxy(settings: Settings, file: dict | None, revision: str,
         staged.replace(target)
 
 
+# A scan can invalidate a version while FFmpeg is running. Only the worker
+# for the currently indexed source may publish files or change its status.
+_CURRENT_VERSION = """ WHERE id = ? AND file_id = (
+    SELECT id FROM files WHERE id = ? AND size = ? AND mtime_ns = ?
+)"""
+
+
+def _render_project_proxy(settings, version, source, work, progress, cancelled):
+    proxy = work / ("proxy.mp4" if version["kind"] == "video" else "proxy.m4a")
+    poster = work / "poster.jpg"
+    filmstrip = work / "filmstrip.jpg"
+    waveform = work / "waveform.png"
+    if version["kind"] == "video":
+        _render_video_proxy(settings, source, proxy, cancelled)
+        progress(0.45, "正在生成 480p 和 720p 省流版本")
+        generate_low_bitrate_variants(proxy, cancelled)
+        source = proxy
+        progress(0.7, "正在生成封面与胶片条")
+        _run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(source), "-frames:v", "1",
+            "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(poster),
+        ])
+        try:
+            duration = max(0.2, float(version.get("duration") or 0))
+            filmstrip_rate = f"{5 / duration:.6f}" if version.get("duration") else "0.1"
+            _run([
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(source), "-frames:v", "1",
+                "-vf", (
+                    f"fps={filmstrip_rate},scale=200:-2,"
+                    "tile=5x1:padding=2:margin=2"
+                ),
+                "-q:v", "4", str(filmstrip),
+            ])
+        except Exception:
+            filmstrip.unlink(missing_ok=True)
+    else:
+        # Some lossless formats report a channel count without a named
+        # layout, which AAC rejects. A stereo listening copy is portable;
+        # the original file and its channel layout remain untouched.
+        _render_audio_proxy(source, proxy)
+    if cancelled():
+        raise InterruptedError
+    progress(0.88, "正在生成音频波形")
+    try:
+        _run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(source), "-filter_complex",
+            "aformat=channel_layouts=mono,showwavespic=s=1200x160:colors=7c8cff",
+            "-frames:v", "1", str(waveform),
+        ])
+    except Exception:
+        waveform.unlink(missing_ok=True)
+    return proxy, poster, filmstrip, waveform
+
+
 def generate_proxy(
     database: Database,
     settings: Settings,
     version_id: int,
     progress: Callable[[float, str], None],
     cancelled: Callable[[], bool],
+    source_revision: str | None = None,
+    *,
+    ensure_quality: str | None = None,
+) -> dict[str, Any]:
+    """Coordinate review, guest preview and cloud workers without waiting on another queued task."""
+    if ensure_quality is not None and ensure_quality not in LOW_BITRATE_PROFILES:
+        raise ValueError("不支持的代理画质")
+    row = database.fetchone("SELECT asset_id FROM asset_versions WHERE id=?", (version_id,))
+    if not row:
+        raise FileNotFoundError("素材版本不存在")
+    target = settings.cache_dir / "proxies" / str(row["asset_id"]) / str(version_id)
+    target.mkdir(parents=True, exist_ok=True)
+    with (target / ".generate.lock").open("a+b") as lock:
+        while not cancelled():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(.1)
+        else:
+            raise InterruptedError
+        return _generate_proxy_locked(database, settings, version_id, progress, cancelled, source_revision,
+                                      target, ensure_quality)
+
+
+def _generate_proxy_locked(
+    database: Database, settings: Settings, version_id: int, progress: Callable[[float, str], None],
+    cancelled: Callable[[], bool], source_revision: str | None, target: Path, ensure_quality: str | None,
 ) -> dict[str, Any]:
     version = database.fetchone(
-        """SELECT av.*, f.path, f.mtime_ns FROM asset_versions av
+        """SELECT av.*, f.path, f.size AS source_size, f.mtime_ns FROM asset_versions av
            LEFT JOIN files f ON f.id = av.file_id WHERE av.id = ?""",
         (version_id,),
     )
     if not version or not version.get("path"):
         raise FileNotFoundError("素材版本的原文件不存在")
-    source = Path(version["path"])
-    if not source.is_file():
-        raise FileNotFoundError("素材版本的原文件已离线")
+    file = {"path": version["path"], "size": version["source_size"], "mtime_ns": version["mtime_ns"]}
+    source = indexed_source_path(settings, file)
+    revision = f"{file['size']}:{file['mtime_ns']}"
+    if source_revision is not None and source_revision != revision:
+        raise ValueError("原文件已更新，请重新打开预览")
     if version["kind"] not in {"video", "audio"}:
         raise ValueError("只有视频和音频需要生成代理媒体")
     if not shutil.which("ffmpeg"):
         raise RuntimeError("FFmpeg 不可用")
 
-    target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id)
-    target.mkdir(parents=True, exist_ok=True)
-    proxy = target / ("proxy.mp4" if version["kind"] == "video" else "proxy.m4a")
-    poster = target / "poster.jpg"
-    filmstrip = target / "filmstrip.jpg"
-    waveform = target / "waveform.png"
+    scope = (version_id, version["file_id"], file["size"], file["mtime_ns"])
+    # Explicit requests still regenerate. An automatic request can reuse another
+    # worker's finished proxy, or repair one missing rendition without replacing it.
+    cached = Path(version["proxy_path"] or "")
+    if source_revision is not None and usable_proxy(cached) and cached.resolve().parent == target.resolve():
+        if ensure_quality and not usable_proxy(low_bitrate_path(cached, ensure_quality)):
+            progress(.45, f"正在补齐 {ensure_quality} 视频代理")
+            generate_low_bitrate_variants(cached, cancelled, qualities=(ensure_quality,))
+        indexed_source_path(settings, file)
+        return {"version_id": version_id, **{key: version[key] for key in (
+            "proxy_path", "poster_path", "filmstrip_path", "waveform_path",
+        )}}
     database.execute(
-        """UPDATE asset_versions SET proxy_status = 'processing', proxy_error = '' WHERE id = ?""",
-        (version_id,),
+        "UPDATE asset_versions SET proxy_status = 'processing', proxy_error = ''" + _CURRENT_VERSION,
+        scope,
     )
     try:
         progress(0.05, "正在准备代理媒体")
-        if version["kind"] == "video":
-            with tempfile.TemporaryDirectory(prefix=".proxy-", dir=target) as work:
-                staged = Path(work) / proxy.name
-                _render_video_proxy(settings, source, staged, cancelled)
-                progress(0.45, "正在生成 480p 和 720p 省流版本")
-                generate_low_bitrate_variants(staged, cancelled)
-                for quality in LOW_BITRATE_PROFILES:
-                    low_bitrate_path(staged, quality).replace(low_bitrate_path(proxy, quality))
-                staged.replace(proxy)
-            source = proxy
-            progress(0.7, "正在生成封面与胶片条")
-            _run([
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(source), "-frames:v", "1",
-                "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(poster),
-            ])
-            try:
-                duration = max(0.2, float(version.get("duration") or 0))
-                filmstrip_rate = f"{5 / duration:.6f}" if version.get("duration") else "0.1"
-                _run([
-                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-i", str(source), "-frames:v", "1",
-                    "-vf", (
-                        f"fps={filmstrip_rate},scale=200:-2,"
-                        "tile=5x1:padding=2:margin=2"
-                    ),
-                    "-q:v", "4", str(filmstrip),
-                ])
-            except Exception:
-                filmstrip.unlink(missing_ok=True)
-        else:
-            # Some lossless formats report a channel count without a named
-            # layout, which AAC rejects. A stereo listening copy is portable;
-            # the original file and its channel layout remain untouched.
-            with tempfile.TemporaryDirectory(prefix=".proxy-", dir=target) as work:
-                staged = Path(work) / proxy.name
-                _render_audio_proxy(source, staged)
-                if cancelled():
-                    raise InterruptedError
-                staged.replace(proxy)
-        if cancelled():
-            raise InterruptedError
-        progress(0.88, "正在生成音频波形")
-        try:
-            _run([
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(source), "-filter_complex",
-                "aformat=channel_layouts=mono,showwavespic=s=1200x160:colors=7c8cff",
-                "-frames:v", "1", str(waveform),
-            ])
-        except Exception:
-            waveform.unlink(missing_ok=True)
-        database.execute(
-            """UPDATE asset_versions SET proxy_status = 'ready', proxy_path = ?, poster_path = ?,
-               filmstrip_path = ?, waveform_path = ?, proxy_error = '' WHERE id = ?""",
-            (
-                str(proxy),
-                str(poster) if poster.is_file() else "",
-                str(filmstrip) if filmstrip.is_file() else "",
-                str(waveform) if waveform.is_file() else "",
-                version_id,
-            ),
-        )
+        with tempfile.TemporaryDirectory(prefix=".proxy-", dir=target) as work:
+            staged = Path(work)
+            outputs = _render_project_proxy(settings, version, source, staged, progress, cancelled)
+            keys = ("proxy_path", "poster_path", "filmstrip_path", "waveform_path")
+            paths = {key: str(target / path.name) if path.is_file() else "" for key, path in zip(keys, outputs)}
+            if cancelled():
+                raise InterruptedError
+            with database.transaction() as connection:
+                indexed_source_path(settings, file)
+                updated = connection.execute(
+                    """UPDATE asset_versions SET proxy_status = 'ready', proxy_path = ?, poster_path = ?,
+                       filmstrip_path = ?, waveform_path = ?, proxy_error = ''""" + _CURRENT_VERSION,
+                    (*paths.values(), *scope),
+                )
+                if not updated.rowcount:
+                    raise ValueError("原文件已更新，请重新打开预览")
+                for path in staged.iterdir():
+                    path.replace(target / path.name)
         progress(1, "代理媒体已就绪")
-        return {
-            "version_id": version_id,
-            "proxy_path": str(proxy),
-            "poster_path": str(poster) if poster.is_file() else "",
-            "filmstrip_path": str(filmstrip) if filmstrip.is_file() else "",
-            "waveform_path": str(waveform) if waveform.is_file() else "",
-        }
+        return {"version_id": version_id, **paths}
     except InterruptedError:
         database.execute(
-            "UPDATE asset_versions SET proxy_status = 'not_requested', proxy_error = '' WHERE id = ?",
-            (version_id,),
+            "UPDATE asset_versions SET proxy_status = 'not_requested', proxy_error = ''" + _CURRENT_VERSION,
+            scope,
         )
         raise
     except Exception as exc:
         database.execute(
-            "UPDATE asset_versions SET proxy_status = 'error', proxy_error = ? WHERE id = ?",
-            (f"{type(exc).__name__}: {exc}"[:2000], version_id),
+            "UPDATE asset_versions SET proxy_status = 'error', proxy_error = ?" + _CURRENT_VERSION,
+            (f"{type(exc).__name__}: {exc}"[:2000], *scope),
         )
         raise
+
+
+def look_revision(file: dict[str, Any]) -> str:
+    return f"{file['id']}:{file['size']}:{file['mtime_ns']}"
 
 
 def generate_look_preview(
@@ -383,73 +508,79 @@ def generate_look_preview(
     lut_file_id: int,
     progress: Callable[[float, str], None],
     cancelled: Callable[[], bool],
+    source_revision: str | None = None,
+    lut_revision: str | None = None,
 ) -> dict[str, Any]:
     version = database.fetchone(
-        """SELECT av.*, f.path FROM asset_versions av
+        """SELECT av.*, f.path, f.size AS source_size, f.mtime_ns FROM asset_versions av
            LEFT JOIN files f ON f.id = av.file_id WHERE av.id = ?""",
         (version_id,),
     )
-    lut_file = database.get_file(lut_file_id)
     if not version or not version.get("path"):
         raise FileNotFoundError("素材版本的原文件不存在")
-    if not lut_file or not lut_file.get("path"):
-        raise FileNotFoundError("LUT 文件不存在")
-    source = Path(version["path"])
-    lut_source = Path(lut_file["path"])
-    if not source.is_file() or not lut_source.is_file():
-        raise FileNotFoundError("素材或 LUT 文件已离线")
-    if lut_source.suffix.lower() not in LUT_EXTENSIONS:
-        raise ValueError("请选择 .cube、.3dl、.look 或 .lut 格式")
-    if version["kind"] not in {"image", "video"}:
-        raise ValueError("LUT 预览仅支持图片和视频")
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("FFmpeg 不可用")
-
-    target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id) / "looks"
-    target.mkdir(parents=True, exist_ok=True)
-    preview = target / ("preview.mp4" if version["kind"] == "video" else "preview.jpg")
-    database.execute(
-        """UPDATE asset_versions SET look_status = 'processing', look_name = ?,
-           look_error = '' WHERE id = ?""",
-        (str(lut_file["name"])[:240], version_id),
-    )
+    file = {"id": version["file_id"], "path": version["path"], "size": version["source_size"], "mtime_ns": version["mtime_ns"]}
+    if source_revision is not None and source_revision != look_revision(file):
+        raise ValueError("原文件已更新，请重新打开预览")
+    scope = (version_id, version["file_id"], file["size"], file["mtime_ns"])
     try:
-        lut, lut_filter = prepare_lut(lut_source, target)
-        progress(0.08, f"正在应用 {lut_file['name']}")
-        if version["kind"] == "video":
-            try:
-                _run(_look_video_command(source, lut, preview, hardware=True, lut_filter=lut_filter))
-            except Exception:
-                preview.unlink(missing_ok=True)
-                _run(_look_video_command(source, lut, preview, hardware=False, lut_filter=lut_filter))
-        else:
-            _run([
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(source),
-                "-vf", f"{lut_filter}=file={lut},scale='min(1600,iw)':-2",
-                "-frames:v", "1",
-                "-q:v", "2",
-                str(preview),
-            ])
-        if cancelled():
-            raise InterruptedError
-        database.execute(
-            """UPDATE asset_versions SET look_status = 'ready', look_path = ?,
-               look_name = ?, look_error = '' WHERE id = ?""",
-            (str(preview), str(lut_file["name"])[:240], version_id),
-        )
+        lut_file = database.get_file(lut_file_id)
+        if not lut_file or not lut_file.get("path") or lut_file["status"] == "missing":
+            raise FileNotFoundError("LUT 文件不存在")
+        if lut_revision is not None and lut_revision != look_revision(lut_file):
+            raise ValueError("LUT 文件已更新，请重新选择")
+        source = indexed_source_path(settings, file)
+        lut_source = indexed_source_path(settings, lut_file)
+        if lut_source.suffix.lower() not in LUT_EXTENSIONS:
+            raise ValueError("请选择 .cube、.3dl、.look 或 .lut 格式")
+        if version["kind"] not in {"image", "video"}:
+            raise ValueError("LUT 预览仅支持图片和视频")
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("FFmpeg 不可用")
+
+        # Only publish the new name together with the new bytes. The active task
+        # reports processing; cancellation needs no mutation of the prior result.
+        target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id) / "looks"
+        target.mkdir(parents=True, exist_ok=True)
+        preview = target / ("preview.mp4" if version["kind"] == "video" else "preview.jpg")
+        with tempfile.TemporaryDirectory(prefix=".look-", dir=target) as work:
+            staged = Path(work) / preview.name
+            lut, lut_filter = prepare_lut(lut_source, staged.parent)
+            progress(0.08, f"正在应用 {lut_file['name']}")
+            if version["kind"] == "video":
+                try:
+                    _run(_look_video_command(source, lut, staged, hardware=True, lut_filter=lut_filter))
+                except Exception:
+                    staged.unlink(missing_ok=True)
+                    _run(_look_video_command(source, lut, staged, hardware=False, lut_filter=lut_filter))
+            else:
+                _run([
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", str(source),
+                    "-vf", f"{lut_filter}=file={lut},scale='min(1600,iw)':-2",
+                    "-frames:v", "1",
+                    "-q:v", "2",
+                    str(staged),
+                ])
+            if cancelled():
+                raise InterruptedError
+            with database.transaction() as connection:
+                indexed_source_path(settings, file)
+                indexed_source_path(settings, lut_file)
+                updated = connection.execute(
+                    """UPDATE asset_versions SET look_status = 'ready', look_path = ?,
+                       look_name = ?, look_error = ''""" + _CURRENT_VERSION,
+                    (str(preview), str(lut_file["name"])[:240], *scope),
+                )
+                if not updated.rowcount:
+                    raise ValueError("原文件已更新，请重新打开预览")
+                staged.replace(preview)
         progress(1, "LUT 预览已就绪")
         return {"version_id": version_id, "look_path": str(preview), "look_name": lut_file["name"]}
     except InterruptedError:
-        database.execute(
-            """UPDATE asset_versions SET look_status = 'not_requested', look_error = ''
-               WHERE id = ?""",
-            (version_id,),
-        )
         raise
     except Exception as exc:
         database.execute(
-            """UPDATE asset_versions SET look_status = 'error', look_error = ? WHERE id = ?""",
-            (f"{type(exc).__name__}: {exc}"[:2000], version_id),
+            """UPDATE asset_versions SET look_status = 'error', look_error = ?""" + _CURRENT_VERSION,
+            (f"{type(exc).__name__}: {exc}"[:2000], *scope),
         )
         raise

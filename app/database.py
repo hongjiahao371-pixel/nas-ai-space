@@ -445,6 +445,13 @@ CREATE TABLE IF NOT EXISTS project_folders (
 
 CREATE INDEX IF NOT EXISTS idx_project_folders_parent ON project_folders(project_id, parent_id, sort_order, name);
 
+CREATE TABLE IF NOT EXISTS project_eagle_imports (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_key TEXT NOT NULL,
+    folder_id INTEGER NOT NULL UNIQUE REFERENCES project_folders(id) ON DELETE CASCADE,
+    PRIMARY KEY(project_id, source_key)
+);
+
 CREATE TABLE IF NOT EXISTS project_statuses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -474,12 +481,28 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS idx_assets_project_folder ON assets(project_id, folder_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(project_id, status, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS project_tags (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    tag_key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY(project_id, tag_key)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS project_asset_tags (
     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     tag_key TEXT NOT NULL,
     name TEXT NOT NULL,
     PRIMARY KEY(asset_id, tag_key)
 );
+
+-- Keep the project dictionary even when its last asset assignment is removed.
+CREATE TRIGGER IF NOT EXISTS remember_project_asset_tag AFTER INSERT ON project_asset_tags
+BEGIN
+    INSERT INTO project_tags(project_id, tag_key, name)
+    SELECT a.project_id, NEW.tag_key, NEW.name FROM assets a WHERE a.id = NEW.asset_id
+    ON CONFLICT(project_id, tag_key) DO NOTHING;
+END;
+
 
 CREATE TABLE IF NOT EXISTS asset_versions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -512,12 +535,31 @@ CREATE TABLE IF NOT EXISTS asset_versions (
     UNIQUE(asset_id, version_number)
 );
 
+CREATE TABLE IF NOT EXISTS asset_version_submissions (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    request_key TEXT NOT NULL,
+    payload_hash BLOB NOT NULL,
+    version_id INTEGER NOT NULL UNIQUE REFERENCES asset_versions(id) ON DELETE CASCADE,
+    PRIMARY KEY (asset_id, request_key)
+);
+
+CREATE TABLE IF NOT EXISTS file_colors (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    mtime_ns INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    palette_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS project_color_tracking (
+    project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS asset_palettes (
     asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
     colors_json TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_asset_versions_asset ON asset_versions(asset_id, version_number DESC);
+CREATE INDEX IF NOT EXISTS idx_asset_versions_file ON asset_versions(file_id);
 
 CREATE TABLE IF NOT EXISTS review_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -562,6 +604,8 @@ CREATE TABLE IF NOT EXISTS comment_attachments (
     original_name TEXT NOT NULL DEFAULT '',
     mime TEXT NOT NULL DEFAULT '',
     size_bytes INTEGER NOT NULL DEFAULT 0,
+    upload_key TEXT,
+    content_hash TEXT,
     created_at TEXT NOT NULL,
     PRIMARY KEY(comment_id, name)
 );
@@ -665,11 +709,13 @@ CREATE TABLE IF NOT EXISTS notifications (
     body TEXT NOT NULL DEFAULT '',
     target_type TEXT NOT NULL DEFAULT '',
     target_id TEXT NOT NULL DEFAULT '',
+    comment_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE,
     read_at TEXT,
     created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_order ON notifications(user_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS knowledge_spaces (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -901,6 +947,9 @@ class Database:
             connection.executescript(SCHEMA)
             columns = {row[1] for row in connection.execute("PRAGMA table_info(files)").fetchall()}
             migrations = {
+                "extension": "ALTER TABLE files ADD COLUMN extension TEXT NOT NULL DEFAULT ''",
+                "name": "ALTER TABLE files ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+                "relative_path": "ALTER TABLE files ADD COLUMN relative_path TEXT NOT NULL DEFAULT ''",
                 "scan_token": "ALTER TABLE files ADD COLUMN scan_token TEXT NOT NULL DEFAULT ''",
                 "captured_at": "ALTER TABLE files ADD COLUMN captured_at TEXT",
                 "latitude": "ALTER TABLE files ADD COLUMN latitude REAL",
@@ -928,6 +977,17 @@ class Database:
             for column, statement in migrations.items():
                 if column not in columns:
                     connection.execute(statement)
+            # Early catalogs stored only the full path. Never expose it in picker results.
+            if not {"name", "extension", "relative_path"}.issubset(columns):
+                for row in connection.execute("SELECT id, path FROM files WHERE path IS NOT NULL"):
+                    path = Path(row["path"])
+                    connection.execute(
+                        """UPDATE files SET name=COALESCE(NULLIF(name,''),?),
+                           extension=COALESCE(NULLIF(extension,''),?),
+                           relative_path=COALESCE(NULLIF(relative_path,''),?) WHERE id=?""",
+                        (path.name, path.suffix.lower(), path.name, row["id"]),
+                    )
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_files_extension_library ON files(extension COLLATE NOCASE, library_id)")
             task_columns = {row[1] for row in connection.execute("PRAGMA table_info(tasks)").fetchall()}
             if "user_id" not in task_columns:
                 connection.execute("ALTER TABLE tasks ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
@@ -938,6 +998,15 @@ class Database:
             }.items():
                 if column not in task_columns:
                     connection.execute(statement)
+            # Legacy task histories may contain invalid JSON. Index only usable
+            # cloud jobs, so polling one link never scans unrelated tasks.
+            if {"type", "payload_json"}.issubset(task_columns):
+                connection.execute(
+                    """CREATE INDEX IF NOT EXISTS idx_tasks_cloud_share_revision ON tasks(
+                       json_extract(payload_json,'$.share_id'),
+                       coalesce(json_extract(payload_json,'$.revision'),''), id DESC)
+                       WHERE type='share_cloud_cache' AND json_valid(payload_json)"""
+                )
             user_columns = {row[1] for row in connection.execute("PRAGMA table_info(users)").fetchall()}
             if "password_setup_required" not in user_columns:
                 connection.execute(
@@ -991,10 +1060,18 @@ class Database:
                     "ALTER TABLE review_comments ADD COLUMN parent_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE"
                 )
             connection.execute("CREATE INDEX IF NOT EXISTS idx_review_comment_parent ON review_comments(parent_id)")
+            if not any(row[1] == "comment_id" for row in connection.execute("PRAGMA table_info(notifications)")):
+                # Existing alerts identify only an asset. Never infer a comment from its truncated text.
+                connection.execute(
+                    "ALTER TABLE notifications ADD COLUMN comment_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE"
+                )
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_notifications_comment ON notifications(comment_id)")
             attachment_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(comment_attachments)").fetchall()
             }
             for column, statement in {
+                "upload_key": "ALTER TABLE comment_attachments ADD COLUMN upload_key TEXT",
+                "content_hash": "ALTER TABLE comment_attachments ADD COLUMN content_hash TEXT",
                 "original_name": (
                     "ALTER TABLE comment_attachments ADD COLUMN original_name TEXT NOT NULL DEFAULT ''"
                 ),
@@ -1005,12 +1082,23 @@ class Database:
             }.items():
                 if column not in attachment_columns:
                     connection.execute(statement)
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_comment_attachment_upload "
+                "ON comment_attachments(comment_id, upload_key) WHERE upload_key IS NOT NULL"
+            )
             people_columns = {row[1] for row in connection.execute("PRAGMA table_info(people)").fetchall()}
             if "hidden" not in people_columns:
                 connection.execute("ALTER TABLE people ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
             event_columns = {row[1] for row in connection.execute("PRAGMA table_info(events)").fetchall()}
             if "hidden" not in event_columns:
                 connection.execute("ALTER TABLE events ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+            if not connection.execute("SELECT 1 FROM app_settings WHERE key='project_tag_catalog_v1'").fetchone():
+                connection.execute("""INSERT INTO project_tags(project_id, tag_key, name)
+                    SELECT a.project_id, t.tag_key, MIN(t.name)
+                    FROM project_asset_tags t JOIN assets a ON a.id = t.asset_id
+                    GROUP BY a.project_id, t.tag_key ON CONFLICT(project_id, tag_key) DO NOTHING""")
+                connection.execute("""INSERT OR IGNORE INTO app_settings(key, value_json, updated_at)
+                    VALUES ('project_tag_catalog_v1', 'true', ?)""", (utc_now(),))
             if stage_migration:
                 self._backfill_index_stages(connection)
             self._normalize_pending_stages(connection)
@@ -1221,15 +1309,15 @@ class Database:
             # library_id：两个库根目录重叠（/photos 与 /photos/2024）时同 path 命中已有行走
             # UPDATE 分支，与旧逐条 SELECT（WHERE path=?）时代的全局命中行为一致。
             paths = sorted({str(values["path"]) for values in values_list})
-            existing_by_path: dict[str, tuple[int, Any, Any, str, str]] = {}
+            existing_by_path: dict[str, tuple[int, Any, Any, str, str, str]] = {}
             for start in range(0, len(paths), 900):  # SQLite 单条语句变量上限 999，留余量分批
                 batch = paths[start:start + 900]
                 placeholders = ",".join("?" for _ in batch)
                 for row in connection.execute(
-                    f"SELECT id, path, size, mtime_ns, kind, status FROM files WHERE path IN ({placeholders})",
+                    f"SELECT id, path, size, mtime_ns, kind, status, mime_type FROM files WHERE path IN ({placeholders})",
                     batch,
                 ):
-                    existing_by_path[str(row["path"])] = (int(row["id"]), row["size"], row["mtime_ns"], row["kind"], row["status"])
+                    existing_by_path[str(row["path"])] = (int(row["id"]), row["size"], row["mtime_ns"], row["kind"], row["status"], row["mime_type"])
             unchanged: list[tuple[Any, ...]] = []
             for values in values_list:
                 existing = existing_by_path.get(values["path"])
@@ -1256,18 +1344,23 @@ class Database:
                             "UPDATE asset_versions SET kind=?, mime_type=? WHERE file_id=? AND kind='other'",
                             (values["kind"], values["mime_type"], existing[0]),
                         )
-                    if values["extension"] == ".dat" and existing[3] == "video":
-                        # Replacing a VCD, even with arbitrary DAT data, invalidates its old preview.
+                    if existing[3] in {"audio", "video"} or (values["extension"] == ".ts" and existing[3] != values["kind"]):
+                        # Every project version referencing the replaced file needs fresh media.
                         connection.execute(
                             """UPDATE asset_versions SET kind=?, mime_type=?, size=?, duration=NULL,
                                width=NULL, height=NULL, proxy_status='not_requested', proxy_error='', proxy_path='',
                                poster_path='', filmstrip_path='', waveform_path='', look_status='not_requested',
-                               look_path='', look_error='', look_name='' WHERE file_id=? AND kind='video'""",
-                            (values["kind"], values["mime_type"], values["size"], existing[0]),
+                               look_path='', look_error='', look_name='' WHERE file_id=?
+                               AND (kind IN ('audio','video') OR (kind='document' AND ?='.ts'))""",
+                            (values["kind"], values["mime_type"], values["size"], existing[0], values["extension"]),
                         )
-                    existing_by_path[values["path"]] = (existing[0], values["size"], values["mtime_ns"], values["kind"], "pending")
+                    existing_by_path[values["path"]] = (existing[0], values["size"], values["mtime_ns"], values["kind"], "pending", values["mime_type"])
                     results.append((existing[0], True))
                 elif existing:
+                    if values["extension"] == ".ts" and existing[5] != values["mime_type"]:
+                        connection.execute("UPDATE files SET mime_type=? WHERE id=?", (values["mime_type"], existing[0]))
+                        connection.execute("UPDATE asset_versions SET mime_type=? WHERE file_id=? AND kind=?",
+                                           (values["mime_type"], existing[0], values["kind"]))
                     # 未变文件只刷 scan_token，收集起来一次 executemany，不再逐行 UPDATE
                     unchanged.append(
                         (values["library_id"], values["relative_path"], values.get("scan_token", ""), existing[0])
@@ -1284,7 +1377,7 @@ class Database:
                         ),
                     )
                     new_id = int(cursor.lastrowid)
-                    existing_by_path[values["path"]] = (new_id, values["size"], values["mtime_ns"], values["kind"], "pending")
+                    existing_by_path[values["path"]] = (new_id, values["size"], values["mtime_ns"], values["kind"], "pending", values["mime_type"])
                     results.append((new_id, True))
             if unchanged:
                 connection.executemany(
@@ -2727,6 +2820,11 @@ class Database:
         for row in rows:
             row["detail"] = json.loads(row.pop("detail_json") or "{}")
         return rows
+
+    @staticmethod
+    def backup_filename() -> str:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        return f"nas-ai-space-{stamp}-{os.urandom(4).hex()}.db"
 
     def backup(self, destination: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)

@@ -3,8 +3,8 @@ import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
-import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=3';
-import { bindPreviewControls } from './model-preview-controls.js?v=1';
+import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=11';
+import { bindPreviewControls, bindModelGestures } from './model-preview-controls.js?v=2';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
 
@@ -61,14 +61,20 @@ export async function mountGltfViewer(canvas, url, fileName) {
     } finally { draco.dispose(); }
   }
   if (!model) throw new Error('模型中没有可显示的场景');
-  validateModel(model);
-  if(model.userData.previewWarnings?.length) {
-    const note=document.createElement('span');note.className='model-format-notice';
-    note.textContent=model.userData.previewWarnings.join('；');canvas.parentElement.append(note);
+  function validatePage(page) {
+    if (!page.cadDocument || page.children.length) validateModel(page);
   }
-
-  const pointMaterials = new Set();
-  model.traverse(object => { if (object.isPoints) pointMaterials.add(object.material); });
+  validatePage(model);
+  const host=canvas.parentElement;
+  const notice=document.createElement('span');
+  notice.className='model-format-notice';
+  notice.setAttribute('role','status');
+  function showNotice(messages) {
+    if(messages?.length){notice.textContent=messages.join('；');host.append(notice);}
+    else notice.remove();
+  }
+  showNotice(model.userData.previewWarnings);
+  const pointMaterials=new Set(), materials=new Set();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const scene = new THREE.Scene();
@@ -85,25 +91,42 @@ export async function mountGltfViewer(canvas, url, fileName) {
   scene.add(model);
 
   // 与 OBJ/PLY 预览一致：先归一化到以包围盒中心为原点的视角
-  const bounds = new THREE.Box3().setFromObject(model);
-  const center = bounds.getCenter(new THREE.Vector3());
-  const size = bounds.getSize(new THREE.Vector3());
-  const base = Math.max(size.x, size.y, size.z) || 1;
-  const camera = new THREE.PerspectiveCamera(45, 1, base / 100, base * 100);
-  const target = center.clone();
-  let theta = 0.6;
-  let phi = 1.15;
-  let radius = base * 2.2;
-  let drag = null;
+  const center=new THREE.Vector3(),size=new THREE.Vector3(),target=new THREE.Vector3();
+  const camera=new THREE.PerspectiveCamera(45,1,.01,100);
+  const drawing=format==='dxf' || format==='dwg';
+  const controls=host.querySelector('.model-preview-controls');
+  const overlays=[controls,host.querySelector('.model-review-help'),notice].filter(Boolean);
+  let base,plan,theta,phi,radius,fitPlan;
+  function frameModel() {
+    const bounds=new THREE.Box3().setFromObject(model);
+    bounds.getCenter(center);bounds.getSize(size);
+    base=Math.max(size.x,size.y,size.z)||1;
+    plan=drawing && size.z<=Math.max(size.x,size.y)*1e-8;
+    target.copy(center);theta=plan?0:.6;phi=plan?Math.PI/2:1.15;radius=base*2.2;fitPlan=plan;
+    camera.near=base/100;camera.far=base*100;camera.updateProjectionMatrix();
+  }
+  frameModel();
 
   const draw = () => {
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
     const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
-    if (canvas.width !== width || canvas.height !== height) {
+    if (canvas.width !== width || canvas.height !== height || camera.aspect !== width / height) {
       renderer.setSize(width, height, false);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
+    }
+    if (fitPlan) {
+      const rect = canvas.getBoundingClientRect();
+      let margin = 0;
+      for (const overlay of overlays) {
+        if (!overlay.offsetHeight) continue;
+        const box = overlay.getBoundingClientRect();
+        const edgeDistance = Math.min(box.bottom - rect.top, rect.bottom - box.top);
+        margin = Math.max(margin, edgeDistance + 6);
+      }
+      const usableHeight = Math.max(0.35, 1 - 2 * margin / Math.max(1, rect.height));
+      radius = Math.max(1.12 * size.x / camera.aspect, size.y / usableHeight) / (2 * Math.tan(Math.PI / 8));
     }
     phi = Math.max(0.05, Math.min(Math.PI - 0.05, phi));
     radius = Math.max(base * 0.4, Math.min(base * 12, radius));
@@ -116,61 +139,105 @@ export async function mountGltfViewer(canvas, url, fileName) {
     renderer.render(scene, camera);
   };
 
-  canvas.addEventListener('pointerdown', event => {
-    drag = { x: event.clientX, y: event.clientY, theta, phi, pan: event.button === 2 || event.shiftKey, target: target.clone() };
-    canvas.setPointerCapture(event.pointerId);
-  });
-  canvas.addEventListener('pointermove', event => {
-    if (!drag) return;
-    if (drag.pan) {
-      // 右键或 Shift 拖动：沿相机平面平移观察中心
-      const scale = radius / Math.max(canvas.clientHeight, 1);
-      const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
-      const up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
-      target.copy(drag.target)
-        .addScaledVector(right, -(event.clientX - drag.x) * scale)
-        .addScaledVector(up, (event.clientY - drag.y) * scale);
-    } else {
-      theta = drag.theta - (event.clientX - drag.x) * 0.01;
-      phi = drag.phi - (event.clientY - drag.y) * 0.01;
-    }
+  const right = new THREE.Vector3(), up = new THREE.Vector3();
+  const gestures = bindModelGestures(canvas, (dx, dy) => {
+    fitPlan = false;
+    theta -= dx * 0.01;
+    phi += dy * 0.01;
+    draw();
+  }, (dx, dy, zoom, anchor) => {
+    fitPlan = false;
+    const previous = radius;
+    radius = Math.max(base * 0.4, Math.min(base * 12, radius / zoom));
+    // A screen pixel spans this much of the camera's target plane at unit distance.
+    const pixel = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / canvas.clientHeight;
+    right.setFromMatrixColumn(camera.matrix, 0);
+    up.setFromMatrixColumn(camera.matrix, 1);
+    target.addScaledVector(right, pixel * (anchor.x * (previous - radius) - dx * radius));
+    target.addScaledVector(up, pixel * (dy * radius - anchor.y * (previous - radius)));
     draw();
   });
-  canvas.addEventListener('pointerup', () => { drag = null; });
-  canvas.addEventListener('contextmenu', event => event.preventDefault());
-  canvas.addEventListener('wheel', event => {
+  function wheel(event) {
     event.preventDefault();
+    fitPlan = false;
     radius += event.deltaY * 0.003 * base;
     draw();
-  }, { passive: false });
+  }
+  canvas.addEventListener('wheel', wheel, {passive: false});
   const observer = new ResizeObserver(draw);
   observer.observe(canvas);
   draw();
-  const materials = new Set();
-  model.traverse(object => {
-    for (const material of [object.material].flat()) {
-      if (material && 'wireframe' in material) materials.add(material);
-    }
-  });
   const disposeControls = bindPreviewControls(canvas, (wire, intensity) => {
     materials.forEach(material => { material.wireframe = wire; });
     ambient.intensity = 1.1 * intensity;
     scene.environmentIntensity = intensity;
     draw();
   }, amount => {
-    if (!drag) { theta -= amount; draw(); }
+    if (!gestures.active) { fitPlan = false; theta -= amount; draw(); }
   });
 
-  const pointControl = canvas.parentElement?.querySelector('[data-model-points]');
-  const pointChange = () => { pointMaterials.forEach(material => { material.size = Number(pointControl.value); material.sizeAttenuation = false; }); draw(); };
-  if (pointControl) {
-    pointControl.parentElement.hidden = !pointMaterials.size;
-    pointControl.addEventListener('input', pointChange);
-    if (pointMaterials.size && !materials.size) {
-      canvas.parentElement.querySelector('[data-model-wire]').parentElement.hidden = true;
-      canvas.parentElement.querySelector('[data-model-light]').parentElement.hidden = true;
-    }
+  const reset = canvas.parentElement?.querySelector('[data-model-reset]');
+  function resetDrawing() {
+    const rotateButton = canvas.parentElement.querySelector('[data-model-rotate]');
+    if (rotateButton?.getAttribute('aria-pressed') === 'true') rotateButton.click();
+    target.copy(center);
+    theta = plan ? 0 : 0.6;
+    phi = plan ? Math.PI / 2 : 1.15;
+    radius = base * 2.2;
+    fitPlan = plan;
+    draw();
   }
+  if (drawing && reset) {
+    reset.hidden = false;
+    reset.addEventListener('click', resetDrawing);
+  }
+
+  const pointControl = canvas.parentElement?.querySelector('[data-model-points]');
+  const pointChange = () => { selectedPointSize=Number(pointControl.value);pointMaterials.forEach(material => { material.size = selectedPointSize; material.sizeAttenuation = false; }); draw(); };
+  let selectedPointSize;
+  function configureMaterials() {
+    pointMaterials.clear();materials.clear();
+    model.traverse(object=>{
+      if(object.isPoints) pointMaterials.add(object.material);
+      for(const material of [object.material].flat()) {
+        if(!object.userData.cadLabel && material && 'wireframe' in material) materials.add(material);
+      }
+    });
+    if(!pointControl) return;
+    pointControl.parentElement.hidden=!pointMaterials.size;
+    const wire=controls.querySelector('[data-model-wire]'),light=controls.querySelector('[data-model-light]');
+    if(pointMaterials.size || drawing){
+      wire.parentElement.hidden=!materials.size;
+      light.parentElement.hidden=![...materials].some(m=>!m.isMeshBasicMaterial);
+    }
+    for(const m of materials) m.wireframe=wire.checked;
+    if(selectedPointSize!==undefined) for(const m of pointMaterials){m.size=selectedPointSize;m.sizeAttenuation=false;}
+  }
+  pointControl?.addEventListener('input',pointChange);
+  configureMaterials();
+  const picker=controls?.querySelector('[data-cad-layout]');
+  function changeLayout() {
+    const previous=model;
+    let next;
+    try {
+      next=previous.cadDocument.open(picker.value);
+      validatePage(next);
+    } catch(error) {
+      if(next) releaseObjects(next);
+      picker.value=previous.cadDocument.id;
+      showNotice([...(previous.userData.previewWarnings||[]),error.message]);
+      return;
+    }
+    scene.remove(previous);model=next;scene.add(next);
+    showNotice(model.userData.previewWarnings);
+    configureMaterials();frameModel();resetDrawing();releaseObjects(previous);
+  }
+  if(picker && model.cadDocument?.choices.length>1){
+    picker.replaceChildren(...model.cadDocument.choices.map(c=>new Option(c.name,c.id)));
+    picker.value=model.cadDocument.id;picker.parentElement.hidden=false;
+    picker.addEventListener('change',changeLayout);
+  }
+  if (fitPlan) draw();
 
   // 返回释放函数：关弹窗 / 切换版本前必须调用。
   // 浏览器 WebGL 上下文数量有限，detached canvas 不主动丢上下文会一直占着名额直至黑屏
@@ -178,22 +245,32 @@ export async function mountGltfViewer(canvas, url, fileName) {
   return () => {
     if (disposed) return;
     disposed = true;
+    canvas.removeEventListener('wheel', wheel);
+    gestures.dispose();
     disposeControls();
+    reset?.removeEventListener('click', resetDrawing);
     observer.disconnect();
     pointControl?.removeEventListener('input', pointChange);
-    const geometries = new Set(), allMaterials = new Set(), textures = new Set();
-    model.traverse(object => {
-      if (object.geometry) geometries.add(object.geometry);
-      for (const material of [object.material].flat()) if (material) {
-        allMaterials.add(material);
-        for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
-      }
-    });
-    geometries.forEach(item => item.dispose()); textures.forEach(item => item.dispose()); allMaterials.forEach(item => item.dispose());
-    for (const url of model.userData.previewObjectURLs || []) URL.revokeObjectURL(url);
+    picker?.removeEventListener('change',changeLayout);
+    if(picker) picker.parentElement.hidden=true;
+    notice.remove();
+    releaseObjects(model);
     environment.dispose();
     pmrem.dispose();
     renderer.dispose();
     renderer.forceContextLoss();
   };
+}
+
+function releaseObjects(objectRoot) {
+  const geometries = new Set(), allMaterials = new Set(), textures = new Set();
+  objectRoot.traverse(object => {
+    if (object.geometry) geometries.add(object.geometry);
+    for (const material of [object.material].flat()) if (material) {
+      allMaterials.add(material);
+      for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+    }
+  });
+  geometries.forEach(item => item.dispose()); textures.forEach(item => item.dispose()); allMaterials.forEach(item => item.dispose());
+  for (const url of objectRoot.userData.previewObjectURLs || []) URL.revokeObjectURL(url);
 }
