@@ -134,10 +134,27 @@ class WorkspaceService:
         return {"items": rows, "total": total, "limit": limit, "offset": offset}
 
     def set_visibility(self, project_id: int, all_members: bool) -> None:
-        self.database.execute(
-            """INSERT INTO project_nas_settings(project_id, all_members) VALUES (?, ?)
-               ON CONFLICT(project_id) DO UPDATE SET all_members=excluded.all_members""",
-            (project_id, int(all_members)),
+        with self.database.transaction() as connection:
+            if not all_members:
+                self._unassign_team_viewers(connection, project_id)
+            connection.execute(
+                """INSERT INTO project_nas_settings(project_id, all_members) VALUES (?, ?)
+                   ON CONFLICT(project_id) DO UPDATE SET all_members=excluded.all_members""",
+                (project_id, int(all_members)),
+            )
+
+    @staticmethod
+    def _unassign_team_viewers(connection, project_id: int) -> None:
+        # Called before switching off team access. Users with another access
+        # path keep their assignments. Editing unrelated NAS options is a no-op.
+        connection.execute(
+            """UPDATE assets SET assignee_id=NULL
+               WHERE project_id=:project AND assignee_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM project_nas_settings WHERE project_id=:project AND all_members=1)
+               AND EXISTS (SELECT 1 FROM users WHERE id=assets.assignee_id AND role='member')
+               AND NOT EXISTS (SELECT 1 FROM projects WHERE id=:project AND owner_id=assets.assignee_id)
+               AND NOT EXISTS (SELECT 1 FROM project_members WHERE project_id=:project AND user_id=assets.assignee_id)""",
+            {"project": project_id},
         )
 
     def nas_settings(self, project_id: int) -> dict[str, Any]:
@@ -151,6 +168,8 @@ class WorkspaceService:
     ) -> int:
         relocated = 0
         with self.database.transaction() as connection:
+            if not all_members:
+                self._unassign_team_viewers(connection, project_id)
             previous = connection.execute(
                 "SELECT library_id,directory FROM project_nas_settings WHERE project_id=?", (project_id,),
             ).fetchone()
@@ -356,13 +375,28 @@ class WorkspaceService:
         )
 
     def remove_member(self, project_id: int, user_id: int) -> None:
-        project = self.database.fetchone("SELECT owner_id FROM projects WHERE id = ?", (project_id,))
-        if project and project["owner_id"] == user_id:
-            raise ValueError("不能移除项目所有者")
-        self.database.execute(
-            "DELETE FROM project_members WHERE project_id = ? AND user_id = ?",
-            (project_id, user_id),
-        )
+        with self.database.transaction() as connection:
+            grant = connection.execute(
+                """SELECT p.owner_id, ns.all_members, u.role AS system_role
+                   FROM projects p LEFT JOIN project_nas_settings ns ON ns.project_id=p.id
+                   JOIN users u ON u.id=? WHERE p.id=?""",
+                (user_id, project_id),
+            ).fetchone()
+            if not grant:
+                return
+            if grant["owner_id"] == user_id:
+                raise ValueError("不能移除项目所有者")
+            removed = connection.execute(
+                "DELETE FROM project_members WHERE project_id = ? AND user_id = ?",
+                (project_id, user_id),
+            ).rowcount
+            # Preserve assignments when another access path remains. Do not change
+            # asset timestamps or the membership of date-based smart folders.
+            if removed and not grant["all_members"] and grant["system_role"] == "member":
+                connection.execute(
+                    "UPDATE assets SET assignee_id=NULL WHERE project_id=? AND assignee_id=?",
+                    (project_id, user_id),
+                )
 
     def list_folders(self, project_id: int) -> list[dict[str, Any]]:
         return self.database.fetchall(

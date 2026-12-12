@@ -183,6 +183,45 @@ class CloudProxyTests(unittest.TestCase):
                 self.assertEqual(self.store, {})
                 self.assertFalse(self.db.fetchall("SELECT * FROM cloud_cache_links"))
 
+    def test_repair_reuploads_one_protected_object_and_keeps_other_references(self):
+        first, second = [
+            self.ws.create_asset(self.project, self.good, None, title, None)["cover_version_id"]
+            for title in ("Original", "Other")
+        ]
+        share_id = self.share(file_watermark=True, watermark_text="Preview", watermark_resolution="480p")
+        self.assertEqual(self.prepare(share_id)["uploaded"], 2)
+        links = self.db.fetchall("SELECT * FROM cloud_cache_links ORDER BY object_key")
+        selected = self.db.fetchone("SELECT object_key FROM cloud_cache_objects WHERE version_id=?", (first,))["object_key"]
+        original = dict(self.store)
+        del self.store[selected]
+        self.cache.client.put_object.reset_mock()
+        result = self.cache.prepare(share_id, lambda *_: None, lambda: False, "first", repair_version=first)
+        self.assertEqual(result, {"uploaded": 1, "ready": 1, "missing": 0})
+        writes = [call.kwargs["Key"] for call in self.cache.client.put_object.call_args_list]
+        self.assertEqual([key for key in writes if key.endswith(".mp4")], [selected])
+        self.assertEqual(self.store, original)
+        self.assertEqual(len(self.db.fetchall("SELECT * FROM cloud_cache_objects")), 2)
+        self.assertEqual(self.db.fetchone("SELECT * FROM cloud_cache_links WHERE object_key<>?", (selected,)),
+                         next(item for item in links if item["object_key"] != selected))
+        self.assertEqual(self.cache.progress(share_id)["ready"], 2)
+        self.assertEqual(self.source.read_bytes(), self.video)
+
+    def test_repair_rechecks_scope_and_total_quota_before_writing(self):
+        folder = self.ws.create_folder(self.project, "Review", None)["id"]
+        a, b = [self.ws.create_asset(self.project, self.good, folder, title, None) for title in ("A", "B")]
+        share_id = self.share(scope="folder", folder_id=folder)
+        self.prepare(share_id)
+        quota = self.db.fetchone("SELECT sum(size) AS bytes FROM cloud_cache_objects")["bytes"] - 1
+        self.cache.client.put_object.reset_mock()
+        with patch("app.services.share_cloud_cache.MAX_SHARE_BYTES", quota), self.assertRaises(ValueError):
+            self.cache.prepare(share_id, lambda *_: None, lambda: False, "first", a["cover_version_id"])
+        self.ws.update_asset(a["id"], {"folder_id": None}, partial=True)
+        with self.assertRaises(ValueError):
+            self.cache.prepare(share_id, lambda *_: None, lambda: False, "first", a["cover_version_id"])
+        with self.assertRaises(ValueError):
+            self.cache.prepare(share_id, lambda *_: None, lambda: False, "old", b["cover_version_id"])
+        self.cache.client.put_object.assert_not_called()
+
     def test_bad_video_does_not_block_the_other_delivery(self):
         good = self.ws.create_asset(self.project, self.good, None, "Valid", None)
         bad = self.ws.create_asset(self.project, self.bad, None, "Bad", None)

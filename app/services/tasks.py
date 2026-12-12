@@ -172,7 +172,7 @@ class TaskManager:
         if task_type == "editing_proxy":
             return task_type, payload.get("version_id"), payload.get("profile"), payload.get("revision")
         if task_type == "share_cloud_cache":
-            return task_type, payload.get("share_id"), payload.get("revision", "")
+            return task_type, payload.get("share_id"), payload.get("revision", ""), payload.get("repair_version")
         if task_type == "project_colors":
             return task_type, payload.get("project_id"), bool(payload.get("retry")), payload.get("library_id"), payload.get("kind", "")
         if task_type == "project_nas_sync":
@@ -391,6 +391,7 @@ class TaskManager:
                         lambda value, text: self.database.update_task(task_id, value, text),
                         lambda: self.database.is_task_cancelled(task_id),
                         str(task["payload"].get("revision") or ""),
+                        task["payload"].get("repair_version"),
                     )
                     message = f"云缓存已准备 {result['ready']} 个视频"
                     if result["missing"]:

@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -144,6 +144,57 @@ class CloudProgressTests(unittest.TestCase):
         legacy = self.share(cloud_revision="")
         self.db.create_task("share_cloud_cache", {"share_id": legacy})
         self.assertEqual(self.report()["status"], "queued")
+
+    def test_remote_metadata_check_requires_manager_and_never_returns_storage_identifiers(self):
+        from botocore.exceptions import ClientError
+        link = self.share()
+        derivative = self.cached(link, self.version)
+        self.cache.client = Mock()
+        row = self.client.get(self.path + "?details=true").json()["videos"][0]
+        self.assertEqual(row, {"version_id": self.version, "version_number": 1, "title": "Camera", "state": "registered"})
+        self.cache.client.head_object.assert_not_called()
+        self.actor.update(role="member", user_id=self.member)
+        url = f"{self.path}/versions/{self.version}"
+        self.assertEqual(self.client.get(self.path + "?verify=true").status_code, 404)
+        self.assertEqual(self.client.post(url).status_code, 404)
+        self.ws.set_member(self.project, self.member, "editor")
+        self.assertEqual(self.client.get(self.path + "?verify=true").status_code, 403)
+        self.assertEqual(self.client.post(url).status_code, 403)
+        self.cache.client.head_object.assert_not_called()
+        self.actor.update(role="owner", user_id=self.owner)
+        for metadata, expected in [
+            ({"ContentLength": derivative.stat().st_size}, "verified"),
+            ({"ContentLength": derivative.stat().st_size + 1}, "mismatch"),
+            (ClientError({"ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject"), "missing"),
+            (RuntimeError("PRIVATE https://storage.invalid"), "unknown"),
+        ]:
+            self.cache.client.head_object.side_effect = [metadata]
+            response = self.client.get(self.path + "?verify=true")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["videos"][0]["state"], expected)
+            self.assertEqual(response.json()["ready"], int(expected == "verified"))
+            self.assertNotIn("PRIVATE", response.text)
+            self.assertNotIn("http", response.text)
+        self.cache.client.get_object.assert_not_called()
+        self.cache.client.put_object.assert_not_called()
+
+    def test_repair_request_is_bound_to_the_shared_version_and_revision(self):
+        from app import main
+        from app.services.tasks import TaskManager
+        newer = self.ws.add_version(self.asset["id"], self.video, "Current", "", self.owner)
+        link = self.share(self.asset["id"], version_id=self.version)
+        main.state.tasks.submit_unique = submit = AsyncMock(return_value=(91, False))
+        self.assertEqual(self.client.post(f"{self.path}/versions/{newer['id']}").status_code, 404)
+        submit.assert_not_called()
+        response = self.client.post(f"{self.path}/versions/{self.version}")
+        self.assertEqual(response.status_code, 202, response.text)
+        task_type, payload = submit.await_args.args
+        self.assertEqual(payload, {"share_id": link, "revision": "current", "repair_version": self.version})
+        self.assertNotEqual(TaskManager._dedupe_scope(task_type, payload),
+                            TaskManager._dedupe_scope(task_type, {**payload, "repair_version": None}))
+        self.ws.set_share_enabled(link, False)
+        self.assertEqual(self.client.post(f"{self.path}/versions/{self.version}").status_code, 409)
+        submit.assert_awaited_once()
 
     def test_live_folder_counts_only_deliverable_videos_and_limits_asset_scope(self):
         folder = self.ws.create_folder(self.project, "Public", None)["id"]

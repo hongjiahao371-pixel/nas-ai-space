@@ -257,6 +257,15 @@ function closeModal(modal) {
     lookPickerSession = null;
   }
   if (modal.id === 'watermarkModal') stopDeliveryProgress($('#deliveryWatermarkProgress'));
+  if (modal.id === 'cloudInventoryModal') {
+    clearTimeout(inventory.timer);
+    inventory.request++;
+  }
+  if (modal.id === 'projectTagManager') {
+    clearTimeout(tagManager.timer);
+    tagManager.request++;
+    tagManager.project = null;
+  }
   if (modal.id === 'shareCloudModal') {
     cloudEditorSession++;
     stopDeliveryProgress($('#deliveryCloudProgress'));
@@ -573,6 +582,7 @@ async function copyWorkspaceLink(target) {
 function focusReviewComment(comment) {
   if (!comment) return;
   $('#reviewCommentStatus').value = 'all';
+  $('#reviewCommentScope').value = 'all';
   $('[data-review-tab="comments"]').click();
   renderReviewComments();
   const article = $(`[data-review-comment="${comment.id}"]`);
@@ -2765,6 +2775,7 @@ async function loadProjectMemberManagement(offset = 0) {
   }
 }
 
+const teamAccessWarning = '仅通过全员可见获得权限的成员将无法访问此项目。他们负责的素材会改为未分配。';
 $('#projectVisibilityButton').addEventListener('click', async event => {
   const button = event.currentTarget;
   const modal = $('#projectMemberModal');
@@ -2774,7 +2785,7 @@ $('#projectVisibilityButton').addEventListener('click', async event => {
   try {
     if (!await confirmDialog({
       title: allMembers ? '让所有成员查看项目？' : '收回全员查看权限？',
-      body: allMembers ? '全部已登录账号都可查看此项目的素材。' : '仅通过全员可见获得权限的成员将无法访问此项目。',
+      body: allMembers ? '全部已登录账号都可查看此项目的素材。' : teamAccessWarning,
       confirmText: allMembers ? '允许查看' : '收回权限',
     })) return;
     await api(`/api/projects/${projectId}/visibility`, {method:'PUT', body:JSON.stringify({all_members:allMembers})});
@@ -2920,6 +2931,7 @@ async function loadProjectWorkspace(projectId, quiet = false) {
     $('#createProjectFolder').hidden = !canEdit;
     $('#projectMembersButton').hidden = !canManage;
     $('#projectStatusesButton').hidden = !canManage;
+    $('#manageProjectTags').hidden = !canManage;
     $('#projectNasButton').hidden = !isAdmin();
     $('#projectNasSync').hidden = !canEdit || !details.nas?.bound;
     $('#projectNasSync').textContent = details.nas?.online ? '同步目录' : 'NAS 目录离线';
@@ -3028,6 +3040,9 @@ projectNasForm.addEventListener('submit', async event => {
     const fields = projectNasForm.elements;
     if (fields.all_members.checked && !state.projectDetails.nas.all_members && !await openDialog({
       title: '让所有成员查看项目？', body:'当前 NAS AI Space 的全部登录账号都可查看项目已收录的素材。', confirmText:'允许查看',
+    })) return;
+    if (!fields.all_members.checked && state.projectDetails.nas.all_members && !await confirmDialog({
+      title: '收回全员查看权限？', body: teamAccessWarning, confirmText: '收回权限',
     })) return;
     const data = await api(`/api/projects/${project}/nas`, {method:'PUT', body:JSON.stringify({
       directory:fields.directory.value, all_members:fields.all_members.checked, exclude_ai:fields.exclude_ai.checked,
@@ -3154,6 +3169,136 @@ function projectTagInput(value) {
   }
   return tags;
 }
+
+const tagManager = { project: null, offset: 0, limit: 30, request: 0, timer: null };
+async function loadManagedTags(offset = 0) {
+  clearTimeout(tagManager.timer);
+  const project = tagManager.project;
+  if (!project || project !== state.currentProjectId) return;
+  const request = ++tagManager.request;
+  const list = $('#projectTagList'), status = $('#projectTagStatus');
+  const prev = $('#projectTagPrev'), next = $('#projectTagNext');
+  const params = new URLSearchParams({
+    state: $('#projectTagState').value, q: $('#projectTagSearch').value.trim(), offset, limit: tagManager.limit,
+  });
+  prev.disabled = next.disabled = true;
+  status.textContent = '正在读取标签…';
+  list.replaceChildren();
+  try {
+    const {items, total, counts} = await api(`/api/projects/${project}/tags?${params}`);
+    if (request !== tagManager.request || project !== state.currentProjectId) return;
+    if (offset > 0 && offset >= total) {
+      return loadManagedTags(Math.floor(Math.max(0, total - 1) / tagManager.limit) * tagManager.limit);
+    }
+    tagManager.offset = offset;
+    $('#projectTagCounts').textContent = `共 ${fmtCount(counts.total)} 个标签 · ${fmtCount(counts.unused)} 个未使用`;
+    list.innerHTML = items.map(({name, assets, folders}) => `
+      <article data-project-tag-row="${esc(name)}">
+        <div><b>${esc(name)}</b><small>${assets || folders ? `${fmtCount(assets)} 个素材 · ${fmtCount(folders)} 个智能文件夹` : '未使用'}</small></div>
+        <div class="tag-actions">
+          <button class="secondary" data-tag-rename>重命名</button>
+          <button class="secondary" data-tag-merge ${folders ? 'disabled title="智能文件夹正在使用该标签"' : ''}>合并</button>
+          ${assets || folders ? '' : '<button class="secondary" data-tag-delete>删除</button>'}
+        </div>
+      </article>`).join('');
+    list.scrollTop = 0;
+    status.textContent = total ? `第 ${offset+1}–${offset+items.length} 项，共 ${fmtCount(total)} 项` : '没有符合条件的标签';
+    prev.disabled = !offset;
+    next.disabled = offset + items.length >= total;
+  } catch (error) {
+    if (request === tagManager.request) status.textContent = error.message;
+  }
+}
+
+function syncProjectTagFilter({matches, target}) {
+  if (!matches?.length) return;
+  const update = tags => [...new Set(tags.map(tag => matches.includes(tag) ? target : tag))];
+  const filters = state.projectAssetFilters;
+  const selected = filters.getAll('tag');
+  if (selected.some(tag => matches.includes(tag))) {
+    filters.delete('tag');
+    for (const tag of update(selected)) filters.append('tag', tag);
+  }
+  const field = $('#projectAssetSearch').elements.tags;
+  const typed = field.value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean);
+  if (typed.some(tag => matches.includes(tag))) field.value = update(typed).join(', ');
+}
+
+$('#manageProjectTags').onclick = () => {
+  tagManager.project = state.currentProjectId;
+  $('#projectTagState').value = 'all';
+  $('#projectTagSearch').value = '';
+  $('#projectTagCounts').textContent = state.currentProject.name;
+  openModal($('#projectTagManager'));
+  loadManagedTags();
+  $('#projectTagSearch').focus();
+};
+$('#projectTagSearch').oninput = () => {
+  tagManager.request++;
+  clearTimeout(tagManager.timer);
+  // A pending search must not detach a row after its confirmation opens.
+  $('#projectTagList').replaceChildren();
+  $('#projectTagStatus').textContent = '正在读取标签…';
+  $('#projectTagPrev').disabled = $('#projectTagNext').disabled = true;
+  tagManager.timer = setTimeout(() => loadManagedTags(), 220);
+};
+$('#projectTagSearch').onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing) loadManagedTags();
+};
+$('#projectTagState').onchange = () => loadManagedTags();
+$('#refreshProjectTags').onclick = () => loadManagedTags(tagManager.offset);
+$('#projectTagPrev').onclick = () => loadManagedTags(Math.max(0, tagManager.offset - tagManager.limit));
+$('#projectTagNext').onclick = () => loadManagedTags(tagManager.offset + tagManager.limit);
+$('#projectTagList').onclick = async event => {
+  const button = event.target.closest('button');
+  const row = button?.closest('[data-project-tag-row]');
+  const project = tagManager.project;
+  if (!row || button.disabled || project !== state.currentProjectId) return;
+  const name = row.dataset.projectTagRow;
+  const action = button.hasAttribute('data-tag-rename') ? 'rename' : button.hasAttribute('data-tag-merge') ? 'merge' : 'delete';
+  let target;
+  if (action === 'delete') {
+    if (!await confirmDialog({title: '删除未使用的标签？', body: `将从本项目删除「${name}」。`, danger: true, confirmText: '删除'})) return;
+  } else {
+    const merge = action === 'merge';
+    target = await promptDialog({
+      title: merge ? `将「${name}」合并到其他标签` : '重命名标签',
+      body: merge ? '请输入本项目中已有的标签名称。' : '会同步更新引用此标签的素材和智能文件夹。',
+      label: merge ? '合并到' : '新名称', value: merge ? '' : name, confirmText: merge ? '下一步' : '重命名',
+    });
+    if (target === null) return;
+    target = target.trim().replace(/\s+/g, ' ');
+    if (!target || [...target].length > 40 || /[,，]/.test(target)) {
+      $('#projectTagStatus').textContent = '请填写 1–40 个字符，不能包含逗号';
+      return;
+    }
+    if (merge && !await confirmDialog({
+      title: '确认合并标签？', body: `将「${name}」全部替换为「${target}」并去重。合并后无法自动拆分。`,
+      danger: true, confirmText: '确认合并',
+    })) return;
+  }
+  if (!row.isConnected || project !== state.currentProjectId || project !== tagManager.project) return;
+  row.inert = true;
+  const request = tagManager.request;
+  try {
+    const draft = $('#projectAssetSearch').elements.tags.value.split(/[,，]/).map(tag => tag.trim());
+    const filter_tags = [...new Set([...state.projectAssetFilters.getAll('tag'), ...draft])]
+      .filter(tag => tag && [...tag].length <= 120).slice(0, 24);
+    const result = await api(`/api/projects/${project}/tags/manage`, {
+      method:'POST', body:JSON.stringify({action, name, target, filter_tags}),
+    });
+    if (project !== state.currentProjectId) return;
+    if (target) syncProjectTagFilter(result);
+    toast({rename:'标签已重命名', merge:'标签已合并', delete:'已删除未使用的标签'}[action]);
+    if (project === tagManager.project) loadManagedTags(tagManager.offset);
+    await loadProjectWorkspace(project, true);
+  } catch (error) {
+    if (request === tagManager.request) $('#projectTagStatus').textContent = error.message;
+    else toast(error.message, true);
+  } finally {
+    row.inert = false;
+  }
+};
 
 function restoreProjectCreator(id) {
   if (id == null || id === '') return;
@@ -3894,7 +4039,9 @@ function observeCloudProgress(shareId, panel = null) {
     panel.hidden = false;
     panel.innerHTML = `<div role="status">正在读取云缓存进度…</div>
       <progress aria-label="云缓存进度" max="1"></progress><div class="watermark-details"></div>
+      <div class="cloud-video-list"></div>
       <div class="watermark-tools"><button type="button" class="secondary" data-retry-cloud hidden>补齐云缓存</button>
+      <button type="button" class="secondary" data-verify-cloud hidden>核对云端</button>
       <button type="button" class="secondary" data-reload-cloud disabled>刷新进度</button></div>`;
   }
   const status = panel && $('[role=status]', panel);
@@ -3902,19 +4049,33 @@ function observeCloudProgress(shareId, panel = null) {
   const bar = panel && $('progress', panel);
   const retry = panel && $('[data-retry-cloud]', panel);
   const refresh = panel && $('[data-reload-cloud]', panel);
-  async function update(restart = false) {
+  const check = panel && $('[data-verify-cloud]', panel);
+  const videos = panel && $('.cloud-video-list', panel);
+  async function update(restart = false, versionId = null) {
     if (!current() || session.busy) return;
     session.busy = true;
     clearTimeout(session.timer);
-    if (panel) retry.disabled = refresh.disabled = true;
+    if (panel) {
+      check.disabled = retry.disabled = refresh.disabled = true;
+      $$('button', videos).forEach(el => { el.disabled = true; });
+    }
     try {
       if (restart) {
-        status.textContent = '正在安排云缓存任务…';
-        await api(path, {method: 'POST'});
+        status.textContent = versionId ? '正在安排单条视频重传…' : '正在安排云缓存任务…';
+        await api(versionId ? path + '/versions/' + versionId : path, {method: 'POST'});
+        session.verify = Boolean(versionId);
         if (!current()) return;
       }
-      const {quality, total, ready, active, status: state, progress} = await api(path);
+      const verify = session.verify && !session.active;
+      const query = panel ? '?details=true' + (verify ? '&verify=true' : '') : '';
+      const {quality, total, ready, active, status: state, progress, videos: items = []} = await api(path + query);
       if (!current()) return;
+      session.active = active;
+      if (session.verify && !active && !verify) {
+        session.timer = setTimeout(() => update(), 0);
+        return;
+      }
+      if (!active) session.verify = false;
       const complete = total > 0 && ready === total;
       const preparing = state === 'queued' ? '等待处理' : '准备中';
       const button = row();
@@ -3924,15 +4085,28 @@ function observeCloudProgress(shareId, panel = null) {
         button.textContent = `${quality} 云缓存 · ${active ? preparing : count}`;
       }
       if (panel) {
-        const title = active ? `云缓存${preparing}` : !total ? '暂无可缓存的视频' : complete ? '云缓存已就绪'
+        const title = active ? `云缓存${preparing}` : !total ? '暂无可缓存的视频' : verify && !complete ? '部分视频未通过核对'
+          : state === 'failed' && !verify ? '云缓存未完成' : complete ? '云缓存已就绪'
           : state === 'cancelled' ? '云缓存任务已取消' : state === 'failed' ? '云缓存未完成' : '部分视频尚未缓存';
         status.textContent = `${title} · ${quality} · ${ready} / ${total}`;
         bar.hidden = !total;
         bar.value = progress;
         details.textContent = active ? '客户可以先从 NAS 播放可用的视频。' : !total ? '请检查分享范围和交付版本。'
-          : complete ? '客户将优先从云端播放。' : '请检查原片、可用空间和对象存储设置后重试。';
-        retry.hidden = active || !total || complete;
+          : verify ? '已核对云端文件是否存在及大小。缺失或大小异常时，可单独重传。'
+          : state === 'failed' ? '上次任务失败。请检查原片、可用空间和对象存储设置后重试。'
+          : complete ? '根据本地记录显示。若播放异常，可核对云端文件或单独重传。' : '可补齐缺少的代理，或单独重传某个视频。';
+        retry.hidden = active || !items.some(item => item.state === 'absent');
         retry.textContent = state === 'failed' || state === 'cancelled' ? '重试云缓存' : '补齐云缓存';
+        check.hidden = active || !items.some(item => item.state !== 'absent');
+        const labels = {absent:'尚未缓存', registered:'已登记', verified:'大小一致', missing:'云端缺失',
+          mismatch:'大小异常', unknown:'无法核对，请检查存储权限或网络'};
+        const scroll = videos.scrollTop;
+        videos.innerHTML = items.map(item => `<div class="cloud-video-row" data-cloud-video="${Number(item.version_id)}"
+          ${['missing','mismatch','unknown'].includes(item.state) ? 'data-issue' : ''}>
+          <div><b>${esc(item.title)}</b><small>V${Number(item.version_number)} · ${esc(labels[item.state])}</small></div>
+          <button type="button" class="secondary" data-repair-cloud-version="${Number(item.version_id)}"
+            ${active ? 'disabled' : ''}>${item.state === 'absent' ? '上传' : '重传'}</button></div>`).join('');
+        videos.scrollTop = scroll;
       }
       if (active) session.timer = setTimeout(() => update(), 2000);
     } catch (error) {
@@ -3940,16 +4114,26 @@ function observeCloudProgress(shareId, panel = null) {
       if (panel) {
         status.textContent = error.message;
         details.textContent = '';
-        bar.hidden = retry.hidden = true;
+        videos.replaceChildren();
+        bar.hidden = retry.hidden = check.hidden = true;
       } else target.textContent = '云缓存 · 点击查看进度';
     } finally {
       session.busy = false;
-      if (panel) retry.disabled = refresh.disabled = false;
+      if (panel) check.disabled = retry.disabled = refresh.disabled = false;
     }
   }
   if (panel) {
+    check.onclick = () => {
+      session.verify = true;
+      status.textContent = '正在核对云端文件…';
+      update();
+    };
+    videos.onclick = event => {
+      const button = event.target.closest('[data-repair-cloud-version]');
+      if (button && !button.disabled) update(true, button.dataset.repairCloudVersion);
+    };
     retry.onclick = () => update(true);
-    refresh.onclick = () => update();
+    refresh.onclick = () => { session.verify = false; update(); };
   }
   return update();
 }
@@ -3979,6 +4163,99 @@ async function loadDeliveries() {
     }
   } catch (error) { toast(error.message, true); }
 }
+
+const inventory = {offset: 0, limit: 20, request: 0, timer: null};
+
+async function loadCloudInventory(offset = 0) {
+  clearTimeout(inventory.timer);
+  const request = ++inventory.request;
+  const list = $('#cloudInventoryList');
+  const status = $('#cloudInventoryStatus');
+  const prev = $('#cloudInventoryPrev');
+  const next = $('#cloudInventoryNext');
+  prev.disabled = next.disabled = true;
+  status.textContent = '正在读取缓存明细…';
+  const params = new URLSearchParams({
+    q: $('#cloudInventorySearch').value.trim(), state: $('#cloudInventoryState').value,
+    limit: inventory.limit, offset,
+  });
+  try {
+    const {items, total, counts} = await api('/api/settings/cloud-cache/objects?' + params);
+    if (request !== inventory.request) return;
+    if (offset && !items.length) {
+      return loadCloudInventory(Math.max(0, Math.ceil(total / inventory.limit) - 1) * inventory.limit);
+    }
+    inventory.offset = offset;
+    $('#cloudInventoryCounts').innerHTML = `<span>登记容量<strong>${fmtBytes(counts.bytes)}</strong></span>
+      <span>使用中<strong>${fmtCount(counts.active)} 个</strong></span>
+      <span>闲置 ${fmtCount(counts.idle)} 个<strong>${fmtBytes(counts.idle_bytes)}</strong></span>`;
+    list.innerHTML = items.map(item => {
+      const idle = item.state === 'idle';
+      const time = idle ? item.idle_at : item.expires_at;
+      const date = time && Number.isFinite(Date.parse(time)) ? fmtDate(time) : '';
+      const usage = item.state === 'active' ? `${fmtCount(item.references)} 个链接` : '处理中';
+      const when = idle ? date ? date + ' 起闲置' : '没有有效引用' : date ? date + ' 到期' : '等待更新';
+      return `<article data-cache-row="${esc(item.id)}">
+        <div><b>${esc(item.title || '已移除的素材')}</b>
+        <small>${esc(item.project || '项目已移除')} · ${item.version_number ? 'V' + Number(item.version_number) + ' · ' : ''}${esc(item.quality)}</small></div>
+        <div><b>${fmtBytes(item.size)}</b><small>${esc(when)}</small></div>
+        ${idle ? '<button type="button" class="danger" data-remove-cache>清理闲置</button>' : `<span class="cache-usage">${usage}</span>`}
+      </article>`;
+    }).join('');
+    list.scrollTop = 0;
+    status.textContent = total ? `第 ${offset + 1}–${offset + items.length} 项，共 ${fmtCount(total)} 项` : '没有符合条件的缓存副本';
+    prev.disabled = offset === 0;
+    next.disabled = offset + items.length >= total;
+  } catch (error) {
+    if (request !== inventory.request) return;
+    list.replaceChildren();
+    status.textContent = error.message;
+  }
+}
+
+$('#openCloudInventory').onclick = () => {
+  $('#cloudInventoryState').value = 'all';
+  $('#cloudInventorySearch').value = '';
+  $('#cloudInventoryCounts').replaceChildren();
+  $('#cloudInventoryList').replaceChildren();
+  openModal($('#cloudInventoryModal'));
+  loadCloudInventory();
+};
+$('#cloudInventorySearch').oninput = () => {
+  inventory.request++;
+  clearTimeout(inventory.timer);
+  $('#cloudInventoryList').replaceChildren();
+  $('#cloudInventoryStatus').textContent = '正在读取缓存明细…';
+  $('#cloudInventoryPrev').disabled = $('#cloudInventoryNext').disabled = true;
+  inventory.timer = setTimeout(() => loadCloudInventory(), 240);
+};
+$('#cloudInventorySearch').onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing) loadCloudInventory();
+};
+$('#cloudInventoryState').onchange = () => loadCloudInventory();
+$('#refreshCloudInventory').onclick = () => loadCloudInventory(inventory.offset);
+$('#cloudInventoryPrev').onclick = () => loadCloudInventory(Math.max(0, inventory.offset - inventory.limit));
+$('#cloudInventoryNext').onclick = () => loadCloudInventory(inventory.offset + inventory.limit);
+$('#cloudInventoryList').onclick = async event => {
+  const button = event.target.closest('[data-remove-cache]');
+  if (!button || button.disabled) return;
+  const row = button.closest('[data-cache-row]');
+  const confirmed = await confirmDialog({
+    title: '清理这个闲置副本？', danger: true, confirmText: '清理副本',
+    body: `将删除「${$('b', row).textContent}」的云端副本，保留 NAS 原片和本地代理。清理前会再次检查有没有链接在使用它。`,
+  });
+  if (!confirmed || !row.isConnected) return;
+  button.disabled = true;
+  try {
+    await api('/api/settings/cloud-cache/objects/' + encodeURIComponent(row.dataset.cacheRow), {method: 'DELETE'});
+    toast('已清理闲置副本');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    if ($('#cloudInventoryModal').classList.contains('open')) loadCloudInventory(inventory.offset);
+    loadCloudRetention();
+  }
+};
 
 async function loadCloudRetention() {
   const summary = $('#cloudCacheSummary');
@@ -4157,10 +4434,9 @@ function renderDrawingLayer(stage, comments, drafts = []) {
   if (layer.drawingMarkup !== markup) { layer.drawingMarkup = markup; layer.innerHTML = markup; }
 }
 
-function renderAnnotations() {
+function renderAnnotations(threads) {
   if (!state.currentAsset) return;
-  renderDrawingLayer($('#reviewCanvas'), state.currentAsset.comments.filter(item => item.version_id == null ||
-    Number(item.version_id) === Number(state.currentVersionId)), state.annotationStrokes);
+  renderDrawingLayer($('#reviewCanvas'), threads || filteredReviewThreads(), state.annotationStrokes);
 }
 
 function commentAttachmentHtml(file, allowOriginal) {
@@ -4425,12 +4701,16 @@ async function finishCommentUploads(comment, files, scope) {
   catch { listUnavailable = true; }
   if (attachmentScope() !== scope) return;
   const failed = queued.filter(item => pendingAttachments.has(item.key)).length;
-  if (failed && !state.publicMode && state.currentAsset?.id === comment.asset_id &&
-      state.currentVersionId === comment.version_id && !$('#reviewComments [data-review-comment="' + comment.id + '"]')) {
+  const filteredOut = !state.publicMode && state.currentAsset?.id === comment.asset_id &&
+    (comment.version_id == null || state.currentVersionId === comment.version_id) &&
+    !$('#reviewComments [data-review-comment="' + comment.id + '"]');
+  if (failed && filteredOut) {
     $('#reviewCommentStatus').value = 'all';
+    $('#reviewCommentScope').value = 'all';
     renderReviewComments();
   }
   if (failed) toast(`意见已发布，${failed} 个附件可在原意见下补传`, true);
+  else if (filteredOut && !listUnavailable) toast('意见已发布，当前筛选条件下不显示');
   else toast(listUnavailable ? '意见已发布，评论列表暂时无法刷新' : '审阅意见已发布', listUnavailable);
 }
 
@@ -4492,8 +4772,9 @@ function renderCommentPins(stage, items, draft = null) {
 
 function renderReviewPins() {
   if (!state.currentAsset) return;
-  renderCommentPins($('#reviewCanvas'), commentThreads(state.currentAsset.comments, state.currentVersionId), state.reviewAnchor);
-  renderAnnotations();
+  const threads = filteredReviewThreads();
+  renderCommentPins($('#reviewCanvas'), threads, state.reviewAnchor);
+  renderAnnotations(threads);
 }
 
 function setReviewDrawingMode(active) {
@@ -4531,17 +4812,23 @@ function setReviewReply(comment = null) {
   }
 }
 
+function filteredReviewThreads() {
+  const status = $('#reviewCommentStatus').value;
+  const scope = $('#reviewCommentScope').value;
+  return commentThreads(state.currentAsset.comments, state.currentVersionId).filter(item =>
+    (scope === 'all' || item.visibility === scope) &&
+    (status === 'all' || Boolean(item.resolved) === (status === 'resolved')));
+}
+
 function renderReviewComments() {
   if (!state.currentAsset) return;
   confirmUploadedFiles(state.currentAsset.comments, attachmentScope());
-  const status = $('#reviewCommentStatus').value;
   const sort = $('#reviewCommentSort').value;
-  const threads = commentThreads(state.currentAsset.comments, state.currentVersionId)
-    .filter(item => status === 'all' || Boolean(item.resolved) === (status === 'resolved'));
+  const threads = filteredReviewThreads();
   threads.sort((left, right) => {
-    if (sort === 'newest') return right.id - left.id;
-    if (sort === 'oldest') return left.id - right.id;
-    return (left.time_start ?? -1) - (right.time_start ?? -1) || left.id - right.id;
+    if (sort === 'time') return (left.time_start ?? -1) - (right.time_start ?? -1) || left.id - right.id;
+    const order = left.created_at === right.created_at ? left.id - right.id : left.created_at < right.created_at ? -1 : 1;
+    return sort === 'newest' ? -order : order;
   });
   const manager = ['owner', 'manager'].includes(state.currentAsset.access_role);
   const canComment = manager || ['editor', 'reviewer'].includes(state.currentAsset.access_role);
@@ -4564,7 +4851,6 @@ function renderReviewComments() {
   };
   $('#reviewComments').innerHTML = threads.length ? threads.map(item => itemMarkup(item)).join('')
     : '<div class="empty-state compact"><b>暂无符合条件的审阅意见</b></div>';
-  renderAnnotations();
   renderReviewPins();
 }
 
@@ -4573,15 +4859,14 @@ function openReviewExport(filtered = false) {
   state.reviewExportTarget = filtered ? {
     project: state.currentAsset.project_id, asset: state.currentAsset.id, version: state.currentVersionId,
   } : null;
+  fields.scope.value = filtered ? $('#reviewCommentScope').value : 'all';
   fields.status.value = filtered ? $('#reviewCommentStatus').value : 'all';
   fields.sort.value = filtered ? $('#reviewCommentSort').value : 'time';
   $('#reviewExportContext').hidden = !filtered;
   fields.media_folder.value = '';
   fields.timeline_origin.value = 'manual';
   updateReviewExportFields();
-  $('#reviewPromptText').hidden = true;
-  $('#reviewPromptText').value = '';
-  $('#reviewPromptStatus').textContent = '';
+  resetReviewPrompt();
   openModal($('#reviewExportModal'));
 }
 
@@ -4740,6 +5025,8 @@ async function loadReviewVersion(versionId, seekTime = null) {
   // 切换版本 / 素材前先释放上一个 3D 查看器的 WebGL 上下文
   disposeReviewViewer();
   $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在安全读取素材…</div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg><div class="comment-pin-layer" hidden></div><span class="review-watermark" id="reviewWatermark" hidden></span>';
+  // Keep the selected version, visible comments and export target in sync even while the preview loads.
+  if (versionChanged) renderReviewComments();
   try {
     const variant = state.lookPreviewEnabled && version.look_path ? 'look' : 'best';
     const ticket = await api(`/api/asset-versions/${version.id}/ticket?variant=${variant}&include_document_preview=true&auto_prepare=true`, { method: 'POST' });
@@ -4816,7 +5103,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     $('#reviewCanvas').innerHTML = `<div class="empty-state"><b>素材暂时无法预览</b><p>${esc(error.message)}</p></div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>`;
   }
   if (!current()) return;
-  renderReviewComments();
+  if (!versionChanged) renderReviewComments();
 }
 
 function renderLookToggle(version) {
@@ -5114,6 +5401,10 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
     detailForm.elements.status.innerHTML = '<option value="">无状态</option>' + asset.statuses.map(item => `<option value="${esc(item.key)}">${esc(item.name)}</option>`).join('');
     detailForm.elements.status.value = asset.status;
     detailForm.elements.assignee_id.innerHTML = '<option value="">未分配</option>' + asset.members.map(item => `<option value="${item.id}">${esc(item.display_name)} · ${esc(projectRoleLabel(item.role))}</option>`).join('');
+    // A team-wide project can retain an assignee whose explicit role was removed.
+    if (asset.assignee_id && !asset.members.some(item => item.id === asset.assignee_id)) {
+      detailForm.elements.assignee_id.add(new Option(asset.assignee_name || '现有负责人', String(asset.assignee_id)));
+    }
     detailForm.elements.assignee_id.value = asset.assignee_id || '';
     fillFolderSelect('#assetDetailForm [name=folder_id]', state.projectDetails?.folders || [], asset.folder_id);
     const canEdit = ['owner', 'manager', 'editor'].includes(asset.access_role);
@@ -7125,7 +7416,7 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#projectMemberNext')) return loadProjectMemberManagement(Number($('#projectMemberModal').dataset.offset) + 100);
   const removeMember = event.target.closest('[data-remove-project-member]');
   if (removeMember) {
-    if (!(await confirmDialog({ title: '移除项目成员', body: $('#projectMemberModal').dataset.allMembers === 'true' ? '移除该用户的单独授权？项目仍为全员可见，该用户仍可查看。' : '从当前项目移除该成员？', danger: true, confirmText: '移除' }))) return;
+    if (!(await confirmDialog({ title: '移除项目成员', body: $('#projectMemberModal').dataset.allMembers === 'true' ? '移除该用户的单独授权？项目仍为全员可见，该用户仍可查看。' : '从当前项目移除该成员？如果该成员失去访问权，其负责的素材将改为未分配。', danger: true, confirmText: '移除' }))) return;
     try {
       await api(`/api/projects/${state.currentProjectId}/members/${removeMember.dataset.removeProjectMember}`, { method: 'DELETE' });
       await loadProjectWorkspace(state.currentProjectId);
@@ -7292,8 +7583,6 @@ document.addEventListener('click', async event => {
     if (layer) layer.highlightedComment = id;
     renderReviewPins();
     if (pin) {
-      const filter = $('#reviewCommentStatus');
-      if (filter.value !== 'all') { filter.value = 'all'; renderReviewComments(); }
       $(`[data-review-comment="${id}"]`)?.scrollIntoView({block: 'nearest'});
     }
     return;
@@ -8383,6 +8672,7 @@ async function applyProjectAssetChanges(changes) {
 }
 
 $('#reviewCommentStatus').addEventListener('change', renderReviewComments);
+$('#reviewCommentScope').addEventListener('change', renderReviewComments);
 $('#reviewCommentSort').addEventListener('change', renderReviewComments);
 
 $('#reviewVersionSelect').addEventListener('change', event => loadReviewVersion(Number(event.currentTarget.value)));
@@ -8957,6 +9247,16 @@ $('#publicAssets').addEventListener('submit', async event => {
 });
 
 const reviewExportForm = $('#reviewExportForm');
+let reviewPromptRevision = 0;
+function resetReviewPrompt() {
+  reviewPromptRevision += 1;
+  $('#reviewPromptText').hidden = true;
+  $('#reviewPromptText').value = '';
+  $('#reviewPromptStatus').textContent = '';
+}
+for (const key of ['scope', 'status', 'sort']) {
+  reviewExportForm.elements[key].addEventListener('change', resetReviewPrompt);
+}
 function updateReviewExportFields() {
   const fields = reviewExportForm.elements;
   const format = fields.format.value;
@@ -8980,6 +9280,8 @@ reviewExportForm.elements.format.addEventListener('change', updateReviewExportFi
 reviewExportForm.elements.timeline_origin.addEventListener('change', updateReviewExportFields);
 async function exportReview(copyPrompt = false) {
   const fields = reviewExportForm.elements;
+  const revision = reviewPromptRevision;
+  const currentPrompt = () => revision === reviewPromptRevision && $('#reviewExportModal').classList.contains('open');
   const project = state.reviewExportTarget?.project || state.currentProjectId;
   if (!project) return;
   const format = copyPrompt ? 'prompt' : fields.format.value;
@@ -9011,14 +9313,18 @@ async function exportReview(copyPrompt = false) {
       throw new Error(typeof body.detail === 'string' ? body.detail : '审阅导出失败');
     }
     if (copyPrompt) {
+      const text = await response.text();
+      if (!currentPrompt()) return;
       const input = $('#reviewPromptText');
-      input.value = await response.text();input.hidden = false;
+      input.value = text;input.hidden = false;
       let copied = false;
       try { await navigator.clipboard.writeText(input.value);copied = true; }
       catch {
+        if (!currentPrompt()) return;
         input.focus();input.select();
         try { copied = document.execCommand('copy'); } catch { copied = false; }
       }
+      if (!currentPrompt()) return;
       $('#reviewPromptStatus').textContent = copied ? '已复制当前筛选的修改提示词。发送前可在下方核对。' : '请选中下方内容，按复制快捷键复制。';
       return;
     }
@@ -9036,6 +9342,7 @@ async function exportReview(copyPrompt = false) {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     closeModal($('#reviewExportModal'));
   } catch (error) {
+    if (copyPrompt && !currentPrompt()) return;
     if (copyPrompt) $('#reviewPromptStatus').textContent = error.message;
     toast(error.message, true);
   }
