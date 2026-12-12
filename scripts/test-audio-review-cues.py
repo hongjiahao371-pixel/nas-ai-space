@@ -26,7 +26,7 @@ from playwright.sync_api import expect, sync_playwright
 
 
 @contextmanager
-def private_app(work):
+def private_app(work, *, extra_env=None):
     root = Path(__file__).resolve().parents[1]
     lib = work / "library"
     lib.mkdir()
@@ -63,6 +63,8 @@ def private_app(work):
             NO_PROXY="*",
             no_proxy="*",
         )
+        if extra_env:
+            env.update(extra_env)
         with (work / "server.log").open("wb") as log:
             proc = subprocess.Popen(
                 [

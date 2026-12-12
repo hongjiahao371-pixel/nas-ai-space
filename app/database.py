@@ -996,6 +996,15 @@ class Database:
             }.items():
                 if column not in task_columns:
                     connection.execute(statement)
+            # Legacy task histories may contain invalid JSON. Index only usable
+            # cloud jobs, so polling one link never scans unrelated tasks.
+            if {"type", "payload_json"}.issubset(task_columns):
+                connection.execute(
+                    """CREATE INDEX IF NOT EXISTS idx_tasks_cloud_share_revision ON tasks(
+                       json_extract(payload_json,'$.share_id'),
+                       coalesce(json_extract(payload_json,'$.revision'),''), id DESC)
+                       WHERE type='share_cloud_cache' AND json_valid(payload_json)"""
+                )
             user_columns = {row[1] for row in connection.execute("PRAGMA table_info(users)").fetchall()}
             if "password_setup_required" not in user_columns:
                 connection.execute(
