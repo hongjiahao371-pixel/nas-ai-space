@@ -140,6 +140,12 @@ def verify(client, base, chrome, output):
         check_link("终审")
         if output:
             page.screenshot(path=output / "chromium-blocked.png")
+        # Re-enter the same term. Obsolete rows must not accept a click while
+        # the debounced refresh is pending, even on a slow machine.
+        assert search.evaluate("""el => {
+          el.dispatchEvent(new Event('input', {bubbles:true}));
+          return !document.querySelector('[data-project-tag-row]');
+        }""")
         merge("彩照", 200)
         expect(rows).to_have_count(0)
         expect(find_tag("彩照")).to_contain_text("2 个素材")

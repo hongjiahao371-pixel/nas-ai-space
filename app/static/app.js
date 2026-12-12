@@ -3236,6 +3236,10 @@ $('#manageProjectTags').onclick = () => {
 $('#projectTagSearch').oninput = () => {
   tagManager.request++;
   clearTimeout(tagManager.timer);
+  // A pending search must not detach a row after its confirmation opens.
+  $('#projectTagList').replaceChildren();
+  $('#projectTagStatus').textContent = '正在读取标签…';
+  $('#projectTagPrev').disabled = $('#projectTagNext').disabled = true;
   tagManager.timer = setTimeout(() => loadManagedTags(), 220);
 };
 $('#projectTagSearch').onkeydown = event => {
@@ -4220,6 +4224,9 @@ $('#openCloudInventory').onclick = () => {
 $('#cloudInventorySearch').oninput = () => {
   inventory.request++;
   clearTimeout(inventory.timer);
+  $('#cloudInventoryList').replaceChildren();
+  $('#cloudInventoryStatus').textContent = '正在读取缓存明细…';
+  $('#cloudInventoryPrev').disabled = $('#cloudInventoryNext').disabled = true;
   inventory.timer = setTimeout(() => loadCloudInventory(), 240);
 };
 $('#cloudInventorySearch').onkeydown = event => {
