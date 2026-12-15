@@ -2493,3 +2493,11 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
   #deliverySettingsSummary:not(:empty) { padding: 10px; gap: 6px 10px; }
   #deliveryVerify .share-qr img { max-width: 100%; height: auto; }
 }
+
+.model-preview-controls:has(.model-clips) { max-width: min(560px, calc(100% - 24px)); }
+.model-clips { display: flex; align-items: center; gap: 8px; flex: 1 0 100%; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid #43556e; }
+.model-clips span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.model-preview-controls .model-clips input { flex: 1; min-width: 60px; }
+
+.cloud-video-actions { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; }
+@media(max-width:520px){ .cloud-video-actions { flex-direction:column; } }

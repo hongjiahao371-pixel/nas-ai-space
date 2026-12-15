@@ -281,6 +281,23 @@ const angled=viewportProjection({...testView,direction:{x:1,y:1,z:1}});
 const axis=new THREE.Vector3(1,0,0).applyMatrix4(angled);
 assert.ok(Math.abs(axis.x+1/Math.sqrt(2))<1e-10 && Math.abs(axis.y+1/Math.sqrt(6))<1e-10);
 assert.throws(()=>viewportProjection({...testView,flags:1}),/透视/);
+const pv={...testView,flags:1,direction:{z:10},lensLength:42*10/Math.hypot(6,6)};
+const cameraProjection=viewportProjection(pv);
+assert.ok(Math.abs(new THREE.Vector3(1,0,5).applyMatrix4(cameraProjection).x-2)<1e-6);
+assert.ok(Math.abs(new THREE.Vector3(1,0,-10).applyMatrix4(cameraProjection).x-.5)<1e-6);
+const eyeCrossing=new THREE.Group();
+function points3(...coords){return new THREE.BufferGeometry().setFromPoints(coords.map(p=>new THREE.Vector3(...p)));}
+eyeCrossing.add(new THREE.LineSegments(points3([1,0,0],[1,0,11], [0,1,11],[0,0,12]), new THREE.LineBasicMaterial()));
+eyeCrossing.add(new THREE.Points(points3([1,0,5], [0,0,10], [0,0,15],[4,0,-10]), new THREE.PointsMaterial()));
+eyeCrossing.add(new THREE.Mesh(points3([-1,-1,0],[1,-1,0],[0,2,11]),new THREE.MeshBasicMaterial()));
+const projected=projectPaperViewport(eyeCrossing,pv,null,{vertices:0,work:0});
+assert.deepEqual([...projected.children[0].geometry.attributes.position.array],[1,0,0,3,0,0]);
+assert.deepEqual([...projected.children[1].geometry.attributes.position.array],[2,0,0,2,0,0]);
+assert.ok(projected.children[2].geometry.attributes.position.array.every(n=>Number.isFinite(n)&&Math.abs(n)<=3));
+const cutPV=projectPaperViewport(eyeCrossing,{...pv,flags:19,frontClip:5},null,{vertices:0,work:0});
+assert.deepEqual([...cutPV.children[0].geometry.attributes.position.array],[1,0,0,2,0,0]);
+assert.throws(()=>viewportProjection({...pv,lensLength:-1}),/焦距/);
+console.log('Perspective sheets: focal length, eye-plane crossing, front clip, points and meshes PASS');
 console.log('CAD layouts: paper ownership, Unicode names, damaged views, per-view layer overrides, clipped lines, points, UVs and oblique projection: PASS');
 
 // Keep the in-plane portion of a tilted textured face and a crossing 3D line.

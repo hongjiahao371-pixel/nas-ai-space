@@ -2,8 +2,9 @@
 import * as THREE from './vendor/three/three.module.js';
 import { DRACOLoader } from './vendor/three/DRACOLoader.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
+import { bindModelClips } from './model-clips.js?v=1';
 import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
-import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=11';
+import { parseExtendedModel, validateModel, checkModelArchive } from './model-formats.js?v=12';
 import { bindPreviewControls, bindModelGestures } from './model-preview-controls.js?v=2';
 
 const MAX_MODEL_BYTES = 80 * 1024 * 1024;
@@ -56,6 +57,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
     try {
       const gltf = await new Promise((resolve, reject) => loader.parse(payload, '', resolve, reject));
       model = gltf.scene || gltf.scenes?.[0];
+      if (model) model.animations = gltf.animations;
     } catch (error) {
       throw new Error(`glTF 解析失败：${error?.message || error}（含外部 .bin/贴图的 .gltf 请先转为 GLB）`);
     } finally { draco.dispose(); }
@@ -102,7 +104,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
     bounds.getCenter(center);bounds.getSize(size);
     base=Math.max(size.x,size.y,size.z)||1;
     plan=drawing && size.z<=Math.max(size.x,size.y)*1e-8;
-    target.copy(center);theta=plan?0:.6;phi=plan?Math.PI/2:1.15;radius=base*2.2;fitPlan=plan;
+    target.copy(center);theta=plan?0:.6;phi=plan?Math.PI/2:1.15;radius=base*(model.animations?.length ? 2.8 : 2.2);fitPlan=plan;
     camera.near=base/100;camera.far=base*100;camera.updateProjectionMatrix();
   }
   frameModel();
@@ -215,6 +217,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
   }
   pointControl?.addEventListener('input',pointChange);
   configureMaterials();
+  const disposeClips=bindModelClips(model, controls, draw);
   const picker=controls?.querySelector('[data-cad-layout]');
   function changeLayout() {
     const previous=model;
@@ -247,6 +250,7 @@ export async function mountGltfViewer(canvas, url, fileName) {
     disposed = true;
     canvas.removeEventListener('wheel', wheel);
     gestures.dispose();
+    disposeClips();
     disposeControls();
     reset?.removeEventListener('click', resetDrawing);
     observer.disconnect();

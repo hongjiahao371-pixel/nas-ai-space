@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Explicit, content-addressed review proxies for otherwise unreadable camera files."""
+import argparse
+from fractions import Fraction
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+STORE = Path(__file__).resolve().parent / "registered"
+FORMATS = {".r3d", ".nev", ".xocn", ".crm", ".mxf"}
+
+
+def signature(path):
+    s = path.stat()
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
+
+
+def sha(path, output=None):
+    before = signature(path)
+    if not before[2] or not path.is_file():
+        raise ValueError("文件不是可用的普通文件")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(chunk)
+            if output is not None:
+                output.write(chunk)
+    if before != signature(path):
+        raise ValueError("文件在核对期间已变化")
+    return digest.hexdigest()
+
+
+def register(source, proxy, fps, frames):
+    if fps is None or fps <= 0 or fps > 1000 or not frames or frames < 1:
+        raise ValueError("请按剪辑软件读数提供原片帧率和总帧数")
+    if source.samefile(proxy) or proxy.suffix.lower() not in (".mov", ".mp4"):
+        raise ValueError("请提供单独导出的 MOV 或 MP4")
+    source_stat = signature(source)
+    proxy_stat = signature(proxy)
+    key = sha(source)
+    read = ["-protocol_whitelist", "file", "-f", "mov"]
+    info = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", *read, "-show_streams", "-of", "json", str(proxy)
+    ], timeout=120))
+    video = [s for s in info["streams"] if s["codec_type"] == "video"]
+    if len(video) != 1 or video[0].get("disposition", {}).get("attached_pic"):
+        raise ValueError("请导出单条可播放的视频轨道")
+    track = video[0]
+    if (int(track.get("nb_frames", 0)) != frames or Fraction(track.get("avg_frame_rate", "0")) != fps
+            or Fraction(track.get("r_frame_rate", "0")) != fps
+            or abs(Fraction(track.get("duration", "0")) * fps - frames) >= Fraction(1, 2)):
+        raise ValueError("代理和原片的帧数、帧率或时长不符")
+    check = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", *read, "-i", str(proxy),
+             "-map", "0:v:0", "-map", "0:a?"]
+    # Reject the proxy if any frame or soundtrack fails to decode.
+    subprocess.run([*check, "-f", "null", "-"], timeout=7200, check=True)
+    STORE.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=STORE) as tmp:
+        folder = Path(tmp) / "entry"
+        folder.mkdir(mode=0o700)
+        stored = folder / "review.mov"
+        subprocess.run([*check, "-map_metadata", "-1", "-c", "copy", "-f", "mov", str(stored)],
+                       timeout=7200, check=True)
+        if source_stat != signature(source) or proxy_stat != signature(proxy):
+            raise ValueError("登记期间文件发生变化")
+        record = dict(source_sha256=key, mov_sha256=sha(stored), frames=frames, fps=str(fps))
+        (folder / "record.json").write_text(json.dumps(record))
+        if (STORE / key).exists():
+            raise ValueError("原片已有代理，请先核实已有登记")
+        folder.rename(STORE / key)
+    print("已登记审阅代理", key, frames, fps)
+
+
+def decode(source, output):
+    before = signature(source)
+    key = sha(source)
+    entry = STORE / key
+    if entry.resolve() != entry or not (entry / "record.json").is_file():
+        raise ValueError("此原片尚未登记审阅代理")
+    record = json.loads((entry / "record.json").read_text())
+    stored = entry / "review.mov"
+    if record["source_sha256"] != key or stored.is_symlink() or output.suffix.lower() != ".mov":
+        raise ValueError("登记数据无效")
+    with tempfile.NamedTemporaryFile(dir=output.parent) as staged:
+        if sha(stored, staged) != record["mov_sha256"] or before != signature(source):
+            raise ValueError("原片或代理发生变化")
+        staged.flush()
+        os.link(staged.name, output)  # Never overwrite an existing path.
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--register", action="store_true")
+    parser.add_argument("--fps", type=Fraction)
+    parser.add_argument("--frames", type=int)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("file", type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        source = args.source.resolve(strict=True)
+        if source.suffix.lower() not in FORMATS:
+            raise ValueError("该格式不在登记范围内")
+        if args.register:
+            register(source, args.file.resolve(strict=True), args.fps, args.frames)
+        else:
+            decode(source, args.file)
+    except (ValueError, OSError, KeyError, ZeroDivisionError, subprocess.SubprocessError) as error:
+        sys.exit(f"审阅代理不可用：{error}")

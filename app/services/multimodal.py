@@ -331,7 +331,22 @@ class MultimodalService:
     def media_inputs(self, file: dict, path: Path, temporary: Path):
         kind = file["kind"]
         if kind == "image":
-            yield self.image_input(path), "直接图片", None, None
+            try:
+                image = self.image_input(path)
+            except (ValueError, OSError):
+                if path.suffix.lower() != ".png":
+                    raise
+                from app.services.png_prefix import search_png_prefix
+                prefix = temporary / "search-prefix.png"
+                recovered = search_png_prefix(path, prefix)
+                if not recovered:
+                    raise
+                rows, height = recovered
+                image = self.image_input(prefix)
+                yield image, "图片可读区域", None, None
+                yield None, f"PNG 原件不完整，仅索引前 {rows}/{height} 行。请从备份恢复原件后重新扫描。", None, None
+                return
+            yield image, "直接图片", None, None
             return
         from app.services.extractors import _probe_media
         duration = float(file.get("duration") or _probe_media(path).get("duration") or 0)

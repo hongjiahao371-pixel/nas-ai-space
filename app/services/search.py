@@ -738,7 +738,7 @@ class SearchService:
             "results": results,
         }
 
-    def visual_results(self,hits,kind,limit,library_ids=None,exclude_id=None):
+    def visual_results(self,hits,kind,limit,library_ids=None,exclude_id=None,*,reference=None):
         candidates = self.database.allowed_index_files([int(h.get('payload',{}).get('file_id',0)) for h in hits])
         files=self._files_by_ids(candidates,'*')
         results=[];seen=set()
@@ -757,7 +757,11 @@ class SearchService:
                 'path':row['relative_path'],'caption':row['ai_caption'],'snippet':row['ai_caption'] or payload.get('content',''),
                 'match_time':payload.get('start_time'),'sources':['以图搜图'],'score':score,'confidence':max(0,min(1,score)),
                 'multimodal_score':score,'matched_terms':[],'coverage':0,'rerank_reason':''})
-            if len(results)>=limit:break
+            if len(results)>=(max(5,limit) if reference else limit):break
+        if reference and kind == 'image' and self.multimodal:
+            from app.services.visual_reference import prefer_reference
+            prefer_reference(reference, results, files, self.multimodal.settings)
+            results=results[:limit]
         return {'query':'以图搜图','total':len(results),'results':results,'multimodal':True,'semantic':True,'precise':False}
 
     def similar(

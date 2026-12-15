@@ -145,6 +145,28 @@ class CloudProgressTests(unittest.TestCase):
         self.db.create_task("share_cloud_cache", {"share_id": legacy})
         self.assertEqual(self.report()["status"], "queued")
 
+    def test_compare_exact_bytes_within_share_only(self):
+        from io import BytesIO
+        link = self.share()
+        derivative = self.cached(link,self.version)
+        url = f"{self.path}/versions/{self.version}/verify"
+        self.cache.client = Mock()
+        self.actor.update(role="member", user_id=self.member)
+        self.assertEqual(self.client.post(url).status_code, 404)
+        self.actor.update(role="owner", user_id=self.owner)
+        self.assertEqual(self.client.post(self.path+"/versions/9999/verify").status_code,409)
+        self.cache.client.get_object.assert_not_called()
+        raw = derivative.read_bytes()
+        for data,result in [(raw,"identical"),(b"!" + raw[1:],"different"),(raw[:-1],"different")]:
+            stream = BytesIO(data)
+            self.cache.client.get_object.return_value = {"Body":stream,"ContentLength":len(data)}
+            self.assertEqual(self.client.post(url).json(),{"result":result})
+            self.assertTrue(stream.closed)
+        self.cache.client.get_object.side_effect = RuntimeError("PRIVATE")
+        response = self.client.post(url)
+        self.assertEqual(response.status_code,409)
+        self.assertNotIn("PRIVATE",response.text)
+
     def test_remote_metadata_check_requires_manager_and_never_returns_storage_identifiers(self):
         from botocore.exceptions import ClientError
         link = self.share()

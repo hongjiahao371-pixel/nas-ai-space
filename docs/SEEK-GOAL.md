@@ -8,6 +8,7 @@
 
 | 项目 | 现状 | 下一步 |
 |---|---|---|
+| 2026-12-15 候选功能 | DXF 透视图纸、三维动画、专业视频代理登记、裁剪图查找、截断 PNG 部分索引、云缓存内容比对、扩展 0.8.3 | [逐项实测与边界](ACCEPTANCE-seek-preview-retrieval.md)，未部署 |
 | 原链接访客权限 | 可切换下载、评论及字段权限。保存后撤销旧媒体凭证，写入前复查权限 | [Chromium 和 Firefox 已验收](ACCEPTANCE-visitor-permissions.md)，公网云端签名地址寿命另验 |
 | 批量关联剪辑原片 | 多机位同名素材可按子目录和大小匹配，保留各版本时间码 | [两种浏览器已验收](ACCEPTANCE-editor-relink.md)，Premiere 和 Final Cut 桌面待验 |
 | 创建项目与分享目录 | 建项目时可选择已授权的 NAS 位置，按完整层级移动和分享素材 | 双浏览器已核对，手动同步后导入。[记录](ACCEPTANCE-project-workflow.md) |
@@ -25,7 +26,7 @@
 | 按原片起点导出剪辑意见 | 按版本自动沿用视频时间码和丢帧设置，支持单个下载与项目 ZIP | 两款浏览器、四种帧率与丢帧组合、旧索引和缺失时间码已在独立环境测试。[验收](ACCEPTANCE-review-source-timecode.md#按各版本原片时间码导出) |
 | 评论视频附件播放 | 两款浏览器可以直接观看和定位 ProRes MOV 附件，转码保留原件，团队和客户复用同一份预览 | 已在独立服务实测原片、声音、分享撤销、删除与旧版回退。[逐项记录](ACCEPTANCE-comment-video.md) |
 | 审阅意见附件补传 | 网络中断后在原评论继续传图和视频，自动核对已收到的附件，同一标签页刷新可重新选文件 | Chromium、Firefox、窄屏和旧项目回退通过隔离验收。[逐项记录](ACCEPTANCE-review-attachments.md) |
-| CAD 多页图纸 | 可在同一文件内切换模型空间和各张图纸，查看图签、缩放后的局部视图及按页冻结的图层 | 两款浏览器、三个入口、四页真实工程图与旧项目重启通过隔离验收。平行投影视口支持前后裁剪面，透视视口待支持。[布局验收](ACCEPTANCE-cad-layouts.md) · [深度裁剪验收](ACCEPTANCE-cad-depth.md) |
+| CAD 多页图纸 | 可在同一文件内切换模型空间和各张图纸，查看图签、缩放后的局部视图及按页冻结的图层 | 两款浏览器、三个入口、四页真实工程图与旧项目重启通过隔离验收。平行投影视口支持前后裁剪面，候选分支已测试透视布局。[透视验收](ACCEPTANCE-seek-preview-retrieval.md) [布局验收](ACCEPTANCE-cad-layouts.md) · [深度裁剪验收](ACCEPTANCE-cad-depth.md) |
 | CAD 图签和块属性 | 读取每份图签的图号、固定值、多行说明及其位置，遵循图层和字段的显示设置 | 两款浏览器、三个入口及旧项目重启通过隔离实测。[逐项验收](ACCEPTANCE-cad-titleblocks.md) |
 | CAD 尺寸标注 | 显示图纸保存的数字、单位、公差、尺寸线和箭头，支持嵌套块及早期 DWG | 候选通过两款浏览器、三个入口及旧版项目重启实测。缺失标注绘图块时提示原因。[逐项验收](ACCEPTANCE-cad-dimensions.md) |
 | CAD 填充 | 预览常见填充区域、孔洞、曲边与内嵌线纹，支持 DXF 和 DWG | 实心与线纹在三个入口实测。九种预设渐变支持颜色、方向和偏移，另以带原始缩略图的 DWG 核对。[实心与线纹](ACCEPTANCE-cad-hatches.md) · [渐变验收](ACCEPTANCE-cad-gradients.md) |

@@ -6,7 +6,7 @@ function readPageMaterials() {
     { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/(?:[^/]+-)?(\d+)\/?$/, root: '[data-test-id="pin-closeup"]', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
     { hosts: ['m.weibo.cn'], name: '微博', path: /^\/(?:(?:detail|status)|\d+)\/([A-Za-z0-9]+)\/?$/, root: '.lite-page-wrap .main > .f-weibo' },
     { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)(?:\/|$)/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
-    { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/[\w]+\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
+    { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/(?:[\w]+|i\/web)\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
     { hosts: ['instagram.com'], name: 'Instagram', path: /^\/(p|reel|tv)\/[\w-]+/, root: 'main article, article', images: 'img[srcset], img[alt]' },
   ];
   const platform = platforms.find(item => item.hosts.some(host => location.hostname === host || location.hostname.endsWith('.' + host)));
@@ -26,6 +26,36 @@ function readPageMaterials() {
   function visible(node) {
     return node.getClientRects().length > 0 && (!node.checkVisibility ||
       node.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}));
+  }
+  // Accept only a larger, already-loaded rendition of this exact photo.
+  // Never guess an original URL or enumerate a gallery outside the current work.
+  function photoRendition(image, site) {
+    const initial = image.currentSrc || image.src;
+    if (!initial || !image.naturalWidth) return initial;
+    function identity(src) {
+      try {
+        const url = new URL(src);
+        if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+        if (site === 'X' && url.hostname === 'pbs.twimg.com') {
+          return /^\/media\/([a-zA-Z0-9_-]+)(?:\.(?:jpg|webp|png|jpeg))?$/.exec(url.pathname)?.[1];
+        }
+        if (site === 'Pinterest' && url.hostname === 'i.pinimg.com') {
+          return /^\/(?:originals|\d+x(?:\d+)?(?:_[a-z]+)?)\/((?:[a-f0-9]{2}\/){3}[a-f0-9]{16,}\.[a-z0-9]+)$/i.exec(url.pathname)?.[1];
+        }
+      } catch {}
+      return null;
+    }
+    const key = identity(initial);
+    if (!key) return initial;
+    const viewers = site === 'X' ? '[role="dialog"] [data-testid="tweetPhoto"] img' :
+      '[role="dialog"] [data-test-id="pin-closeup-image"] img, [role="dialog"] img[data-test-id="pin-closeup-image"]';
+    let best = image;
+    for (const node of document.querySelectorAll(viewers)) {
+      if (!node.complete || node.naturalWidth <= best.naturalWidth || !visible(node) ||
+          node.closest('[aria-hidden="true"],[inert],aside,blockquote,[data-testid="quoteTweet"],[data-test-id*="recommend"]')) continue;
+      if (identity(node.currentSrc || node.src) === key) best = node;
+    }
+    return best.currentSrc || best.src;
   }
   if (location.hostname === 'm.weibo.cn') {
     const id = platform.path.exec(location.pathname)[1];
@@ -87,7 +117,7 @@ function readPageMaterials() {
     function linkedPin(value) {
       try {
         const url = new URL(value, document.baseURI);
-        if (!['http:','https:'].includes(url.protocol) || !/(^|\.)pinterest\.com$/.test(url.hostname)) return null;
+        if (url.username || url.password || !['http:','https:'].includes(url.protocol) || !/(^|\.)pinterest\.com$/.test(url.hostname)) return null;
         return platform.path.exec(url.pathname)?.[1] || null;
       } catch { return null; }
     }
@@ -117,7 +147,7 @@ function readPageMaterials() {
     if (!root || !belongs(root)) return unavailable();
     const owns = node => belongs(node) && (!details.length || node.closest(platform.root) === root);
     const images = root.matches('img') ? [root] : [...root.querySelectorAll(platform.images)];
-    for (const image of images.filter(owns)) addCandidate(image.currentSrc || image.src, image.alt || image.title, 'image');
+    for (const image of images.filter(owns)) addCandidate(photoRendition(image, 'Pinterest'), image.alt || image.title, 'image');
     for (const video of [...root.querySelectorAll('video')].filter(owns)) {
       addCandidate(video.poster, document.title + ' · 封面', 'image');
       const source = video.currentSrc || video.src || video.querySelector('source[type="video/mp4"]')?.src;
@@ -148,7 +178,7 @@ function readPageMaterials() {
   const statusId = value => {
     try {
       const url = new URL(value, document.baseURI);
-      return /^(?:www\.)?(?:x\.com|twitter\.com)$/.test(url.hostname) && /^\/[\w]+\/status\/(\d+)(?:\/|$)/.exec(url.pathname)?.[1] || '';
+      return /^(?:www\.)?(?:x\.com|twitter\.com)$/.test(url.hostname) && /^\/(?:[\w]+|i\/web)\/status\/(\d+)(?:\/|$)/.exec(url.pathname)?.[1] || '';
     } catch { return ''; }
   };
   const targetId = isX ? statusId(location.href) : '';
@@ -198,7 +228,7 @@ function readPageMaterials() {
     reason: '当前页面含有多个作品播放器，请打开单个作品后重试。', items: [] };
   const images = hasPlayer && location.pathname.startsWith('/video/') ? [] : platform ? (post ? [...post.querySelectorAll(platform.images)].filter(belongsToPost) : []) : [...document.images];
   if (!isX && !isDouyin) addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');
-  for (const image of images) addCandidate(image.currentSrc || image.src, image.alt || image.title, 'image');
+  for (const image of images) addCandidate(isX ? photoRendition(image, 'X') : image.currentSrc || image.src, image.alt || image.title, 'image');
   {
     const ogVideo = meta('meta[property="og:video:secure_url"],meta[property="og:video:url"],meta[property="og:video"]');
     const ogType = meta('meta[property="og:video:type"]');

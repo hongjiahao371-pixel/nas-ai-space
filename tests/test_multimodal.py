@@ -77,6 +77,18 @@ class MultimodalTests(unittest.TestCase):
         service.multimodal = MediaSearch(hits)
         return service
 
+    def test_visual_reference_only_sees_current_authorized_images(self):
+        search = self.search([])
+        search.multimodal.settings = self.cfg
+        image = Path(self.file["path"])
+        with patch("app.services.visual_reference.prefer_reference") as refine:
+            for hit, libraries in [(self.hit(), []), (self.hit(mtime_ns=1), None),
+                                   (self.hit(), [self.library["id"]])]:
+                result = search.visual_results([hit], "image", 1, libraries, reference=image)
+                ids = [item["id"] for item in refine.call_args.args[1]]
+                self.assertEqual(ids, [self.file["id"]] if libraries else [])
+                self.assertEqual(result["total"], len(ids))
+
     def test_media_recall_works_without_caption_or_lexical_hit(self):
         result = self.search([self.hit()]).search("红色雨伞", precise=True)
         self.assertEqual([row["id"] for row in result["results"]], [self.file["id"]])

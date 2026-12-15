@@ -40,6 +40,7 @@ class Viewport {
       switch (code) {
         case 40: viewport.width=value;break;
         case 41: viewport.height=value;break;
+        case 42: viewport.lensLength=value;break;
         case 43: viewport.frontClip=value;break;
         case 44: viewport.backClip=value;break;
         case 45: viewport.viewHeight=value;break;

@@ -2270,7 +2270,7 @@ async def search_image(request:Request,principal:Auth,kind:str='image',limit:int
             await asyncio.to_thread(prepare)
             vector_kind = '' if kind == 'visual' else kind
             hits=await asyncio.to_thread(state.search.multimodal.image_search,MultimodalService.image_input(target),max(80,limit*5),vector_kind,libraries)
-            return state.search.visual_results(hits,kind,limit,libraries)
+            return await asyncio.to_thread(state.search.visual_results,hits,kind,limit,libraries,reference=target if kind=="image" else None)
         except ValueError as exc:raise HTTPException(400,str(exc)) from exc
         except httpx.HTTPError as exc:raise HTTPException(503,'素材语义服务暂不可用，请稍后重试') from exc
 
@@ -4282,6 +4282,17 @@ def share_cloud_cache_progress(
         return state.tasks.share_cloud_cache.progress(share_id, details=details, verify=verify)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/shares/{share_id}/cloud-cache/versions/{version_id}/verify")
+def verify_share_cloud_video(share_id: int, version_id: int, principal: Auth) -> dict[str, str]:
+    _managed_share(share_id, principal)
+    try:
+        result = state.tasks.share_cloud_cache.verify_content(share_id, version_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _managed_share(share_id, principal)
+    return {"result": result}
 
 
 @app.post("/api/shares/{share_id}/cloud-cache/versions/{version_id}", status_code=202)

@@ -4204,8 +4204,10 @@ function observeCloudProgress(shareId, panel = null) {
         videos.innerHTML = items.map(item => `<div class="cloud-video-row" data-cloud-video="${Number(item.version_id)}"
           ${['missing','mismatch','unknown'].includes(item.state) ? 'data-issue' : ''}>
           <div><b>${esc(item.title)}</b><small>V${Number(item.version_number)} · ${esc(labels[item.state])}</small></div>
+          <div class="cloud-video-actions">
+          ${active || !['registered','verified','unknown'].includes(item.state) ? '' : `<button type="button" class="secondary" data-compare-cloud="${Number(item.version_id)}">比对内容</button>`}
           <button type="button" class="secondary" data-repair-cloud-version="${Number(item.version_id)}"
-            ${active ? 'disabled' : ''}>${item.state === 'absent' ? '上传' : '重传'}</button></div>`).join('');
+            ${active ? 'disabled' : ''}>${item.state === 'absent' ? '上传' : '重传'}</button></div></div>`).join('');
         videos.scrollTop = scroll;
       }
       if (active) session.timer = setTimeout(() => update(), 2000);
@@ -4228,7 +4230,33 @@ function observeCloudProgress(shareId, panel = null) {
       status.textContent = '正在核对云端文件…';
       update();
     };
-    videos.onclick = event => {
+    videos.onclick = async event => {
+      const compare = event.target.closest('[data-compare-cloud]');
+      if (compare && !session.busy) {
+        const video = compare.closest('.cloud-video-row');
+        if (!await confirmDialog({title:'比对视频内容',body:'NAS 将完整读取这条云端代理并与本地副本逐字节比对，可能产生云存储下载费用。',confirmText:'开始比对'})) return;
+        if (!current() || !video.isConnected || session.busy) return;
+        session.busy = true;
+        const buttons = [refresh,check,retry,...$$('button', videos)].filter(el=>!el.disabled);
+        buttons.forEach(el=>{el.disabled=true;});
+        const note = $('small', video);
+        const label = note.textContent.split(' · ')[0]+' · ';
+        note.textContent = label+'比对中…';
+        try {
+          const data = await api(path+'/versions/'+compare.dataset.compareCloud+'/verify',{method:'POST'});
+          if (!current()) return;
+          const ok = data.result === 'identical';
+          video.toggleAttribute('data-issue', !ok);
+          note.textContent = label+(ok ? '内容一致' : '内容不一致，请重传');
+          if (!ok) status.textContent = '云缓存内容不一致，请重传异常视频';
+        } catch (error) {
+          if (current()) note.textContent = label+error.message;
+        } finally {
+          session.busy = false;
+          buttons.forEach(el=>{el.disabled=false;});
+        }
+        return;
+      }
       const button = event.target.closest('[data-repair-cloud-version]');
       if (button && !button.disabled) update(true, button.dataset.repairCloudVersion);
     };
@@ -6606,7 +6634,7 @@ let publicModelDispose = null;
 let fileModelDispose = null;
 async function modelPreviewLoader(name) {
   if (/\.obj$/i.test(name)) return (await import('/assets/model-viewer.js?v=5')).mountModelViewer;
-  return (await import('/assets/gltf-viewer.js?v=16')).mountGltfViewer;
+  return (await import('/assets/gltf-viewer.js?v=17')).mountGltfViewer;
 }
 
 function modelPreviewMarkup() {
@@ -10509,7 +10537,7 @@ function renderMultimodal(data,refresh=false) {
     indexSummaryItem('近期吞吐',`${fmtCount(data.files_per_hour)} 个/小时`,'按最近一小时的完成记录估算'),
     indexSummaryItem('预计剩余',data.queue_complete?'队列已结束':fmtEta(data.eta_seconds),'仅估算可处理素材；失败需另行处理'),
     indexSummaryItem('失败素材',fmtCount(data.errors),`${fmtCount(data.terminal_errors)} 个需要人工检查`),
-    indexSummaryItem('部分覆盖',fmtCount(data.partial_files||0),'已有画面可搜索，音轨尚未完成')
+    indexSummaryItem('部分覆盖',fmtCount(data.partial_files||0),'可读取部分已索引，请检查原件或音轨')
   ].join('');
   $('#toggleMultimodal').textContent=data.policy?.paused?'继续索引':'暂停索引';
   $('#retryMultimodal').disabled=!data.errors;

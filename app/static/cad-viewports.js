@@ -4,9 +4,9 @@ const vec=p=>new THREE.Vector3(p?.x||0,p?.y||0,p?.z||0);
 
 // Transform a model-space point into a viewport's display coordinate system,
 // then apply the saved twist, zoom, and placement on the paper layout.
-export function viewportProjection(v) {
+function viewTransform(v) {
   if (!(v.width>0 && v.height>0 && v.viewHeight>0 && v.center)) throw new Error('图纸视口缺少尺寸或中心');
-  if (v.flags&1) throw new Error('透视视口暂未投影');
+
   const direction=vec(v.direction||{z:1}).normalize();
   if(!direction.lengthSq()) throw new Error('图纸视口的观察方向无效');
   const north=Math.abs(direction.x)<1/64 && Math.abs(direction.y)<1/64 ?
@@ -15,10 +15,28 @@ export function viewportProjection(v) {
   const axes=new THREE.Matrix4().makeBasis(x,y,direction).transpose();
   const center=vec(v.center), target=vec(v.target), viewCenter=vec(v.viewCenter);
   const scale=v.height/v.viewHeight;
-  return new THREE.Matrix4().makeTranslation(center.x-scale*viewCenter.x,center.y-scale*viewCenter.y,0)
+  // Keep coordinates affine for the depth and UV clipping stage. The
+  // perspective division is valid only in front of the camera.
+  const anchor=new THREE.Vector3(center.x,center.y,0);
+  const matrix=new THREE.Matrix4().makeTranslation(center.x-scale*viewCenter.x,center.y-scale*viewCenter.y,0)
     .multiply(new THREE.Matrix4().makeScale(scale,scale,scale))
     .multiply(new THREE.Matrix4().makeRotationZ(THREE.MathUtils.degToRad(v.twist||0)))
     .multiply(axes).multiply(new THREE.Matrix4().makeTranslation(-target.x,-target.y,-target.z));
+  if (!(v.flags&1)) return {matrix};
+  // VIEWPORT group 16 is the target-to-camera vector. The DXF camera
+  // convention uses a 42 mm film diagonal, group 42 gives the focal length.
+  const eye=vec(v.direction).length()*scale;
+  const focal=Math.hypot(v.width,v.height)*(v.lensLength??50)/42;
+  if (![eye,focal].every(n=>Number.isFinite(n)&&n>0)) throw new Error('图纸透视视口缺少有效相机位置或焦距');
+  const divide=new THREE.Matrix4().makeTranslation(anchor.x,anchor.y,0)
+    .multiply(new THREE.Matrix4().set(focal,0,0,0, 0,focal,0,0, 0,0,focal,0, 0,0,-1,eye))
+    .multiply(new THREE.Matrix4().makeTranslation(-anchor.x,-anchor.y,0));
+  return {matrix,divide,eye};
+}
+
+export function viewportProjection(v) {
+  const {matrix,divide}=viewTransform(v);
+  return divide ? divide.multiply(matrix) : matrix;
 }
 
 // Clip in paper coordinates after projection. Trimming only the endpoints to
@@ -108,10 +126,14 @@ function depthRange(view) {
 // Emit only the visible part of the model in sheet coordinates. Baking the
 // clip also keeps hidden geometry out of the sheet's fit-to-view bounds.
 export function projectPaperViewport(source,view,outline,budget) {
-  const projection=viewportProjection(view);
-  const {front,back}=depthRange(view);
+  const {matrix:projection,divide,eye}=viewTransform(view);
+  const range=depthRange(view);
+  const back=range.back;
+  const front=divide ? Math.min(view.flags&16 ? range.front : Infinity,eye*(1-1e-6)) : range.front;
+  if(front<back) throw new Error('透视视口的后裁剪面位于相机后方');
+  const display=p=>divide?p.clone().applyMatrix4(divide):p;
   const region=clipRegion(view,outline),result=new THREE.Group();
-  const depthAxes=view.flags&6 ? [['z',back,front]] : [];
+  const depthAxes=divide || (view.flags&6) ? [['z',back,front]] : [];
   const axes=[['x',region.rect.min.x,region.rect.max.x],['y',region.rect.min.y,region.rect.max.y],...depthAxes];
   const depthPlanes=[];
   if (Number.isFinite(front)) depthPlanes.push(p=>front-p.z);
@@ -133,7 +155,7 @@ export function projectPaperViewport(source,view,outline,budget) {
     const points=Array.from({length:pos.count},(_,i)=>new THREE.Vector3().fromBufferAttribute(pos,i).applyMatrix4(matrix));
     const count=index?.count??pos.count,at=i=>index?index.getX(i):i;
     const bounds=new THREE.Box2().setFromPoints(points);
-    if(!region.rect.intersectsBox(bounds)) return;
+    if(!divide && !region.rect.intersectsBox(bounds)) return;
     const output=[],coords=[];
     const emit=(point,tex)=>{
       if(++budget.vertices>2000000) throw new Error('图纸投影超过 200 万顶点');
@@ -142,12 +164,17 @@ export function projectPaperViewport(source,view,outline,budget) {
     };
     if(node.isLine){
       const segment=(a,b)=>{
+        if(divide){
+          const clipped=clipLineToAxes(a,b,depthAxes);
+          if(!clipped) return;
+          [a,b]=clipped.map(display);
+        }
         if(region.rectangular){
-          const clipped=clipLineToAxes(a,b,axes);
+          const clipped=clipLineToAxes(a,b,divide?axes.slice(0,2):axes);
           if(clipped){emit(clipped[0]);emit(clipped[1]);}
           return;
         }
-        if (depthAxes.length) {
+        if (!divide && depthAxes.length) {
           const clipped=clipLineToAxes(a,b,depthAxes);
           if (!clipped) return;
           [a,b]=clipped;
@@ -162,12 +189,17 @@ export function projectPaperViewport(source,view,outline,budget) {
       for(let i=1;i<count;i+=node.isLineSegments?2:1) segment(points[at(i-1)],points[at(i)]);
       if(node.isLineLoop && count>1) segment(points[at(count-1)],points[at(0)]);
     }else if(node.isPoints){
-      for(const point of points) if(point.z>=back && point.z<=front && outlines.some(planes=>planes.every(distance=>distance(point)>=0))) emit(point);
+      for(const point of points) {
+        if(point.z<back || point.z>front) continue;
+        const projected=display(point);
+        if(outlines.some(planes=>planes.every(distance=>distance(projected)>=0))) emit(projected);
+      }
     }else if(node.isMesh){
       for(let i=0;i+2<count;i+=3){
         const triangle=[at(i),at(i+1),at(i+2)].map(j=>({p:points[j],uv:uv?new THREE.Vector2().fromBufferAttribute(uv,j):null}));
         const slice=depthPlanes.reduce(clipPolygon,triangle);
         if (slice.length<3) continue;
+        if(divide) for(const vertex of slice) vertex.p=display(vertex.p);
         for(const planes of outlines){
           const clipped=planes.reduce(clipPolygon,slice);
           for(let j=1;j+1<clipped.length;j++) for(const v of [clipped[0],clipped[j],clipped[j+1]]) emit(v.p,v.uv);

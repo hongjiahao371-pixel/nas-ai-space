@@ -117,6 +117,20 @@ def verify(work, client, base, store, endpoint, browser):
     objects = store.list_objects_v2(Bucket="review")["Contents"]
     assert len(objects) == 1
     key = objects[0]["Key"]
+    # Equal length is not proof of identity. Replace a byte in this isolated bucket.
+    def compare(expected):
+        progress.locator("[data-compare-cloud]").click()
+        page.locator("#dialogConfirm").click()
+        expect(progress).to_contain_text(expected, timeout=15000)
+    compare("内容一致")
+    content = store.get_object(Bucket="review", Key=key)["Body"].read()
+    store.put_object(Bucket="review", Key=key, Body=bytes([content[0] ^ 1])+content[1:])
+    page.set_viewport_size({"width": 390, "height": 844})
+    compare("内容不一致，请重传")
+    assert progress.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if os.environ.get("QA_CLOUD_SCREENSHOT"):
+        progress.screenshot(path=os.environ["QA_CLOUD_SCREENSHOT"])
+    page.set_viewport_size({"width": 1280, "height": 800})
     store.delete_object(Bucket="review", Key=key)
     progress.locator("[data-verify-cloud]").click()
     expect(progress).to_contain_text("云端缺失")

@@ -150,6 +150,22 @@ viewer_expectations = {
     'mobile_weibo_viewer_other_host':viewer_case('viewer_other_host', viewer_host='other.sinaimg.cn'),
     'mobile_weibo_viewer_closed':viewer_case('viewer_closed', opened=False),
 }
+cases.append(('x_web_status', '/i/web/status/111', other + target, ['target.jpg']))
+cases.append(('x_web_wrong', '/i/web/status/222', other + target, 'unavailable'))
+for site, small, large in [
+    ('x', 'https://pbs.twimg.com/media/Sample42?format=jpg&name=small', 'https://pbs.twimg.com/media/Sample42?format=jpg&name=large'),
+    ('pin', 'https://i.pinimg.com/236x/ab/cd/ef/abcdefabcdefabcdef.jpg','https://i.pinimg.com/originals/ab/cd/ef/abcdefabcdefabcdef.jpg')]:
+    def render(src, width):
+        attr='data-testid="tweetPhoto"' if site=='x' else 'data-test-id="pin-closeup-image"'
+        return f'<div {attr}><img width="30" height="30" data-qa-width="{width}" src="{src}"></div>'
+    for label,value,opened in [('large',large,True),('different',large.replace('Sample42','Other123').replace('abcdefab','00000000'),True),
+                               ('hidden',large,False),('untrusted',large.replace('https://','https://other.'),True)]:
+        name=f'{site}_larger_{label}'
+        expected=large if label=='large' else small
+        viewer='<div role="dialog" '+('' if opened else 'hidden')+'>'+render(value,1500)+'</div>'
+        root=tweet('NASA',111,render(small,236)) if site=='x' else closeup(render(small,236),123)
+        cases.append((name,'/NASA/status/111/photo/1' if site=='x' else pin_host+pin_path,root+viewer,[expected.rsplit('/',1)[-1]]))
+        viewer_expectations[name]=expected
 load_test_images = """for (const im of document.querySelectorAll('img[data-qa-width]')) {
     Object.defineProperties(im,{naturalWidth:{value:Number(im.dataset.qaWidth)},complete:{value:true}});
 }"""

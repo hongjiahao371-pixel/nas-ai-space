@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+import time
+from contextlib import closing
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from threading import RLock
@@ -188,7 +190,43 @@ class ShareCloudCache:
             code = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
             return "missing" if code == 404 else "unknown"
 
-    def progress(self, share_id: int, *, details: bool = False, verify: bool = False) -> dict:
+    def verify_content(self, share_id: int, version_id: int) -> str:
+        # Resolve the key from the current share, never from a client-supplied path.
+        def resolve():
+            options, _, _, videos, cached = self._delivery_videos(share_id)
+            for video, entry in zip(videos, cached):
+                if video["id"] == version_id and entry and self.valid_object_key(entry[0]):
+                    return options.get("cloud_revision"), entry
+            raise ValueError("该视频未缓存或已不在交付范围内")
+
+        revision, (key, path) = resolve()
+        try:
+            start = time.monotonic()
+            fingerprint = self._fingerprint(path)
+            size = fingerprint[0]
+            remote = self.client.get_object(Bucket=self.settings.share_cache_bucket, Key=key)
+            result = "different"
+            with closing(remote["Body"]) as body, path.open("rb") as local:
+                if remote.get("ContentLength") == size:
+                    remaining = size
+                    while remaining:
+                        if time.monotonic() - start > 120:
+                            raise TimeoutError
+                        chunk = body.read(min(1024 * 1024, remaining))
+                        if not chunk or chunk != local.read(len(chunk)):
+                            break
+                        remaining -= len(chunk)
+                    if remaining == 0 and not body.read(1) and not local.read(1):
+                        result = "identical"
+            if fingerprint != self._fingerprint(path):
+                raise OSError
+        except Exception:
+            raise ValueError("无法完整读取代理，请检查本地文件和云存储后重试") from None
+        if (revision, (key, path)) != resolve():
+            raise ValueError("核对期间交付内容已更新，请刷新后重试")
+        return result
+
+    def _delivery_videos(self, share_id: int):
         if not self.configured:
             raise ValueError("管理员尚未配置对象存储")
         share = self._share(share_id)
@@ -214,6 +252,10 @@ class ShareCloudCache:
         videos = [v for v in rows if selected.get(v["asset_id"]) == v["id"]]
         logo = self.workspaces.share_logo(share_id) if options.get("watermark_logo") else ""
         cached = [self._cached_version(share, v, quality, logo) for v in videos]
+        return options, quality, page, videos, cached
+
+    def progress(self, share_id: int, *, details: bool = False, verify: bool = False) -> dict:
+        options, quality, page, videos, cached = self._delivery_videos(share_id)
         states = ["registered" if entry else "absent" for entry in cached]
         if verify and any(cached):
             # Explicit manager action only. Routine polling must stay local.
