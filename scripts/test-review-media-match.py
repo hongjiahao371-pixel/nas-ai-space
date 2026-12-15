@@ -1,5 +1,6 @@
 """Exercise real project XML exports, nested local files and name collisions on loopback."""
 import argparse
+from fractions import Fraction
 import io
 import json
 import runpy
@@ -160,6 +161,48 @@ def verify(c, base, lib, chrome, out):
             expect(form).to_be_hidden()
             expect(paths).to_have_count(0)
             assert directory.input_value() == ""
+
+            # Simulate a re-export to verify the local checker; no desktop editor here.
+            page.locator("#exportReviewFormats").click()
+            form.locator("[name=format]").select_option(fmt)
+            receipt = form.locator("#reviewRoundtrip")
+            receipt.locator("summary").click()
+            status = receipt.locator("[role=status]")
+            inputs = receipt.locator("input")
+            def provide(index, payload):
+                inputs.nth(index).set_input_files(dict(name="receipt.xml",mimeType="application/xml",buffer=payload))
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for entry in archive.namelist():
+                    original = archive.read(entry)
+                    provide(0, original)
+                    xml = ET.fromstring(original)
+                    provide(1, ET.tostring(xml, encoding="utf-8"))
+                    expect(status).to_contain_text("1 条标记一致")
+                    marker = xml.find(".//marker")
+                    if fmt == "premiere":
+                        marker.find("in").text = "42"
+                    else:
+                        duration = xml.find(".//format").get("frameDuration")
+                        marker.set("start", str(Fraction(marker.get("start")[:-1]) + Fraction(duration[:-1])) + "s")
+                    provide(1, ET.tostring(xml, encoding="utf-8"))
+                    expect(status).to_contain_text("缺失或有变化 1 条")
+                    snapshot(fmt+"-check")
+                    xml = ET.fromstring(original)
+                    if fmt == "premiere":
+                        xml.find(".//sequence/timecode/frame").text = "0"
+                    else:
+                        xml.find(".//sequence").set("tcStart","0s")
+                    provide(1, ET.tostring(xml, encoding="utf-8"))
+                    expect(status).to_contain_text("起点或丢帧模式发生变化")
+                    provide(1, b'<!DOCTYPE xmeml [<!ENTITY x "blocked">]><xmeml/>')
+                    expect(status).to_contain_text("不支持外部定义")
+            page.set_viewport_size({"width":390,"height":844})
+            assert receipt.evaluate("el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth")
+            form.locator("[name=format]").select_option("edl")
+            expect(receipt).to_be_hidden()
+            assert not inputs.first.input_value()
+            page.locator("#reviewExportModal [data-close]").first.click()
+            page.set_viewport_size({"width":1300,"height":940})
 
         # Use a fresh picker process and two immutable directory trees. Never
         # mutate a directory already granted to Chromium while testing rescans.

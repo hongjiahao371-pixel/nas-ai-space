@@ -158,7 +158,43 @@ def verify(work, client, base, store, endpoint, browser):
     assert video.evaluate("v => [v.videoWidth, v.videoHeight]") == [1280, 720]
     red, _, blue = Image.open(io.BytesIO(video.screenshot())).convert("RGB").getpixel((128, 120))
     assert blue > red + 80
+    picker = guest.locator("[data-public-quality]")
+    time_before = video.evaluate("v=>{v.pause();return v.currentTime}")
+    picker.select_option(index=guest.locator("[data-local-source]").evaluate("o=>o.index"))
+    guest.wait_for_function("()=>document.querySelector('video').readyState>=2")
+    assert video.evaluate("v=>v.paused && v.src.includes('local=true')")
+    assert abs(video.evaluate("v=>v.currentTime") - time_before) < .07
+    picker.select_option(index=guest.locator("[data-cloud-source]").evaluate("o=>o.index"))
+    guest.wait_for_function("()=>document.querySelector('video').readyState>=2")
+    assert not video.evaluate("v=>v.src.includes('local=true')")
     guest.close()
+    for stalled in (False, True):
+        guest = browser.new_page(viewport={"width":390, "height":844})
+        # An intercepted cloud response simulates a connection that never produces
+        # headers, or an expired signature. Let the direct NAS retry through.
+        pending = []
+        def intercept(route):
+            if "local=true" in route.request.url or route.request.resource_type != "media":
+                route.continue_()
+            elif stalled:
+                pending.append(route)
+            else:
+                route.fulfill(status=403, body="denied")
+        guest.route(base + "/api/workspace-media/**", intercept)
+        guest.goto(link, wait_until="domcontentloaded")
+        video = guest.locator("video")
+        if stalled:
+            video.evaluate("v=>{v.muted=true;v.play().catch(()=>{});}")
+        expect(guest.locator("[data-playback-route]")).to_contain_text(
+            "云端缓冲超时" if stalled else "云缓存不可用", timeout=18000)
+        expect(guest.locator("[data-public-quality] option:checked")).to_contain_text("NAS 直连")
+        guest.wait_for_function("()=>document.querySelector('video').readyState>=2")
+        assert video.evaluate("v=>v.src.includes('local=true') && v.videoHeight===720")
+        if stalled:
+            guest.wait_for_function("()=>document.querySelector('video').currentTime>.1")
+        if os.environ.get("QA_CLOUD_SCREENSHOT"):
+            guest.locator(".public-quality-slot").screenshot(path=os.environ["QA_CLOUD_SCREENSHOT"]+".route.png")
+        guest.close()
     client.put("/api/settings/cloud-cache", json={"idle_days": 7}).raise_for_status()
     page.locator("[data-toggle-delivery]").click()
     page.locator("#dialogConfirm").click()

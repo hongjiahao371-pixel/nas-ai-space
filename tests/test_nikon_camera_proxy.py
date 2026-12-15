@@ -103,3 +103,46 @@ class NikonCameraProxyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "已有"):
                 nikon.register(self.raw, self.camera, self.store)
             self.assertEqual(target.read_bytes(), b"older entry")
+
+    def test_native_rejects_non_nikon_and_unexpected_timing(self):
+        decoder = self.root / "nikon-ffmpeg"
+        decoder.touch()
+        tags = dict(self.tags, major_brand="niko")
+        video = dict(self.video, width=8268, height=4652, codec_tag_string="NRAW",
+                     avg_frame_rate="60000/1001")
+        for attrs, track in [(self.tags, video), (tags, dict(video, width=30000)),
+                             (tags, dict(video, avg_frame_rate="25/1"))]:
+            with patch.object(nikon, "probe", return_value=(attrs, track, [])), self.assertRaises(ValueError):
+                nikon.prepare(self.raw, self.root / "out.mov", self.store)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_native_preserves_audio_and_rejects_partial_decode(self):
+        # A stand-in emitting known YUV frames exercises the pipe, not TICO decoding.
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "sine=frequency=500:duration=0.2", "-c:a", "pcm_s16le", "-f", "mov",
+                        str(self.raw)], check=True)
+        decoder = self.root / "nikon-ffmpeg"
+        tags = dict(self.tags, major_brand="niko", timecode="05:00:00:00")
+        track = dict(width=256, height=180, codec_tag_string="NRAW", r_frame_rate="25/1",
+                     avg_frame_rate="25/1", nb_frames="5", duration="0.2")
+        probe = nikon.probe
+        def inspect(path):
+            return (tags, track, [{}]) if path == self.raw else probe(path)
+        output = self.root / "out.mov"
+        with patch.object(nikon, "probe", side_effect=inspect):
+            for count in [4, 5]:
+                decoder.write_text("#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(bytes([128])*"
+                                   + str(128 * 90 * 3 // 2 * count) + ")\n")
+                decoder.chmod(0o700)
+                if count == 4:
+                    with self.assertRaises(ValueError):
+                        nikon.prepare(self.raw, output, self.store)
+                    self.assertFalse(output.exists())
+                else:
+                    nikon.prepare(self.raw, output, self.store)
+        meta, picture, tracks = probe(output)
+        self.assertEqual((meta["timecode"], int(picture["nb_frames"]), len(tracks)), ("05:00:00:00",5,1))
+        def audio(path):
+            return subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path),
+                                            "-map", "0:a", "-c", "copy", "-f", "hash", "-"])
+        self.assertEqual(audio(output), audio(self.raw))

@@ -6,6 +6,7 @@
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| 2026-12-15 第二批候选 | 尼康 Z 8 NEV 原片解码、云缓存超时切回直连、扩展 0.8.4 文件入库和剪辑标记核对 | [12 月 15 日补测](ACCEPTANCE-seek-nikon-delivery.md)，未部署 |
 | 2026-12-15 候选功能 | DXF 透视图纸、三维动画、专业视频代理登记、裁剪图查找、截断 PNG 部分索引、云缓存内容比对、扩展 0.8.3 | [逐项实测与边界](ACCEPTANCE-seek-preview-retrieval.md)，未部署 |
 | [访客字段权限](https://help.fnnas.com/articles/v1/seek/seek-share) | 原链接可修改评论、下载和五个字段的权限。描述、评级、状态可授权编辑 | 两个浏览器实测收回权限、重新开放和旧表单拦截。关闭下载仍可播放。[记录](ACCEPTANCE-visitor-permissions.md) |
 | 项目审阅原片关联 | 导出 Premiere XML 或 FCPXML 时可在本机匹配不同子目录中的同名原片 | Chromium、Firefox 逐条回读通过。桌面剪辑软件导入仍待验证。[使用与验收](ACCEPTANCE-editor-relink.md) |
@@ -65,7 +66,7 @@
 | 视频代理与云缓存 | 原有浏览器代理／云缓存外，新增 720p／1080p ProRes Proxy、ZIP、可写媒体库原片旁副本及缓存清理 | Resolve 实测 25 fps、29.97 丢帧与三种旋转角度，原片离线后从代理读取画面。只读媒体库可下载 ZIP 后通过 SMB 解压，Premiere 和 Final Cut Pro 桌面待测。[方向与旧项目验收](ACCEPTANCE-editing-proxy-orientation.md) |
 | CAD／新增设计软件格式 | 新增 STEP／STP、IGES／IGS、BREP／BRP、3DM、IFC、DXF，JPEG XL 接入兼容预览 | CAD 两种浏览器实测；JPEG XL 在 NAS 原生运行时实际转换、项目／客户预览及链接撤销均通过。v1.11.1 已上线 DWG、CDR、IDML、INDD、BLEND 与二进制 USD；具体样本覆盖与限制见下文 |
 | 媒体库音视频预览及 VCD | 按文件内容区分 MPEG／RIFF-CDXA 视频和普通 DAT。媒体库详情自动准备浏览器播放预览 | 两类 VCD 和 AIFF 在媒体库、项目和客户链接中实测播放定位，见 [v1.14.5 验收](ACCEPTANCE-v1.14.5.md) |
-| 相机原生视频 | 尼康 Z 8 相机代理已在三个网页入口实测，Resolve 已直接渲染该 NEV；佳能 C70 的 CRM 已通过 LibRaw 逐帧生成网页代理 | Linux NEV 原生解码、其他 CRM 变体、BRAW、X-OCN 和部分 RED 仍待验收。[尼康实测](ACCEPTANCE-nikon-camera-proxy.md) · [佳能实测](ACCEPTANCE-canon-raw-preview.md) |
+| 相机原生视频 | 尼康 Z 8 相机代理已在三个网页入口实测，Resolve 已直接渲染该 NEV；佳能 C70 的 CRM 已通过 LibRaw 逐帧生成网页代理 | Linux ARM64 已解码这份 Z 8 原件。其他 CRM 变体、BRAW、X-OCN 和部分 RED 仍待验收。[尼康实测](ACCEPTANCE-nikon-camera-proxy.md) · [佳能实测](ACCEPTANCE-canon-raw-preview.md) |
 | 剪辑软件交换 | EDL、Premiere 标记等已有 | Resolve 25 fps／29.97 DF 的既有验收保留；Premiere 桌面环境仍缺少。本轮另完成两组 ProRes Proxy 的 Resolve 桌面关联／播放，不能据此推定 Premiere 或 Final Cut Pro 通过 |
 | 抖音作品播放器 | 扩展 0.6.2 在独立浏览器中识别当前作品，过滤页头和推荐区域 | 两种浏览器实站识别成功，原件入库用自制 MP4 验证。[验收](ACCEPTANCE-v1.14.6.md) |
 | 采集时逐项标签与提示词 | 整批通用标签可与每项追加标签合并，支持查看、编辑及复制提示词，回执可打开所在文件夹 | Chromium 和 Firefox 实测本地说明文件及 v1.14.5 项目原件。[验收](ACCEPTANCE-clipper-0.8.0.md) |

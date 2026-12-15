@@ -116,6 +116,66 @@ form.addEventListener('submit',async event=>{
   } catch(error) {say(error.message);} finally {setBusy(false);updateDestination();}
 });
 
+// Only files explicitly picked by the user. No cookies, remote fetch or URL guessing.
+function socialPermalink(value) {
+  const url = webUrl(value.trim());
+  const host = url.hostname.replace(/^www\./, '');
+  if (url.protocol !== 'https:' || url.port || value.length > 2048 || url.pathname.length > 800)
+    throw new Error('请填写完整的 HTTPS 作品链接');
+  const status = /^(?:\/([a-zA-Z0-9_]{1,15})|\/i\/web)\/status\/(\d{1,22})(?:\/(?:photo|video)\/\d+)?\/?$/.exec(url.pathname);
+  if (status && ['x.com','twitter.com'].includes(host))
+    return 'https://x.com/' + (status[1] || 'i/web') + '/status/' + status[2];
+  const pin = /^\/pin\/(?:[^/]+-)?(\d{1,25})\/?$/.exec(url.pathname);
+  if (pin && host === 'pinterest.com') return 'https://www.pinterest.com/pin/' + pin[1] + '/';
+  throw new Error('请使用 X 帖子或 Pinterest 单个 Pin 的完整链接');
+}
+
+const offlineForm = $('#socialImport');
+const offlineNote = $('#socialNote');
+function clearSocialFiles() {
+  offlineForm.elements.files.value = '';
+  offlineNote.textContent = '';
+}
+$('#destination').addEventListener('change', clearSocialFiles);
+$('#folder').addEventListener('change', clearSocialFiles);
+form.addEventListener('submit', clearSocialFiles);
+offlineForm.elements.files.onchange = () => {
+  const count = offlineForm.elements.files.files.length;
+  offlineNote.textContent = count ? '已选择 '+count+' 个文件，请核对原帖和目标文件夹。' : '';
+};
+offlineForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (busy) return;
+  try {
+    const inputs = offlineForm.elements;
+    const page = socialPermalink(inputs.permalink.value);
+    const author = inputs.author.value.trim();
+    const files = [...inputs.files.files];
+    const options = currentOptions();
+    if (options.destination !== 'nas' || !connection) throw new Error('请先连接 NAS 项目');
+    if (!files.length || files.length > 20 || files.reduce((sum,file)=>sum+file.size,0)>200*1024*1024)
+      throw new Error('一次可选择 1 到 20 个文件，总共不超过 200 MB');
+    const items = files.map(file => {
+      const kind = /\.mp4$/i.test(file.name) ? 'video' : 'image';
+      const limit = kind === 'video' ? 100 : 20;
+      if (kind === 'image' && !/\.(?:jpe?g|gif|webp|png)$/i.test(file.name))
+        throw new Error('请选择 JPG、PNG、GIF、WebP 或 MP4 文件');
+      if (!file.size || file.size > limit*1024*1024) throw new Error(file.name+' 为空或超过 '+limit+' MB');
+      return {kind,page,author,media:file.slice(0,file.size,file.type),title:file.name,
+        prompt:$('#promptText').value.trim(),tags:options.tags};
+    });
+    setBusy(true);
+    const target = {...connection};
+    await grantSave();
+    await NASUploadQueue.enqueue(target, options, items);
+    offlineForm.reset();
+    $('#uploads').open = true;
+    offlineNote.textContent = '已加入上传队列，共 '+items.length+' 项。请查看上传记录。';
+    NASUploadQueue.kick().catch(error=>say(error.message));
+  } catch (error) { offlineNote.textContent = error.message; }
+  finally { setBusy(false); }
+});
+
 function visibleItems() {
   const kind=$('#kindFilter').value;
   return (pageMaterials?.items||[]).filter(item=>kind==='all'||item.kind===kind);
@@ -241,6 +301,13 @@ async function collect(tab,merge=false) {
   if(result?.unavailable) {
     if(!merge||result.discardPrevious||pageMaterials?.url!==result.url) {
       pageMaterials=result;selected.clear();lastSelected=null;$('#promptOption').hidden=true;renderCandidates();
+    }
+    if ($('#destination').value==='nas' && ['X','Pinterest'].includes(result.site)) {
+      const field = offlineForm.elements.permalink;
+      if (!field.value && !offlineForm.elements.files.files.length) {
+        try { field.value = socialPermalink(tab.url); } catch {}
+      }
+      $('#socialFiles').open = true;
     }
     throw new Error(result.reason || '当前作品尚未加载，请稍后重新扫描');
   }

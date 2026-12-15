@@ -8,6 +8,7 @@
 
 | 项目 | 现状 | 下一步 |
 |---|---|---|
+| 2026-12-15 第二批候选 | 尼康 Z 8 NEV 原片解码、云缓存超时切回直连、扩展 0.8.4 文件入库和剪辑标记核对 | [12 月 15 日补测](ACCEPTANCE-seek-nikon-delivery.md)，未部署 |
 | 2026-12-15 候选功能 | DXF 透视图纸、三维动画、专业视频代理登记、裁剪图查找、截断 PNG 部分索引、云缓存内容比对、扩展 0.8.3 | [逐项实测与边界](ACCEPTANCE-seek-preview-retrieval.md)，未部署 |
 | 原链接访客权限 | 可切换下载、评论及字段权限。保存后撤销旧媒体凭证，写入前复查权限 | [Chromium 和 Firefox 已验收](ACCEPTANCE-visitor-permissions.md)，公网云端签名地址寿命另验 |
 | 批量关联剪辑原片 | 多机位同名素材可按子目录和大小匹配，保留各版本时间码 | [两种浏览器已验收](ACCEPTANCE-editor-relink.md)，Premiere 和 Final Cut 桌面待验 |
@@ -47,7 +48,7 @@
 | 入库标签与文件夹 | 文件夹、标签、撤销、跨项目拒绝及 SVG 原件实测通过 | 公开交付完成，保持回归 |
 | 图片生成提示词 | NAS 真实模型、逐图编辑保存及偏好已实测 | 第三方云服务仍需适用配置，未计通过 |
 | 社媒实站覆盖 | 六站隔离样例与 Instagram 既有实站覆盖，抖音新增两种浏览器实站识别，Pinterest 新增两页误收复测，移动版微博新增真实画作的浏览器保存及文件入库验收 | 逐站使用公开可访问作品核对，不绕过访问限制，不把失败当通过 |
-| 专有相机素材 | 尼康 Z 8 相机代理与佳能 C70 原片已实测，其他机型与专有解码覆盖有限 | 研究可合法取得的运行环境与实际样片；有可用路径再实现／测试 |
+| 专有相机素材 | 尼康 Z 8 原片及配套代理与佳能 C70 原片已实测，其他机型与专有解码覆盖有限 | 研究可合法取得的运行环境与实际样片；有可用路径再实现／测试 |
 | 剪辑软件／格式细节 | Resolve 已有标记及代理实测；其他环境和复杂格式有限 | 继续检查开放交换格式与现有环境能覆盖的缺口 |
 | 远程访问便利性 | v1.12.1 地址提示、匿名检查和配置说明已实现并在 NAS 验收 | 完成公开交付；实际公网域名和托管服务不计完成 |
 | 用户的项目权限总览 | v1.14.0 已实现，NAS 原生和正式部署验收通过 | 已完成公开发行核验 |
@@ -72,7 +73,7 @@ Pinterest 登录页与编号不匹配时会停止采集。两种浏览器已核�
 
 佳能 EOS C70 的 CRM 已在独立实例完成逐帧解码和网页预览。[佳能实测](ACCEPTANCE-canon-raw-preview.md)
 
-Linux NEV 原生解码、其他 CRM 变体、部分社媒实站下载、Premiere／Final Cut 桌面及平台托管服务仍待相应素材或环境。BRAW 保留，Safari 跳过。[独立扩展验收](ACCEPTANCE-v1.14.6.md)
+Linux ARM64 已解码这份 Z 8 原件。其他 CRM 变体、部分社媒实站下载、Premiere／Final Cut 桌面及平台托管服务仍待相应素材或环境。BRAW 保留，Safari 跳过。[独立扩展验收](ACCEPTANCE-v1.14.6.md)
 
 官方对照：[插件](https://help.fnnas.com/articles/v1/seek/seek-browser-extension)、[格式](https://help.fnnas.com/articles/v1/seek/seek-format)、[交付](https://help.fnnas.com/articles/v1/seek/seek-share)。当前实现及既有验收见 [总对照](SEEK-ALIGNMENT.md)。
 

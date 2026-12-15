@@ -31,3 +31,5 @@ __pycache__
 .nas-ai-docker
 .nas-ai-operation.lock
 integrations/review-proxy/registered/
+integrations/nikon-camera-proxy/registered/
+integrations/nikon-camera-proxy/nikon-ffmpeg

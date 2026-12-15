@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=137">
+  <link rel="stylesheet" href="/assets/styles.css?v=138">
 </head>
 <body>
   <div class="app-shell">
@@ -1032,6 +1032,13 @@
       <p id="reviewExportSourceTiming" class="muted" hidden>适用于剪辑时间线从原片时间码开始的项目。每个版本沿用自己的起点和丢帧设置。</p>
       <label id="reviewExportFolder" hidden>剪辑电脑上的原片目录（可选）<input name="media_folder" autocomplete="off" placeholder="/Volumes/Data/素材 或 D:\素材"><small>填写后关联该目录中的原片。整项目导出可核对子目录和同名文件，目录不会发给 NAS。</small></label>
       <p id="reviewExportImportHelp" class="muted"></p></div>
+      <details id="reviewRoundtrip" hidden>
+        <summary>核对导入后的标记</summary>
+        <p class="muted">在剪辑前从软件重新导出同一条时间线。两份文件仅在浏览器内比较，不会上传。若导出为资源包，请选其中的 Info.fcpxml。</p>
+        <label>工作台导出的原始 XML<input type="file" accept=".xml,.fcpxml"></label>
+        <label>剪辑软件重新导出的 XML<input type="file" accept=".xml,.fcpxml"></label>
+        <p role="status" class="hint"></p>
+      </details>
       <fieldset id="reviewMediaPlan" hidden>
         <legend>核对原片</legend>
         <strong data-relink-count role="status"></strong>
@@ -1090,6 +1097,6 @@
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
 <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=137"></script>
+  <script src="/assets/app.js?v=138"></script>
 </body>
 </html>

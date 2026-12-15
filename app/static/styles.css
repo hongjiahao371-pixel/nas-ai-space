@@ -2501,3 +2501,9 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 
 .cloud-video-actions { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; }
 @media(max-width:520px){ .cloud-video-actions { flex-direction:column; } }
+
+.public-quality-slot [data-playback-route]:not(:empty) { display:block; margin-top:4px; font-size:var(--fs-xs); color:var(--muted); }
+#reviewRoundtrip { border:1px solid var(--line); border-radius:8px; padding:10px; min-width:0; }
+#reviewRoundtrip summary { cursor:pointer; }
+#reviewRoundtrip label { display:grid; min-width:0; gap:4px; margin-top:8px; }
+#reviewRoundtrip input { width:100%; min-width:0; max-width:100%; }

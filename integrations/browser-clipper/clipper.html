@@ -18,6 +18,18 @@
         </form>
       </details>
       <label>目标文件夹<select id="folder"><option value="">项目根目录</option></select></label>
+      <details id="socialFiles">
+        <summary>用原帖链接和本机文件入库</summary>
+        <form id="socialImport">
+          <p class="hint">页面无法读取时，可选择已获授权并保存到本机的同一作品文件。沿用下方通用标签和提示词。</p>
+          <label>作品链接<input type="url" name="permalink" placeholder="X 帖子或 Pinterest 单个 Pin" required maxlength="2048"></label>
+          <label>作者（可选）<input name="author" maxlength="120"></label>
+          <label>图片或 MP4 视频<input type="file" name="files" multiple required accept=".jpg,.jpeg,.png,.gif,.webp,.mp4"></label>
+          <small>最多 20 项，共 200 MB。单张图片限 20 MB，视频限 100 MB。</small>
+          <button type="submit">加入上传队列</button>
+          <span id="socialNote" role="status"></span>
+        </form>
+      </details>
     </div>
   </section>
   <details id="uploads">

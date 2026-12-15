@@ -259,6 +259,7 @@ function closeModal(modal) {
     $('#reviewPrintSheet').replaceChildren();
   }
   if (modal.id === 'reviewExportModal') {
+    clearRoundtrip();
     closeModal($('#reviewPrintModal'));
     reviewExportForm.elements.media_folder.value = '';
     resetReviewPrompt();
@@ -6702,8 +6703,16 @@ function publicQuality(version) {
   const labels = { '480p': '480p · 省流', '720p': '720p · 流畅' };
   const variants = Object.entries(version?.qualities || {});
   if (!variants.length) return '';
-  return `<label class="public-quality">画质<select data-public-quality><option value="${esc(version.media_url)}">标准</option>${variants.map(([quality, url]) =>
-    `<option value="${esc(url)}"${quality === version.cloud_quality ? ' selected data-cloud-source' : ''}>${esc(labels[quality] || quality)}${quality === version.cloud_quality ? ' · 云缓存' : ''}</option>`).join('')}</select></label>`;
+  const options = variants.map(([quality, url]) => {
+    const name = esc(labels[quality] || quality);
+    if (quality !== version.cloud_quality) return `<option value="${esc(url)}">${name}</option>`;
+    const fallback = new URL(url, location.href);
+    fallback.searchParams.set('local', 'true');
+    return `<option value="${esc(url)}" selected data-cloud-source>${name} · 云缓存</option>
+      <option value="${esc(fallback.pathname + fallback.search)}" data-local-source>${name} · NAS 直连</option>`;
+  }).join('');
+  return `<label class="public-quality">画质<select data-public-quality><option value="${esc(version.media_url)}">标准</option>${options}</select></label>
+    <span role="status" data-playback-route></span>`;
 }
 
 // Use the playback origin, not an embedded camera timecode. A frame number here
@@ -9825,6 +9834,10 @@ $('#publicAssets').addEventListener('change', event => {
   if (!event.target.matches('[data-public-quality]')) return;
   const video = $('.public-asset-stage > video', event.target.closest('.public-asset'));
   if (!video) return;
+  clearTimeout(video.cloudWait);
+  video.cloudWait = null;
+  const message = $('[data-playback-route]', video.closest('.public-asset'));
+  if (message) message.textContent = '';
   video.toggleAttribute('data-cloud-playback', event.target.selectedOptions[0]?.hasAttribute('data-cloud-source'));
   switchPublicPlayback(video, event.target.value);
 });
@@ -9998,15 +10011,42 @@ window.addEventListener('resize', () => {
   $$('#publicAssets [data-public-asset]').forEach(renderPublicPins);
 });
 
-$('#publicAssets').addEventListener('error', event => {
-  const video = event.target;
-  if (!video.matches('video[data-cloud-playback]')) return;
-  video.removeAttribute('data-cloud-playback');
+function fallbackCloudVideo(video, reason) {
+  if (!video.isConnected || !video.hasAttribute('data-cloud-playback')) return;
+  const card = video.closest('.public-asset');
+  const picker = $('[data-public-quality]', card);
+  const local = picker?.querySelector('[data-local-source]');
+  if (!local || !picker.selectedOptions[0]?.hasAttribute('data-cloud-source')) return;
   const source = new URL(video.src);
   if (source.origin !== location.origin || !source.pathname.startsWith('/api/workspace-media/')) return;
   source.searchParams.set('local', 'true');
-  switchPublicPlayback(video, source.href);
-}, true);
+  if (source.href !== new URL(local.value, location.href).href) return;
+  clearTimeout(video.cloudWait);
+  video.removeAttribute('data-cloud-playback');
+  picker.value = local.value;
+  $('[data-playback-route]', card).textContent = reason + '，已切换至 NAS 直连';
+  switchPublicPlayback(video, local.value);
+}
+
+for (const name of ['play','waiting','stalled','playing','pause','ended','emptied','error']) {
+  $('#publicAssets').addEventListener(name, event => {
+    const video = event.target;
+    if (!video.matches('video[data-cloud-playback]')) return;
+    if (name === 'error') return fallbackCloudVideo(video, '云缓存不可用');
+    if (['playing','pause','ended','emptied'].includes(name)) {
+      clearTimeout(video.cloudWait);
+      video.cloudWait = null;
+      return;
+    }
+    if (video.paused || video.cloudWait || video.readyState >= 3) return;
+    const position = video.currentTime, url = video.src;
+    video.cloudWait = setTimeout(() => {
+      video.cloudWait = null;
+      if (!video.paused && !video.ended && video.src === url && video.readyState < 3 &&
+          Math.abs(video.currentTime - position) < .05) fallbackCloudVideo(video, '云端缓冲超时');
+    }, 10000);
+  }, true);
+}
 
 $('#publicAssets').addEventListener('submit', async event => {
   const form = event.target.closest('[data-public-edit]');
@@ -10052,9 +10092,36 @@ function resetReviewPrompt() {
 for (const key of ['scope', 'status', 'sort']) {
   reviewExportForm.elements[key].addEventListener('change', resetReviewPrompt);
 }
+const roundtrip = $('#reviewRoundtrip');
+let roundtripRevision = 0;
+function clearRoundtrip() {
+  roundtripRevision++;
+  roundtrip.open = false;
+  for (const input of $$('input',roundtrip)) input.value = '';
+  $('[role=status]',roundtrip).textContent = '';
+}
+roundtrip.addEventListener('change',async () => {
+  const revision = ++roundtripRevision;
+  const status = $('[role=status]',roundtrip);
+  const [original,returned] = $$('input',roundtrip).map(el=>el.files[0]);
+  if (!original || !returned) {status.textContent='请选择两份文件';return;}
+  const format = reviewExportForm.elements.format.value;
+  status.textContent = '核对标记中…';
+  try {
+    const {checkTimeline} = await import('/assets/review-roundtrip.js?v=1');
+    const message = await checkTimeline(original,returned,format);
+    if (revision === roundtripRevision) status.textContent = message;
+  } catch (error) {
+    if (revision === roundtripRevision) status.textContent = error.message;
+  } finally {
+    if (revision === roundtripRevision && roundtrip.open) status.scrollIntoView({block:'nearest'});
+  }
+});
 function updateReviewExportFields() {
   const fields = reviewExportForm.elements;
   const format = fields.format.value;
+  clearRoundtrip();
+  roundtrip.hidden = !['premiere','fcpxml'].includes(format);
   $('#reviewExportTiming').hidden = !['premiere', 'edl', 'fcpxml'].includes(format);
   const useSource = fields.timeline_origin.value === 'source';
   $('#reviewExportManualTiming').hidden = useSource;
