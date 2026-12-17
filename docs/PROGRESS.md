@@ -1,3 +1,7 @@
+## 2026-12-17 素材库与项目审阅的播放画质
+
+候选分支新增视频画质切换、后台预生成和同源代理复用。Chromium、Firefox 验证 4K 视频切换和续播，尼康 Z 8 原片在三入口合计调用一次外部解码器。详见[使用与验收](ACCEPTANCE-playback-quality.md)。未更新正式 NAS 和公开镜像。
+
 ## 2026-12-15 尼康原片、客户播放、社媒入库和审阅回导
 
 候选版本在 macOS 与 Linux ARM64 上直接解码一份尼康 Z 8 原片。新增云缓存超时回退、采集扩展 0.8.4 的原帖文件入库、Premiere 与 Final Cut Pro 两种 XML 的标记核对。使用范围与未完成的桌面端和公网验证见[补测记录](ACCEPTANCE-seek-nikon-delivery.md)。正式服务和公开镜像未变更。

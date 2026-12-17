@@ -3,6 +3,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +25,10 @@ LOW_BITRATE_PROFILES = {
     "480p": (854, 480, "620k", "1240k", "64k"),
     "720p": (1280, 720, "1250k", "2500k", "80k"),
 }
+# Full HD is on-demand for staff viewing high-resolution originals. Do not
+# expand the set of qualities available on a customer's share.
+PLAYBACK_PROFILES = {**LOW_BITRATE_PROFILES, "1080p": (1920, 1080, "3000k", "6000k", "128k")}
+
 
 def needs_browser_proxy(source: Path) -> bool:
     if source.suffix.lower() not in {".mp4", ".m4v", ".webm"}:
@@ -75,7 +80,7 @@ def usable_proxy(path: Path) -> bool:
 
 
 def _render_low_bitrate(source: Path, output: Path, quality: str, input_format: str = "", *, fit_portrait: bool = False) -> None:
-    width, height, rate, buffer, audio_rate = LOW_BITRATE_PROFILES[quality]
+    width, height, rate, buffer, audio_rate = PLAYBACK_PROFILES[quality]
     input_options = ["-protocol_whitelist", "file", "-f", input_format] if input_format else []
     max_w, max_h = str(width), str(height)
     if fit_portrait:
@@ -314,26 +319,71 @@ def library_proxy_path(settings: Settings, file: dict, source_revision: str) -> 
     return settings.cache_dir / "library-media" / str(int(file["id"])) / (digest + suffix)
 
 
-def generate_library_proxy(settings: Settings, file: dict | None, revision: str, cancelled: Callable[[], bool]) -> None:
+def generate_library_proxy(
+    settings: Settings, file: dict | None, revision: str, cancelled: Callable[[], bool],
+    *, quality: str | None = None,
+) -> Path:
     if not file or file["kind"] not in {"video", "audio"}:
         raise ValueError("可预览的音视频文件不存在")
+    if quality is not None and (file["kind"] != "video" or quality not in PLAYBACK_PROFILES):
+        raise ValueError("不支持的代理画质")
     if revision != f"{file['size']}:{file['mtime_ns']}":
         raise ValueError("原文件已更新，请重新打开预览")
-    source = indexed_source_path(settings, file)
-    target = library_proxy_path(settings, file, revision)
-    if target.is_file():
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".render-", dir=target.parent) as work:
-        staged = Path(work) / target.name
-        if file["kind"] == "video":
-            _render_video_proxy(settings, source, staged, cancelled)
+    base = library_proxy_path(settings, file, revision)
+    target = low_bitrate_path(base, quality) if quality else base
+    base.parent.mkdir(parents=True, exist_ok=True)
+    # Multiple project versions can reference the same library file. Only take
+    # this lock after a version lock, never wait for another queued worker.
+    with (base.parent / ".render.lock").open("a+b") as lock:
+        while not cancelled():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(.1)
         else:
-            _render_audio_proxy(source, staged)
-        if cancelled():
             raise InterruptedError
-        indexed_source_path(settings, file)
-        staged.replace(target)
+        source = indexed_source_path(settings, file)
+        if usable_proxy(target):
+            return target
+        with tempfile.TemporaryDirectory(prefix=".render-", dir=base.parent) as work:
+            def publish(path: Path) -> None:
+                staged = Path(work) / path.name
+                if cancelled():
+                    raise InterruptedError
+                indexed_source_path(settings, file)
+                if not usable_proxy(staged):
+                    raise RuntimeError("生成的代理文件为空")
+                staged.replace(path)
+
+            # A directly playable source only needs the requested rendition.
+            if not usable_proxy(base) and (not quality or needs_browser_proxy(source)):
+                if file["kind"] == "video":
+                    _render_video_proxy(settings, source, Path(work) / base.name, cancelled)
+                else:
+                    _render_audio_proxy(source, Path(work) / base.name)
+                publish(base)
+            if quality:
+                _render_low_bitrate(base if usable_proxy(base) else source, Path(work) / target.name, quality,
+                                    fit_portrait=True)
+                publish(target)
+        return target
+
+
+def _reuse_project_video(settings, version, proxy, progress, cancelled):
+    file = {"id": version["file_id"], "path": version["path"], "kind": "video",
+            "size": version["source_size"], "mtime_ns": version["mtime_ns"]}
+    revision = f"{file['size']}:{file['mtime_ns']}"
+    for quality in (None, *LOW_BITRATE_PROFILES):
+        if quality:
+            progress(.45, f"正在准备 {quality} 省流版本")
+        cached = generate_library_proxy(settings, file, revision, cancelled, quality=quality)
+        destination = low_bitrate_path(proxy, quality) if quality else proxy
+        # Both are immutable cache entries, replaced atomically on refresh.
+        try:
+            os.link(cached, destination)
+        except OSError:
+            shutil.copyfile(cached, destination)
 
 
 # A scan can invalidate a version while FFmpeg is running. Only the worker
@@ -349,9 +399,12 @@ def _render_project_proxy(settings, version, source, work, progress, cancelled):
     filmstrip = work / "filmstrip.jpg"
     waveform = work / "waveform.png"
     if version["kind"] == "video":
-        _render_video_proxy(settings, source, proxy, cancelled)
-        progress(0.45, "正在生成 480p 和 720p 省流版本")
-        generate_low_bitrate_variants(proxy, cancelled)
+        if version.get("reuse_source"):
+            _reuse_project_video(settings, version, proxy, progress, cancelled)
+        else:
+            _render_video_proxy(settings, source, proxy, cancelled)
+            progress(0.45, "正在生成 480p 和 720p 省流版本")
+            generate_low_bitrate_variants(proxy, cancelled)
         source = proxy
         progress(0.7, "正在生成封面与胶片条")
         _run([
@@ -465,6 +518,7 @@ def _generate_proxy_locked(
         progress(0.05, "正在准备代理媒体")
         with tempfile.TemporaryDirectory(prefix=".proxy-", dir=target) as work:
             staged = Path(work)
+            version["reuse_source"] = source_revision is not None
             outputs = _render_project_proxy(settings, version, source, staged, progress, cancelled)
             keys = ("proxy_path", "poster_path", "filmstrip_path", "waveform_path")
             paths = {key: str(target / path.name) if path.is_file() else "" for key, path in zip(keys, outputs)}

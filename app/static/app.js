@@ -2577,6 +2577,80 @@ function seekReviewTime(media, value) {
   else media.addEventListener('loadedmetadata', seek, { once: true });
 }
 
+function bindPlaybackQuality(host, video, ticket, endpoint, current) {
+  if (!ticket.playback_revision) return;
+  const standard = video.src;
+  const original = !ticket.preview_url && (!ticket.variant || ticket.variant === 'original');
+  host.innerHTML = `<label>画质<select aria-label="播放画质">
+    <option value="standard">${original ? '原画' : '标准'}</option>
+    ${original ? '<option value="1080p">1080p</option>' : ''}
+    <option value="720p">720p</option><option value="480p">480p</option>
+  </select></label><span role="status"></span>
+  ${host.id === 'filePlayback' ? '<button type="button" class="secondary">预生成代理</button>' : ''}`;
+  host.hidden = false;
+  const select = $('select', host);
+  const status = $('[role="status"]', host);
+  const prepareButton = $('button', host);
+  const pathFor = quality => `${endpoint}/playback/${quality}?revision=${encodeURIComponent(ticket.playback_revision)}`;
+  if (prepareButton) {
+    prepareButton.title = '在后台准备各档播放画质，不切换当前视频';
+    prepareButton.onclick = async () => {
+      prepareButton.disabled = true;
+      let queued = 0;
+      try {
+        for (const option of select.options) {
+          if (!current() || !host.contains(select)) return;
+          if (option.value === 'standard') continue;
+          const result = await api(`${pathFor(option.value)}&prepare=true`, {method: 'POST'});
+          if (result.status === 'processing') queued++;
+        }
+        if (current()) toast(queued ? `正在后台准备 ${queued} 档画质，可在任务中心查看` : '各档画质已就绪');
+      } catch (error) {
+        if (current()) toast(error.message, true);
+      } finally {
+        prepareButton.disabled = false;
+      }
+    };
+  }
+  let active = 'standard';
+  let sequence = 0;
+  select.onchange = async () => {
+    const id = ++sequence;
+    const quality = select.value;
+    const valid = () => id === sequence && current() && video.isConnected && host.contains(select);
+    status.textContent = '';
+    if (quality === active) return;
+    let url = standard;
+    try {
+      if (quality !== 'standard') {
+        const path = pathFor(quality);
+        let prepare = true;
+        while (valid()) {
+          const result = await api(`${path}&prepare=${prepare}`, {method: 'POST'});
+          if (!valid()) return;
+          if (result.status === 'ready' && result.url) {
+            url = result.url;
+            break;
+          }
+          if (result.status !== 'processing') throw new Error('画质准备失败，重新选择可重试');
+          status.textContent = '准备中…';
+          prepare = false;
+          await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+      }
+      if (!valid()) return;
+      active = quality;
+      status.textContent = '';
+      switchPlayback(video, url);
+    } catch (error) {
+      if (!valid()) return;
+      status.textContent = '';
+      select.value = active;
+      toast(error.message, true);
+    }
+  };
+}
+
 async function openFileViewer(fileId, matchTime = null) {
   if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
   currentMomentRevision = ''; $('#confirmedMomentTime').value = '';
@@ -2588,6 +2662,7 @@ async function openFileViewer(fileId, matchTime = null) {
   state.currentFileUrl = '';
   $('#filePreview').innerHTML = '<div class="viewer-loading">正在安全读取原文件…</div>';
   $('#fileName').textContent = '正在载入';
+  $('#filePlayback').hidden = true;
   $('#filePath').textContent = '';
   $('#filePreviewNote').hidden = true;
   $('#fileFacts').innerHTML = '';
@@ -2670,6 +2745,8 @@ async function openFileViewer(fileId, matchTime = null) {
       $('#filePreview').innerHTML = `<video controls preload="metadata" src="${esc(ticket.preview_url || ticket.url)}"></video>`;
       const video = $('#filePreview video');
       seekReviewTime(video, matchTime);
+      bindPlaybackQuality($('#filePlayback'), video, ticket, `/api/files/${fileId}`,
+        () => request === fileViewerRequest && modal.classList.contains('open'));
       $('#videoMoments').hidden = false;
       $('#videoMomentQuery').value = state.searchQuery || '';
       loadVideoMoments(fileId, $('#videoMomentQuery').value);
@@ -5483,6 +5560,7 @@ async function renderVersionComparison(leftId, rightId) {
   const other = asset?.versions.find(item => item.id === leftId);
   if (!current || !other) return;
   reviewVersionRequest += 1;
+  $('#reviewPlayback').hidden = true;
   state.versionCompare = true;
   disposeReviewViewer();
   $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
@@ -5539,6 +5617,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     !state.versionCompare && $('#assetReviewModal').classList.contains('open');
   const versionChanged = state.currentVersionId !== Number(version.id);
   state.currentVersionId = Number(version.id);
+  $('#reviewPlayback').hidden = true;
   $('#searchReviewFrame').hidden = version.kind !== 'video';
   state.versionCompare = false;
   versionCompareRequest += 1;
@@ -5622,6 +5701,9 @@ async function loadReviewVersion(versionId, seekTime = null) {
     if (media) {
       media.addEventListener('timeupdate', updateReviewTimecode);
       seekReviewTime(media, seekTime);
+      if (variant === 'best' && media.matches('video')) {
+        bindPlaybackQuality($('#reviewPlayback'), media, ticket, `/api/asset-versions/${version.id}`, current);
+      }
     }
     const artifacts = [];
     if (version.filmstrip_path) artifacts.push('filmstrip');
@@ -9839,18 +9921,22 @@ $('#publicAssets').addEventListener('change', event => {
   const message = $('[data-playback-route]', video.closest('.public-asset'));
   if (message) message.textContent = '';
   video.toggleAttribute('data-cloud-playback', event.target.selectedOptions[0]?.hasAttribute('data-cloud-source'));
-  switchPublicPlayback(video, event.target.value);
+  switchPlayback(video, event.target.value);
 });
 
-function switchPublicPlayback(video, url) {
+function switchPlayback(video, url) {
   const time = Math.max(video.currentTime, Number(video.dataset.switchTime || 0));
   const playing = (!video.paused && !video.ended) || video.dataset.switchPlaying === 'true';
+  const rate = Number(video.dataset.switchRate || video.playbackRate);
+  video.dataset.switchRate = rate;
   video.dataset.switchTime = time;
   video.dataset.switchPlaying = playing;
   video.onloadedmetadata = () => {
     video.onloadedmetadata = null;
     delete video.dataset.switchTime;
     delete video.dataset.switchPlaying;
+    delete video.dataset.switchRate;
+    video.playbackRate = rate;
     if (time > 0) video.currentTime = Math.min(time, video.duration);
     if (playing) video.play().catch(() => {});
   };
@@ -10025,7 +10111,7 @@ function fallbackCloudVideo(video, reason) {
   video.removeAttribute('data-cloud-playback');
   picker.value = local.value;
   $('[data-playback-route]', card).textContent = reason + '，已切换至 NAS 直连';
-  switchPublicPlayback(video, local.value);
+  switchPlayback(video, local.value);
 }
 
 for (const name of ['play','waiting','stalled','playing','pause','ended','emptied','error']) {

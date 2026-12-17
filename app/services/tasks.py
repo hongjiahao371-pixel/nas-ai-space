@@ -163,7 +163,7 @@ class TaskManager:
         if task_type == "comment_video_preview":
             return task_type, payload["comment_id"], payload["name"], payload["revision"]
         if task_type == "library_media_proxy":
-            return task_type, payload.get("file_id"), payload.get("source_revision")
+            return task_type, payload.get("file_id"), payload.get("source_revision"), payload.get("quality")
         if task_type == "office_preview":
             identifier = ("file", payload["file_id"]) if payload.get("file_id") else ("version", payload.get("version_id"))
             return task_type, identifier, payload.get("source_revision", "")
@@ -359,6 +359,7 @@ class TaskManager:
                     await asyncio.to_thread(
                         generate_library_proxy, self.settings, self.database.get_file(int(payload["file_id"])),
                         payload["source_revision"], lambda: self.database.is_task_cancelled(task_id),
+                        quality=payload.get("quality"),
                     )
                     message = "媒体库播放预览已生成"
                 elif task["type"] == "generate_proxy":

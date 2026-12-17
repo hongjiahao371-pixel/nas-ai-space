@@ -2556,6 +2556,52 @@ class APITests(unittest.TestCase):
         self.assertEqual((version["kind"], version["proxy_path"], version["notes"]), ("other", "", "原有备注"))
         state.workspaces.delete_project(project["id"])
 
+    def test_playback_scopes_tasks_checks_visibility_and_rejects_stale_tickets(self):
+        from app.services.proxy import library_proxy_path, low_bitrate_path
+        folder = SCAN_ROOT / f"quality-{time.time_ns()}"
+        folder.mkdir()
+        source = folder / "sample.mp4"
+        source.write_bytes(b"quality fixture")
+        library = state.database.create_library("播放测试", str(folder))
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        file = state.database.fetchone("SELECT * FROM files WHERE library_id=?", (library["id"],))
+        project = state.workspaces.create_project("测试画质", "", "#7c8cff", None)
+        asset = state.workspaces.create_asset(project["id"], file, None, file["name"], None)
+        origin = f"/api/files/{file['id']}"
+        version = f"/api/asset-versions/{asset['cover_version_id']}"
+        revision = self.client.post(version + "/ticket").json()["playback_revision"]
+        query = f"?revision={revision}"
+        url = origin + "/playback/480p" + query
+        alt = version + "/playback/480p" + query
+        with patch.object(state.tasks, "_enqueue", new=AsyncMock()) as enqueue:
+            self.assertEqual(self.client.post(url).json()["status"], "error")
+            self.assertEqual(self.client.post(url.replace("480p", "8k")).status_code, 400)
+            self.assertEqual(enqueue.await_count, 0)
+            for route in (url, alt, url.replace("480p", "720p"), url.replace("480p", "1080p")):
+                self.assertEqual(self.client.post(route + "&prepare=true").json()["status"], "processing")
+            self.assertEqual(enqueue.await_count, 3)
+            for call in enqueue.await_args_list:
+                state.database.execute("UPDATE tasks SET status='failed' WHERE id=?", (call.args[2],))
+            self.assertEqual(self.client.post(alt).json()["status"], "error")
+            self.assertEqual(enqueue.await_count, 3)
+            self.client.post(url + "&prepare=true")
+            self.assertEqual(enqueue.await_count, 4)
+            state.database.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (enqueue.await_args.args[2],))
+        base = library_proxy_path(settings, file, f"{file['size']}:{file['mtime_ns']}")
+        base.parent.mkdir(parents=True, exist_ok=True)
+        low_bitrate_path(base, "480p").write_bytes(b"proxy")
+        for route in (url, alt):
+            ticket = self.client.post(route).json()
+            self.assertEqual(self.client.get(ticket["url"]).content, b"proxy")
+        with patch("app.main._allowed_library", return_value=False):
+            self.assertEqual(self.client.post(url).status_code, 404)
+            self.assertEqual(self.client.post(alt).json()["status"], "ready")
+        source.write_bytes(b"replacement")
+        self.assertEqual(self.client.post(alt).status_code, 409)
+        scan_library(state.database, library, lambda *_: None, lambda: False)
+        self.assertEqual(self.client.post(url).status_code, 409)
+        state.workspaces.delete_project(project["id"])
+
     def test_library_media_preview_reuses_revision_and_preserves_original(self) -> None:
         from app.services.proxy import library_proxy_path
         folder = SCAN_ROOT / f"library-preview-{time.time_ns()}"
@@ -3246,7 +3292,9 @@ class APITests(unittest.TestCase):
             if current["status"] in {"completed", "failed", "cancelled"}:
                 break
             time.sleep(0.03)
-        file_row = state.database.fetchone("SELECT * FROM files WHERE name = ?", (media.name,))
+        file_row = state.database.fetchone(
+            "SELECT * FROM files WHERE library_id = ? AND name = ?", (created.json()["id"], media.name),
+        )
         state.database.execute("UPDATE files SET captured_at = ? WHERE id = ?", ("2023-08-09T10:11:12", file_row["id"]))
 
         timeline = self.client.get("/api/timeline", params={"year": 2023, "month": 8, "kind": "video"})

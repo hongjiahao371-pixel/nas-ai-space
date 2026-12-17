@@ -2507,3 +2507,18 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
 #reviewRoundtrip summary { cursor:pointer; }
 #reviewRoundtrip label { display:grid; min-width:0; gap:4px; margin-top:8px; }
 #reviewRoundtrip input { width:100%; min-width:0; max-width:100%; }
+
+.staff-quality:not([hidden]), .staff-quality label {
+  display: flex; align-items: center; gap: 7px; flex: none;
+  font-size: var(--fs-sm); color: var(--muted); white-space: nowrap;
+}
+.staff-quality select {
+  margin: 0; width: auto; height: var(--ctl-h-sm); padding: 0 8px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  color: var(--text); background: var(--panel-raised); cursor: pointer;
+}
+#filePlayback { margin: 12px 0; flex-wrap: wrap; }
+#filePlayback button { height: var(--ctl-h-sm); }
+.review-transport:has(#reviewPlayback:not([hidden])) {
+  overflow-x: auto; justify-content: safe center; white-space: nowrap;
+}

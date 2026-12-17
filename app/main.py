@@ -49,7 +49,10 @@ from app.services.local_ai import LocalAIClient
 from app.services.look_files import LUT_EXTENSIONS
 from app.services.productivity import ARTIFACT_TYPES, ProductivityService
 from app.services.proxy import comment_is_audio_only, comment_video_cache, comment_video_revision
-from app.services.proxy import LOW_BITRATE_PROFILES, library_proxy_path, low_bitrate_path, needs_browser_proxy, needs_browser_audio_proxy
+from app.services.proxy import (
+    LOW_BITRATE_PROFILES, PLAYBACK_PROFILES, library_proxy_path, low_bitrate_path,
+    needs_browser_proxy, needs_browser_audio_proxy, usable_proxy,
+)
 from app.services.recycle import RecycleBin
 from app.services.review_interchange import export_review_markers
 from app.services.review_reports import REVIEW_COLUMNS, review_pdf, review_prompt, review_report_row, review_workbook
@@ -60,7 +63,7 @@ from app.services.integration_keys import create_key, public_keys, resolve_key, 
 from app.services.watcher import LibraryWatcher
 from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
-from app.services.scanner import RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
+from app.services.scanner import indexed_source_path, RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
 from app.services.share_presentation import LOGO_LIMIT, POSTER_LIMIT
 from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
 from app.services.share_settings import ShareRemoval, ShareSettingsPatch, ShareVerification
@@ -1207,10 +1210,10 @@ async def _prepare_asset_preview(version: dict, user_id: int | None) -> dict:
         if revision != f"{file['size']}:{file['mtime_ns']}":
             return {"preview_status": "error"}
         cached = library_proxy_path(settings, file, revision)
-        if cached.is_file():
+        if usable_proxy(cached):
             return {"library_proxy": str(cached)}
         payload["file_id"] = file["id"]
-        scope = "json_extract(payload_json,'$.file_id')"
+        scope = "coalesce(json_extract(payload_json,'$.quality'),'')='' AND json_extract(payload_json,'$.file_id')"
         identifier_value = file["id"]
     else:
         scope = "json_extract(payload_json,'$.version_id')"
@@ -3489,6 +3492,63 @@ async def create_asset_look_preview(
     return {"task_id": task_id, "existing": False}
 
 
+def _playback_revision(file: dict) -> str:
+    return hashlib.sha256(f"{file['id']}:{file['size']}:{file['mtime_ns']}".encode()).hexdigest()
+
+
+async def _playback_quality(file: dict | None, quality: str, revision: str, request_render: bool,
+                            principal: dict, version: dict | None = None) -> dict:
+    if not file or file["kind"] != "video" or quality not in PLAYBACK_PROFILES:
+        raise HTTPException(status_code=400, detail="请选择视频和支持的画质")
+    if revision != _playback_revision(file):
+        raise HTTPException(status_code=409, detail="原片已更新，请重新打开预览")
+    try:
+        await asyncio.to_thread(indexed_source_path, settings, file)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="原片已变化，请重新扫描后打开") from exc
+    source_revision = f"{file['size']}:{file['mtime_ns']}"
+    candidates = [library_proxy_path(settings, file, source_revision)]
+    if version and version.get("proxy_status") == "ready":
+        proxy = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version["id"]) / "proxy.mp4"
+        if str(proxy) == version.get("proxy_path") and usable_proxy(proxy):
+            candidates.insert(0, proxy)
+    latest = None
+    if not request_render:
+        # Read the task before checking disk. A finished worker has already
+        # published the file. Polling never submits a new task.
+        latest = state.database.fetchone(
+            """SELECT status FROM tasks WHERE type='library_media_proxy'
+               AND json_extract(payload_json,'$.file_id')=? AND json_extract(payload_json,'$.source_revision')=?
+               AND json_extract(payload_json,'$.quality')=? ORDER BY id DESC LIMIT 1""",
+            (file["id"], source_revision, quality),
+        )
+    for base in candidates:
+        path = low_bitrate_path(base, quality)
+        if usable_proxy(path) and not path.is_symlink():
+            name = f"{Path(file['name']).stem}-{quality}.mp4"
+            return {"status": "ready", "url": _workspace_ticket(str(path), "video/mp4", name)}
+    if request_render:
+        await state.tasks.submit_unique(
+            "library_media_proxy", {"file_id": file["id"], "source_revision": source_revision, "quality": quality},
+            priority=5, user_id=principal.get("user_id"),
+        )
+    elif not latest or latest["status"] not in {"running", "pending"}:
+        return {"status": "error"}
+    return {"status": "processing"}
+
+
+@app.post("/api/files/{file_id}/playback/{quality}")
+async def library_playback(file_id: int, quality: str, revision: str, principal: Auth, prepare: bool = False):
+    return await _playback_quality(_visible_file(file_id, principal), quality, revision, prepare, principal)
+
+
+@app.post("/api/asset-versions/{version_id}/playback/{quality}")
+async def version_playback(version_id: int, quality: str, revision: str, principal: Auth, prepare: bool = False):
+    version, _, _ = _version_context(version_id, principal)
+    file = state.database.get_file(version["file_id"]) if version.get("file_id") else None
+    return await _playback_quality(file, quality, revision, prepare, principal, version)
+
+
 @app.post("/api/asset-versions/{version_id}/ticket")
 async def asset_version_ticket(
     version_id: int,
@@ -3540,6 +3600,8 @@ async def asset_version_ticket(
         "variant": selected,
         "expires_in": 3600,
     }
+    if file and version["kind"] == "video" and variant == "best":
+        result["playback_revision"] = _playback_revision(file)
     if include_document_preview and variant == "best" and supports_document_preview(Path(path), version["kind"]):
         result["document_preview"] = document_preview(Path(path))
     result.update({key: value for key, value in preparation.items() if key == "preview_status"})
@@ -5871,6 +5933,8 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
         except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError):
             result["preview_unavailable"] = True
     elif prepare_media_preview and row["kind"] in {"video", "audio"}:
+        if row["kind"] == "video":
+            result["playback_revision"] = _playback_revision(row)
         preparation = await _prepare_asset_preview({"file_id": file_id, "kind": row["kind"]}, principal.get("user_id"))
         if cached := preparation.get("library_proxy"):
             mime = "video/mp4" if row["kind"] == "video" else "audio/mp4"

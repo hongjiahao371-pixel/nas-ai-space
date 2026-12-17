@@ -98,6 +98,63 @@ class CloudProxyTests(unittest.TestCase):
             self.generate(version)
             render.assert_called_once()
 
+    def test_automatic_projects_and_library_share_one_render_per_revision(self):
+        revision = f"{self.good['size']}:{self.good['mtime_ns']}"
+        versions = []
+        for name in ("One", "Two"):
+            project = self.ws.create_project(name, "", "#123456", None)
+            asset = self.ws.create_asset(project["id"], self.good, None, name, None)
+            versions.append(asset["cover_version_id"])
+        gate = Barrier(3)
+
+        def prepare(version):
+            gate.wait(timeout=5)
+            if version is None:
+                return self.proxy.generate_library_proxy(self.settings, self.good, revision, lambda: False)
+            return Path(self.generate(version, revision)["proxy_path"])
+
+        with patch.object(self.proxy, "_render_video_proxy", wraps=self.proxy._render_video_proxy) as render, \
+                patch.object(self.proxy, "_render_low_bitrate", wraps=self.proxy._render_low_bitrate) as low, \
+                ThreadPoolExecutor(max_workers=3) as pool:
+            paths = list(pool.map(prepare, [None, *versions]))
+            self.assertEqual(render.call_count, 1)
+            self.assertEqual(low.call_count, 2)
+            for path in paths[1:]:
+                self.assertEqual(path.read_bytes(), paths[0].read_bytes())
+                for quality in ("480p", "720p"):
+                    self.assertEqual(self.proxy.low_bitrate_path(path, quality).read_bytes(),
+                                     self.proxy.low_bitrate_path(paths[0], quality).read_bytes())
+            self.generate(versions[0])
+            self.assertEqual(render.call_count, 2)
+        self.assertEqual(self.source.read_bytes(), self.video)
+
+    def test_direct_video_generates_only_requested_quality_and_rechecks_before_publish(self):
+        revision = f"{self.good['size']}:{self.good['mtime_ns']}"
+        base = self.proxy.library_proxy_path(self.settings, self.good, revision)
+
+        def generate(quality, cancelled=lambda: False):
+            return self.proxy.generate_library_proxy(self.settings, self.good, revision, cancelled, quality=quality)
+
+        with self.assertRaises(InterruptedError):
+            generate("720p", lambda: True)
+        with self.assertRaises(ValueError):
+            generate("../720p")
+        path = generate("480p")
+        self.assertTrue(self.proxy.usable_proxy(path))
+        self.assertFalse(base.exists())
+        self.assertFalse(self.proxy.low_bitrate_path(base, "720p").exists())
+
+        def changed(source, output, *args, **kwargs):
+            output.write_bytes(b"partial")
+            self.source.write_bytes(self.video + b"changed")
+
+        with patch.object(self.proxy, "_render_low_bitrate", side_effect=changed):
+            with self.assertRaises(ValueError):
+                generate("720p")
+        self.assertFalse(self.proxy.low_bitrate_path(base, "720p").exists())
+        with self.assertRaises(ValueError):
+            generate("480p")
+
     def test_missing_quality_is_regenerated_without_replacing_main_proxy(self):
         asset = self.ws.create_asset(self.project, self.good, None, "Sample", None)
         version = asset["cover_version_id"]
