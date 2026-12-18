@@ -25,6 +25,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from app.config import Settings
+from app.services.design_search import MEDIA_SQL, PAGE_LIMIT, visual_pages
 from app.services.local_ai import LocalAIClient
 from app.services.scanner import indexed_source_path
 from app.services.vectors import VectorStore
@@ -56,7 +57,7 @@ class MultimodalService:
         self._gate = threading.Lock()
         self._query_gate = threading.Lock()
         self._cache_lock = threading.Lock()
-        self._cache: dict[str, tuple[float, list[float]]] = {}
+        self._cache: dict[str | bytes, tuple[float, list[float]]] = {}
         self.state_path = settings.data_dir / "multimodal-index.db"
         self.stopping=lambda:False
 
@@ -95,7 +96,7 @@ class MultimodalService:
         return vector
 
     def search(self, query: str, limit: int, kind: str = "", library_ids=None, file_ids=None) -> list[dict]:
-        if not self.enabled or kind not in {"", "image", "video", "audio"}:
+        if not self.enabled or kind not in {"", "image", "video", "audio", "document"}:
             return []
         if library_ids == [] or file_ids == []:
             return []
@@ -147,7 +148,7 @@ class MultimodalService:
         policy = {**self.policy(), **values}
         if policy['mode'] not in {'continuous', 'night'} or policy['order'] not in {'latest', 'oldest', 'smallest'}:
             raise ValueError('索引模式或顺序无效')
-        if policy['kind'] not in {'', 'image', 'video', 'audio'}:
+        if policy['kind'] not in {'', 'image', 'video', 'audio', 'document'}:
             raise ValueError('素材类型无效')
         if not 1 <= int(policy['batch_size']) <= 200 or any(not 0 <= int(policy[k]) <= 23 for k in ['start_hour','end_hour']):
             raise ValueError('索引批次或时间无效')
@@ -228,9 +229,27 @@ class MultimodalService:
             raise ValueError('请先启用素材语义模型')
         if library_ids == [] or file_ids == []:
             return []
-        with self.interactive_request():
-            vector = self.embed(content, timeout=90)
-        return self.vectors.search(vector,limit,kind,library_ids,file_ids)
+        # Changing filters need not rerun inference. Cache vectors, never the
+        # reference pixels or the caller's authorized results.
+        key = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).digest()
+        with self._cache_lock:
+            cached = self._cache.get(key)
+        if cached and time.monotonic() - cached[0] < 120:
+            vector = cached[1]
+        else:
+            with self.interactive_request():
+                vector = self.embed(content, timeout=90)
+            with self._cache_lock:
+                if len(self._cache) >= 128:
+                    self._cache.pop(next(iter(self._cache)))
+                self._cache[key] = (time.monotonic(), vector)
+        if file_ids is None:
+            return self.vectors.search(vector, limit, kind, library_ids, visual_only=kind != "audio")
+        hits = []
+        for start in range(0, len(file_ids), 2000):
+            hits.extend(self.vectors.search(vector, limit, kind, library_ids, file_ids[start:start+2000],
+                                            visual_only=kind != "audio"))
+        return sorted(hits, key=lambda hit: hit["score"], reverse=True)[:limit]
 
     def heartbeat(self, status="running"):
         with self._state() as db:
@@ -252,14 +271,14 @@ class MultimodalService:
                 if library_ids is not None:
                     clause = " AND f.library_id IN (" + ",".join("?" for _ in library_ids) + ")"
                     params = list(library_ids)
-                result["total_media"] = db.execute("""SELECT COUNT(*) FROM source.files f
+                result["total_media"] = db.execute(f"""SELECT COUNT(*) FROM source.files f
                     JOIN source.libraries l ON l.id=f.library_id WHERE l.enabled=1
                     AND f.status<>'missing' AND f.id NOT IN (SELECT file_id FROM source.excluded_project_files)
-                    AND f.kind IN ('image','video','audio')""" + clause, params).fetchone()[0]
+                    AND {MEDIA_SQL}""" + clause, params).fetchone()[0]
                 db.row_factory=sqlite3.Row
-                entries=[dict(r) for r in db.execute("""SELECT m.*,f.mtime_ns,f.size,f.kind FROM media_index m
+                entries=[dict(r) for r in db.execute(f"""SELECT m.*,f.mtime_ns,f.size,f.kind FROM media_index m
                     JOIN source.files f ON f.id=m.file_id JOIN source.libraries l ON l.id=f.library_id
-                    WHERE l.enabled=1 AND f.status<>'missing'
+                    WHERE l.enabled=1 AND f.status<>'missing' AND {MEDIA_SQL}
                     AND f.id NOT IN (SELECT file_id FROM source.excluded_project_files)"""+clause,params)]
                 current=[r for r in entries if r['signature']==self.signature(r)]
                 valid=[r for r in current if r['status']=='ready' and r['points']>0]
@@ -298,6 +317,8 @@ class MultimodalService:
     def signature(self, file: dict) -> str:
         value = [MODEL_REVISION, file["mtime_ns"], file["size"], self.settings.multimodal_video_frames,
                  self.settings.multimodal_audio_segments]
+        if file.get('kind') == 'document':
+            value += ['design-pages-v1', PAGE_LIMIT]
         if file.get('kind') == 'video':
             value += ['scene-audio-v2', self.settings.multimodal_scene_frames, self.settings.multimodal_video_audio]
         return hashlib.sha256(json.dumps(value).encode()).hexdigest()
@@ -330,6 +351,12 @@ class MultimodalService:
 
     def media_inputs(self, file: dict, path: Path, temporary: Path):
         kind = file["kind"]
+        if kind == "document":
+            for page, rendered, total in visual_pages(self.settings, path, temporary):
+                yield self.image_input(rendered), f"设计文档 · 第 {page} 页", None, None
+            if total > PAGE_LIMIT:
+                yield None, f"文档共 {total} 页，画面搜索仅覆盖前 {PAGE_LIMIT} 页", None, None
+            return
         if kind == "image":
             try:
                 image = self.image_input(path)
@@ -415,6 +442,8 @@ class MultimodalService:
                            "signature": signature, "source_label": label, "start_time": start, "end_time": end,
                            "content": label + (f" · {start:.1f} 秒" if start is not None else ""),
                            "model_revision": MODEL_REVISION}
+                if file['kind'] == 'document':
+                    payload['page_number'] = index + 1
                 if file['kind'] == 'video':
                     payload['sampling_revision'] = 'boundary-v3'
                 points.append({"id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"nas-ai:{file['id']}:{signature}:{index}")),
@@ -432,7 +461,7 @@ class MultimodalService:
             "must": [{"key": "file_id", "match": {"value": int(file["id"])}}],
             "must_not": [{"has_id": [point['id'] for point in points]}]}}, timeout=60)
         response.raise_for_status()
-        coverage = "image" if file["kind"] == "image" else "sampled_frames" if file["kind"] == "video" else "sampled_audio"
+        coverage = {"image": "image", "document": "design_pages", "video": "sampled_frames", "audio": "sampled_audio"}[file["kind"]]
         with self._state() as db:
             db.execute("INSERT OR REPLACE INTO media_index VALUES (?,?,?,?,?,?,?)",
                        (file["id"], signature, "ready", len(points), coverage, "", time.time()))
@@ -453,8 +482,8 @@ class MultimodalService:
         policy = self.policy()
         with sqlite3.connect(f"file:{self.settings.database_path}?mode=ro", uri=True) as source:
             source.row_factory = sqlite3.Row
-            files = [dict(row) for row in source.execute("""SELECT f.* FROM files f JOIN libraries l ON l.id=f.library_id
-                WHERE l.enabled=1 AND f.status<>'missing' AND f.kind IN ('image','video','audio')
+            files = [dict(row) for row in source.execute(f"""SELECT f.* FROM files f JOIN libraries l ON l.id=f.library_id
+                WHERE l.enabled=1 AND f.status<>'missing' AND {MEDIA_SQL}
                   AND f.id NOT IN (SELECT file_id FROM excluded_project_files)""")]
         all_ids={int(f['id']) for f in files}
         with self._state() as db:

@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=139">
+  <link rel="stylesheet" href="/assets/styles.css?v=140">
 </head>
 <body>
   <div class="app-shell">
@@ -379,6 +379,7 @@
                 <label class="project-select-page"><input type="checkbox" id="selectProjectPage"> 本页全选</label>
                 <span id="projectSelectionCount" aria-live="polite"></span>
                 <button type="button" class="secondary" id="clearProjectSelection" hidden>清空选择</button>
+                <button type="button" class="secondary" id="batchProxyOpen" hidden>批量生成代理</button>
                 <button type="button" class="secondary" id="shareProjectSelection" hidden>分享所选</button>
               </div>
               <form class="project-batch-form" id="projectBatchForm" hidden>
@@ -414,7 +415,7 @@
         <!-- 阶段三（布局重构）：搜索视图改为三栏工作台（筛选轨 / 结果区+工具栏 / 检查器） -->
         <section class="view workbench-view" id="view-search">
           <form class="large-search" data-search-form><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input name="q" id="mainSearchInput" placeholder="输入自然语言，例如“去年在海边拍的日落”…" autocomplete="off"><button>搜索</button></form>
-          <div class="visual-search-tools"><button class="secondary" id="openImageSearch">以图搜图 / 框选局部</button></div><div class="workbench" id="searchWorkbench">
+          <div class="visual-search-tools"><button class="secondary" id="openImageSearch">以图搜图 / 框选局部</button><select id="visualProjectFilter" aria-label="按项目当前版本筛选画面" hidden><option value="">不限项目</option></select><button class="secondary" id="clearVisualSearch" hidden>退出画面搜索</button></div><div class="workbench" id="searchWorkbench">
             <aside class="wb-rail" id="searchRail" aria-label="搜索筛选">
               <div class="rail-block">
                 <div class="rail-title"><span>类型</span></div>
@@ -571,7 +572,7 @@
           <article class="panel admin-only" id="multimodalPanel" hidden>
  <div class="panel-head"><div><span class="eyebrow">直接理解画面与声音</span><h2>素材语义索引</h2></div><span class="status-badge" id="multimodalBadge">读取中</span></div>
  <div class="index-control-summary" id="multimodalSummary"></div>
- <p class="hint">查询会优先获得资源。暂停将在当前模型请求结束后生效，已经完成的索引会保留。</p>
+ <p class="hint">查询会优先获得资源。设计文档支持 64 MB 以内的 PDF、CDR、IDML 和 INDD，最多索引前 6 页画面。暂停会保留已完成的索引。</p>
  <form class="index-batch-form" id="multimodalPolicyForm">
   <label>执行模式<select name="mode"><option value="continuous">持续处理</option><option value="night">仅在指定时间处理</option></select></label>
   <label>开始时间<input name="start_hour" type="number" min="0" max="23" value="0"></label>
@@ -1090,13 +1091,35 @@
   <!-- 阶段二：通用确认 / 输入弹窗（替代原生 confirm/prompt） -->
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dialogTitle" id="dialogModal"><div class="modal-card compact-modal"><span class="eyebrow" id="dialogEyebrow">确认操作</span><h2 id="dialogTitle"></h2><p id="dialogBody"></p><label id="dialogField" hidden><span id="dialogLabel"></span><input id="dialogInput"></label><div class="dialog-actions"><button class="secondary" id="dialogCancel" type="button">取消</button><button class="primary" id="dialogConfirm" type="button">确定</button></div></div></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<div class="modal" role="dialog" aria-modal="true" id="imageSearchModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">视觉检索</span><h2>以图搜图</h2><p>选择参考图片后可拖动框选局部；不框选则搜索整张图。图片仅用于本次检索。</p><label class="secondary image-file-label">选择图片<input id="visualReference" type="file" accept="image/jpeg,image/png,image/webp" hidden></label><canvas id="visualCanvas" hidden></canvas><div class="card-actions"><button class="secondary" id="resetVisualCrop">使用整张图</button><button class="primary" id="submitVisualSearch" disabled>搜索素材库</button></div></div></div>
+<div class="modal" role="dialog" aria-modal="true" id="imageSearchModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">视觉检索</span><h2>以图搜图</h2><p>选择图片后可框选局部，或直接搜索整张图。沿用搜索页的媒体库和筛选条件。</p>
+<button type="button" id="visualDrop"><strong>选择、拖入或粘贴参考图</strong><span>JPEG、PNG 或 WebP，最大 20 MB</span></button>
+<input id="visualReference" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+<label class="visual-scope">查找范围<select id="visualKind">
+<option value="visual">图片、视频和设计文档</option><option value="image">仅图片</option>
+<option value="video">仅视频画面</option><option value="document">仅设计文档</option>
+</select></label>
+<label class="visual-scope">限定项目<select id="visualProject"><option value="">不限项目</option></select></label>
+<p class="hint">选定项目后只检索有权访问的当前版本。文档画面覆盖 64 MB 以内的 PDF、CDR、IDML、INDD，最多前 6 页。</p><canvas id="visualCanvas" hidden></canvas><div class="card-actions"><button class="secondary" id="resetVisualCrop">使用整张图</button><button class="primary" id="submitVisualSearch" disabled>搜索素材库</button></div></div></div>
 <div class="modal" role="dialog" aria-modal="true" id="clipModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">片段交付</span><h2>导出视频片段</h2><p>保留原始视频，生成可下载的 MP4 片段，最长 5 分钟。</p><form id="clipForm"><input name="file_id" type="hidden"><div class="form-grid"><label>开始（秒）<input name="start" type="number" min="0" step="0.01" required></label><label>结束（秒）<input name="end" type="number" min="0" step="0.01" required></label></div><button class="primary">开始导出</button></form></div></div>
 
   <div class="modal" role="dialog" aria-modal="true" id="integrationKeyModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><h2>保存集成密钥</h2><p>密钥仅显示这一次。请放在调用方服务端，关闭后无法再次查看。</p><label>只读密钥<input id="integrationKeyValue" readonly autocomplete="off" spellcheck="false"></label><button class="secondary" id="copyIntegrationKey">复制密钥</button></div></div>
   <div id="projectSelectionBox" class="project-selection-box" aria-hidden="true" hidden></div>
-<div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
+<div class="modal" id="batchProxyModal" role="dialog" aria-modal="true" aria-labelledby="batchProxyTitle">
+    <div class="modal-card">
+      <button class="modal-close" data-close aria-label="关闭">×</button>
+      <h2 id="batchProxyTitle">批量生成代理</h2>
+      <p id="batchProxySelection"></p>
+      <form id="batchProxyForm">
+        <label>代理用途<select name="purpose"><option value="playback">在线播放 · MP4</option><option value="editing">剪辑软件 · ProRes Proxy</option></select></label>
+        <label>分辨率<select name="profile"><option value="480p">480p</option><option value="720p" selected>720p</option><option value="1080p">1080p</option></select></label>
+        <p class="hint" id="batchProxyHelp"></p>
+        <button class="primary">开始准备</button>
+      </form>
+      <div id="batchProxyResult" role="status" hidden></div>
+    </div>
+  </div>
+  <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=139"></script>
+  <script src="/assets/app.js?v=140"></script>
 </body>
 </html>

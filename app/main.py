@@ -40,6 +40,7 @@ from app.services.backup_store import BackupStore
 from app.services.backup_schedule import BackupSchedule
 from app.services.recovery import create_database_backup, database_points
 from app.services.document_preview import document_preview, supports_document_preview
+from app.services.design_search import PAGE_LIMIT, page_thumbnail, supports_pages
 from app.services.document_preview import LAYOUT_EXTENSIONS
 from app.services.office_preview import office_pdf_path
 from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, DESIGN_EXTENSIONS, create_thumbnail
@@ -352,6 +353,12 @@ class AssetVersionOrder(BaseModel):
 
 class LookPreviewCreate(BaseModel):
     lut_file_id: int
+
+
+class BatchProxyCreate(BaseModel):
+    asset_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=500)
+    purpose: Literal["playback", "editing"]
+    profile: Literal["480p", "720p", "1080p"]
 
 
 class EditingProxyCreate(BaseModel):
@@ -2142,8 +2149,8 @@ def retry_multimodal(principal:Auth):
 def retry_multimodal_file(file_id:int,principal:Auth):
     _require_admin(principal)
     file=_visible_file(file_id,principal)
-    if file['kind'] not in {'image','video','audio'}:
-        raise HTTPException(400,'仅支持图片、视频和音频素材')
+    if file['kind'] not in {'image','video','audio'} and not supports_pages(file):
+        raise HTTPException(400,'仅支持图片、视频、音频及 64 MB 以内的设计文档')
     if not state.search.multimodal.enabled:
         raise HTTPException(409,'素材语义模型尚未启用')
     with state.search.multimodal.maintenance_lock():
@@ -2243,14 +2250,62 @@ def download_clip(export_id:int,principal:Auth):
     return FileResponse(path,media_type='video/mp4',filename=f'视频片段-{export_id}.mp4')
 
 @app.post('/api/search/image')
-async def search_image(request:Request,principal:Auth,kind:str='image',limit:int=Query(default=20,ge=1,le=60),
-                       library_id:Optional[int]=None,left:float=0,top:float=0,right:float=1,bottom:float=1):
-    if kind not in {'','image','video','audio','visual'}:raise HTTPException(400,'检索类型无效')
+async def search_image(
+    request: Request, principal: Auth, kind: str = 'image', limit: int = Query(default=20, ge=1, le=60),
+    library_id: Optional[int] = None, left: float = 0, top: float = 0, right: float = 1, bottom: float = 1,
+    project_id: int | None = None, date_from: str = "", date_to: str = "", person_id: int | None = None, place_id: int | None = None,
+    event_id: int | None = None, favorite: bool = False, tag: str = "",
+):
+    if kind not in {'','image','video','audio','visual','document'}:raise HTTPException(400,'检索类型无效')
     if not 0<=left<right<=1 or not 0<=top<bottom<=1:raise HTTPException(400,'框选范围无效')
     libraries=_library_ids(principal)
     if library_id is not None:
         _visible_library(library_id,principal);libraries=[library_id]
     if not state.search.multimodal.enabled:raise HTTPException(409,'素材语义模型尚未启用')
+    if project_id is not None:
+        _project_context(project_id, principal)
+    scope = _search_filter_sql(
+        principal, None, date_from, date_to, person_id, place_id, event_id, favorite, tag,
+        library_scope_downstream=True,
+    )
+
+    def candidates():
+        if not scope and project_id is None:
+            return None
+        where, params = scope or ("1=1", [])
+        if project_id is not None:
+            where += """ AND f.id IN (SELECT v.file_id FROM assets a JOIN asset_versions v
+                         ON v.id=a.cover_version_id AND v.asset_id=a.id
+                         WHERE a.project_id=? AND v.archived_at IS NULL)"""
+            params = [*params, project_id]
+        if libraries is not None:
+            if not libraries:
+                return []
+            slots = ",".join("?" for _ in libraries)
+            where += f" AND f.library_id IN ({slots})"
+            params = [*params, *libraries]
+        return [row["id"] for row in state.database.fetchall(
+            f"""SELECT f.id FROM files f JOIN libraries l ON l.id=f.library_id
+                WHERE l.enabled=1 AND f.status <> 'missing' AND ({where})
+                AND f.id NOT IN (SELECT file_id FROM excluded_project_files)""", params)]
+
+    def retrieve(target):
+        file_ids = candidates()
+        vector_kind = "" if kind == "visual" else kind
+        hits = state.search.multimodal.image_search(
+            MultimodalService.image_input(target), max(80, limit * 5), vector_kind, libraries, file_ids,
+        )
+        # A project can change its current version or revoke access during inference.
+        if project_id is not None:
+            _project_context(project_id, principal)
+            file_ids = candidates()
+        if file_ids is not None:
+            permitted = set(file_ids)
+            hits = [hit for hit in hits if (hit.get("payload") or {}).get("file_id") in permitted]
+        return state.search.visual_results(
+            hits, kind, limit, libraries, reference=target if kind in ("image", "visual") else None,
+        )
+
     size=0
     with tempfile.TemporaryDirectory(dir=settings.cache_dir,prefix='visual-query-') as tmp:
         source=Path(tmp)/'reference';target=Path(tmp)/'crop.jpg'
@@ -2271,24 +2326,27 @@ async def search_image(request:Request,principal:Auth,kind:str='image',limit:int
             except (OSError,ValueError) as exc:raise ValueError('请上传有效的JPEG、PNG或WebP图片') from exc
         try:
             await asyncio.to_thread(prepare)
-            vector_kind = '' if kind == 'visual' else kind
-            hits=await asyncio.to_thread(state.search.multimodal.image_search,MultimodalService.image_input(target),max(80,limit*5),vector_kind,libraries)
-            return await asyncio.to_thread(state.search.visual_results,hits,kind,limit,libraries,reference=target if kind=="image" else None)
+            return await asyncio.to_thread(retrieve, target)
         except ValueError as exc:raise HTTPException(400,str(exc)) from exc
         except httpx.HTTPError as exc:raise HTTPException(503,'素材语义服务暂不可用，请稍后重试') from exc
 
 @app.get('/api/files/{file_id}/visual-similar')
-def visual_similar(file_id:int,principal:Auth,limit:int=Query(default=20,ge=1,le=60)):
+def visual_similar(file_id: int, principal: Auth, limit: int = Query(default=20, ge=1, le=60),
+                   page: int | None = Query(None, ge=1, le=PAGE_LIMIT)):
     file=_visible_file(file_id,principal)
     if state.database.ai_excluded(file_id):
         raise HTTPException(409, "该素材已从 AI 索引和搜索中排除")
-    if file['kind']!='image' or not state.search.multimodal.enabled:
+    if page is not None and not supports_pages(file):
+        raise HTTPException(400, "当前文件不支持按页检索")
+    if not state.search.multimodal.enabled or (file["kind"] != "image" and page is None):
         return similar_files(file_id,principal,limit=limit)
     try:
-        path=state.search.multimodal.source_path(file)
-        hits=state.search.multimodal.image_search(MultimodalService.image_input(path),max(80,limit*5),'image',_library_ids(principal))
-        return state.search.visual_results(hits,'image',limit,_library_ids(principal),exclude_id=file_id)
-    except (httpx.HTTPError,ValueError):
+        path = page_thumbnail(settings, file, page) if page else state.search.multimodal.source_path(file)
+        hits=state.search.multimodal.image_search(MultimodalService.image_input(path),max(80,limit*5),'',_library_ids(principal))
+        return state.search.visual_results(hits,'visual',limit,_library_ids(principal),exclude_id=file_id)
+    except (httpx.HTTPError, ValueError, OSError, RuntimeError) as exc:
+        if page:
+            raise HTTPException(409, "无法读取该页画面，请重新打开预览") from exc
         return similar_files(file_id,principal,limit=limit)
 
 
@@ -3496,6 +3554,82 @@ def _playback_revision(file: dict) -> str:
     return hashlib.sha256(f"{file['id']}:{file['size']}:{file['mtime_ns']}".encode()).hexdigest()
 
 
+def _ready_playback_path(file, source_revision, version, quality):
+    candidates = [library_proxy_path(settings, file, source_revision)]
+    if version and version.get("proxy_status") == "ready":
+        proxy = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version["id"]) / "proxy.mp4"
+        if str(proxy) == version.get("proxy_path") and usable_proxy(proxy):
+            candidates.insert(0, proxy)
+    for base in candidates:
+        path = low_bitrate_path(base, quality)
+        if usable_proxy(path) and not path.is_symlink():
+            return path
+    return None
+
+
+def _proxy_job(version: dict, payload: BatchProxyCreate, principal: dict):
+    """Recheck the indexed original and skip existing renders without issuing media tickets."""
+    if not version.get("file_id"):
+        raise FileNotFoundError
+    file = state.database.get_file(version["file_id"])
+    if not file or file["kind"] != "video":
+        raise FileNotFoundError
+    source = indexed_source_path(settings, file)
+    if payload.purpose == "editing":
+        from app.services import editing_proxy
+        revision = editing_proxy.revision(source)
+        if editing_proxy.ready(state.database, settings, version["id"], payload.profile, principal.get("user_id")):
+            return None
+        return "editing_proxy", {"version_id": version["id"], "profile": payload.profile, "revision": revision}
+    revision = f"{file['size']}:{file['mtime_ns']}"
+    if _ready_playback_path(file, revision, version, payload.profile):
+        return None
+    return "library_media_proxy", {"file_id": file["id"], "source_revision": revision, "quality": payload.profile}
+
+
+@app.post("/api/projects/{project_id}/assets/proxies", status_code=202)
+async def batch_project_proxies(project_id: int, payload: BatchProxyCreate, principal: Auth):
+    _project_context(project_id, principal, EDIT_ROLES)
+    if payload.purpose == "editing" and payload.profile == "480p":
+        raise HTTPException(400, "剪辑代理仅支持 720p 或 1080p")
+    ids = list(dict.fromkeys(payload.asset_ids))
+    slots = ",".join("?" for _ in ids)
+    # Resolve the entire selection before scheduling anything. A cross-project
+    # id or stale selection must not partially queue the valid subset.
+    rows = state.database.fetchall(
+        f"""SELECT a.id AS asset_id, a.title, v.id, v.file_id, v.kind, v.proxy_path, v.proxy_status
+            FROM assets a LEFT JOIN asset_versions v ON v.id=a.cover_version_id
+            AND v.asset_id=a.id AND v.archived_at IS NULL
+            WHERE a.project_id=? AND a.id IN ({slots})""", [project_id, *ids],
+    )
+    if len(rows) != len(ids):
+        raise HTTPException(409, "部分素材已移除或不属于当前项目，请刷新后重选")
+    items = []
+    for row in rows:
+        item = {"asset_id": row["asset_id"], "title": row["title"], "version_id": row["id"]}
+        items.append(item)
+        if not row["id"] or row["kind"] != "video":
+            item["status"] = "unavailable" if not row["id"] else "skipped"
+            continue
+        try:
+            job = await asyncio.to_thread(_proxy_job, row, payload, principal)
+        except PermissionError as exc:
+            raise HTTPException(403, "访问权限已更改") from exc
+        except (ValueError, OSError):
+            item["status"] = "unavailable"
+            continue
+        if not job:
+            item["status"] = "ready"
+            continue
+        task_id, existing = await state.tasks.submit_unique(*job, priority=5, user_id=principal.get("user_id"))
+        item.update(task_id=task_id, status="existing" if existing else "queued")
+    counts = {status: sum(item["status"] == status for item in items)
+              for status in ("queued", "existing", "ready", "skipped", "unavailable")}
+    _audit(principal, "asset.batch_proxy", "project", project_id,
+           {"purpose": payload.purpose, "profile": payload.profile, **counts})
+    return {"items": items, "counts": counts}
+
+
 async def _playback_quality(file: dict | None, quality: str, revision: str, request_render: bool,
                             principal: dict, version: dict | None = None) -> dict:
     if not file or file["kind"] != "video" or quality not in PLAYBACK_PROFILES:
@@ -3507,11 +3641,6 @@ async def _playback_quality(file: dict | None, quality: str, revision: str, requ
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail="原片已变化，请重新扫描后打开") from exc
     source_revision = f"{file['size']}:{file['mtime_ns']}"
-    candidates = [library_proxy_path(settings, file, source_revision)]
-    if version and version.get("proxy_status") == "ready":
-        proxy = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version["id"]) / "proxy.mp4"
-        if str(proxy) == version.get("proxy_path") and usable_proxy(proxy):
-            candidates.insert(0, proxy)
     latest = None
     if not request_render:
         # Read the task before checking disk. A finished worker has already
@@ -3522,11 +3651,10 @@ async def _playback_quality(file: dict | None, quality: str, revision: str, requ
                AND json_extract(payload_json,'$.quality')=? ORDER BY id DESC LIMIT 1""",
             (file["id"], source_revision, quality),
         )
-    for base in candidates:
-        path = low_bitrate_path(base, quality)
-        if usable_proxy(path) and not path.is_symlink():
-            name = f"{Path(file['name']).stem}-{quality}.mp4"
-            return {"status": "ready", "url": _workspace_ticket(str(path), "video/mp4", name)}
+    path = _ready_playback_path(file, source_revision, version, quality)
+    if path:
+        name = f"{Path(file['name']).stem}-{quality}.mp4"
+        return {"status": "ready", "url": _workspace_ticket(str(path), "video/mp4", name)}
     if request_render:
         await state.tasks.submit_unique(
             "library_media_proxy", {"file_id": file["id"], "source_revision": source_revision, "quality": quality},
@@ -5991,13 +6119,14 @@ def _cached_thumbnail(row: dict, size: int, *, kind: str | None = None) -> Path:
 
 
 @app.get("/api/files/{file_id}/thumbnail")
-def file_thumbnail(file_id: int, principal: Auth) -> FileResponse:
+def file_thumbnail(file_id: int, principal: Auth, page: int | None = Query(None, ge=1, le=PAGE_LIMIT)) -> FileResponse:
     row = _visible_file(file_id, principal)
     if not Path(row["path"]).is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
     try:
         kind = "image" if Path(row["path"]).suffix.lower() in DESIGN_EXTENSIONS else row["kind"]
-        destination = _cached_thumbnail(row, settings.thumbnail_size, kind=kind)
+        destination = (page_thumbnail(settings, row, page) if page is not None else
+                       _cached_thumbnail(row, settings.thumbnail_size, kind=kind))
     except Exception as exc:
         raise HTTPException(status_code=415, detail=f"无法生成缩略图：{exc}") from exc
     return FileResponse(destination, media_type="image/jpeg")

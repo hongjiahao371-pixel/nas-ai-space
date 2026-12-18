@@ -218,6 +218,27 @@ class ApiImprovementsTests(unittest.TestCase):
   self.patch=patch.object(main,'settings',self.cfg);self.patch.start();self.client=TestClient(main.app);self.client.__enter__()
   self.headers={'Authorization':'Bearer '+self.cfg.api_token}
  def tearDown(self):self.client.__exit__(None,None,None);self.patch.stop();ImprovementsTests.tearDown(self)
+ def test_visual_project_rechecks_cover_and_access_after_inference(self):
+  state=self.main.state
+  ws=state.workspaces
+  project=ws.create_project("定稿", "", "#123456", None)
+  before,after=self.files
+  asset=ws.create_asset(project["id"],before,None,"画册",None)
+  url=f"/api/search/image?kind=visual&project_id={project['id']}"
+  data=(self.library/'IMG_001.jpg').read_bytes()
+  def request():
+   return self.client.post(url,content=data,headers=self.headers)
+  def change_cover(*args):
+   self.assertEqual(args[-1],[before["id"]])
+   ws.add_version(asset["id"],after,"V2","",None)
+   return [self.hit(before),self.hit(after)]
+  with patch.object(state.search.multimodal,'image_search',side_effect=change_cover):
+   response=request()
+   self.assertEqual(response.status_code,200,response.text)
+   self.assertEqual([item["id"] for item in response.json()["results"]],[after["id"]])
+  with patch.object(state.search.multimodal,'image_search',return_value=[self.hit(after)]):
+   with patch.object(ws,'access_role',side_effect=["viewer",None]):
+    self.assertEqual(request().status_code,404)
  def test_image_api_crop_validation_permissions_and_invalid_content(self):
   state=self.main.state
   with patch.object(state.search.multimodal,'image_search',return_value=[self.hit(self.files[0])]) as query:

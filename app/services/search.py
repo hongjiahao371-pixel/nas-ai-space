@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from app.services.design_search import PAGE_LIMIT, supports_pages
 from app.database import Database
 from app.services.local_ai import LocalAIClient
 from app.services.vectors import VectorStore
@@ -386,6 +387,7 @@ class SearchService:
         scores: dict[int, float] = {}
         snippets: dict[int, str] = {}
         match_times: dict[int, float] = {}
+        match_pages: dict[int, int] = {}
         sources: dict[int, set[str]] = {}
         semantic_requested = bool(semantic)
         prefer_media = bool(media_first and semantic_requested and kind in {'image','video','audio'}
@@ -541,6 +543,9 @@ class SearchService:
                     row = prefetched[file_id]
                     rows.setdefault(file_id, row)
                     similarity = max(0.0, min(1.0, float(hit["score"])))
+                    if row["kind"] == "document" and type(payload.get("page_number")) is int:
+                        if 1 <= payload["page_number"] <= PAGE_LIMIT:
+                            match_pages[file_id] = payload["page_number"]
                     multimodal_scores[file_id] = similarity
                     scores[file_id] = scores.get(file_id, 0) + 1.2 / (24 + position) + similarity * 0.35
                     sources.setdefault(file_id, set()).add("素材语义")
@@ -709,6 +714,7 @@ class SearchService:
                 "snippet": snippets.get(file_id, ""),
                 "evidence": snippets.get(file_id) or row["ai_caption"] or row.get("extracted_text") or "",
                 "match_time": match_times.get(file_id),
+                "match_page": match_pages.get(file_id),
                 "source_label": next(
                     (value for value in sources.get(file_id, set()) if value not in {"全文", "语义", "精准重排"}),
                     "",
@@ -747,18 +753,25 @@ class SearchService:
             payload=hit.get('payload') or {};file_id=int(payload.get('file_id') or 0);row=files.get(file_id)
             if not row or file_id==exclude_id or file_id in seen or row['library_id'] not in enabled_libraries:continue
             if library_ids is not None and row['library_id'] not in library_ids:continue
-            if kind == 'visual':
-                if row['kind'] not in {'image', 'video'}:continue
+            if kind != "audio" and payload.get("source_label") == "视频音轨":
+                continue
+            if row["kind"] == "document":
+                page = payload.get("page_number")
+                if not supports_pages(row) or type(page) is not int or not 1 <= page <= PAGE_LIMIT:
+                    continue
+            if kind in ("visual", ""):
+                if row["kind"] not in {"image", "video", "document"}:continue
             elif kind and row['kind']!=kind:continue
             if row['mtime_ns']!=payload.get('mtime_ns') or row['size']!=payload.get('size'):continue
             seen.add(file_id)
             score=float(hit['score'])
             results.append({**{k:row[k] for k in ['id','name','kind','mime_type','size','mtime_ns','width','height','duration']},
                 'path':row['relative_path'],'caption':row['ai_caption'],'snippet':row['ai_caption'] or payload.get('content',''),
+                'match_page':page if row["kind"] == "document" else None,
                 'match_time':payload.get('start_time'),'sources':['以图搜图'],'score':score,'confidence':max(0,min(1,score)),
                 'multimodal_score':score,'matched_terms':[],'coverage':0,'rerank_reason':''})
             if len(results)>=(max(5,limit) if reference else limit):break
-        if reference and kind == 'image' and self.multimodal:
+        if reference and kind in ('image','visual') and self.multimodal:
             from app.services.visual_reference import prefer_reference
             prefer_reference(reference, results, files, self.multimodal.settings)
             results=results[:limit]

@@ -240,6 +240,7 @@ class VectorStore:
         kind: str = "",
         library_ids: list[int] | None = None,
         file_ids: list[int] | None = None,
+        *, visual_only: bool = False,
     ) -> list[dict[str, Any]]:
         if not vector:
             return []
@@ -256,8 +257,12 @@ class VectorStore:
             if not file_ids:
                 return []
             filters.append({"key": "file_id", "match": {"any": file_ids}})
-        if filters:
+        if visual_only and not kind:
+            filters.append({"key": "kind", "match": {"any": ["image", "video", "document"]}})
+        if filters or visual_only:
             payload["filter"] = {"must": filters}
+            if visual_only:
+                payload["filter"]["must_not"] = [{"key": "source_label", "match": {"value": "视频音轨"}}]
         client = self._http()
         response = client.post(
             f"{self.settings.qdrant_url}/collections/{self.settings.qdrant_collection}/points/query",

@@ -252,6 +252,7 @@ function openModal(modal) {
 
 function closeModal(modal) {
   if (!modal?.classList.contains('open')) return;
+  if (modal.id === 'imageSearchModal') clearVisualInput();
   if (modal.id === 'projectModal' || modal.id === 'projectNasModal') hideNasPicker();
   if (modal.id === 'projectModal') projectCreateSession++;
   if (modal.id === 'reviewPrintModal') {
@@ -1252,13 +1253,19 @@ function loadResultThumbnails(root) {
 
 const isLutFile = name => /\.(cube|3dl|look|lut)$/i.test(name || '');
 function hasVisualThumbnail(item) {
-  return ['image', 'video'].includes(item.kind) || isLutFile(item.file_name || item.name);
+  return matchPage(item) || ['image', 'video'].includes(item.kind) || isLutFile(item.file_name || item.name);
+}
+function matchPage(item) {
+  return item.kind === 'document' && Number.isInteger(item.match_page) && item.match_page > 0 ? item.match_page : null;
+}
+function matchThumbnail(item) {
+  return `/api/files/${item.id}/thumbnail${matchPage(item) ? '?page=' + item.match_page : ''}`;
 }
 function resultCard(item) {
   const visual = hasVisualThumbnail(item)
-    ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
+    ? `<img loading="lazy" data-thumbnail="${matchThumbnail(item)}" alt="${esc(item.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[item.kind] || 'files');
-  const moment = item.match_time != null ? `<span class="moment-badge">${icon('play')}${fmtDuration(item.match_time)}</span>` : '';
+  const moment = matchPage(item) ? `<span class="moment-badge">第 ${item.match_page} 页</span>` : item.match_time != null ? `<span class="moment-badge">${icon('play')}${fmtDuration(item.match_time)}</span>` : '';
   const confidence = item.confidence != null ? `<span class="match-tag">匹配 ${Math.round(Number(item.confidence) * 100)}%</span>` : '';
   const status = item.status ? `<span class="index-state ${esc(item.status)}">${item.status === 'ready' ? '完整' : item.status === 'partial' ? '部分' : item.status === 'pending' ? '待处理' : '失败'}</span>` : '';
   const matched = item.matched_terms?.length ? `<span class="match-terms">命中：${esc(item.matched_terms.join('、'))}</span>` : '';
@@ -1267,22 +1274,22 @@ function resultCard(item) {
     ? `<span class="card-feedback"><button data-card-feedback="relevant" data-feedback-file="${item.id}" title="相关">✓</button><button data-card-feedback="irrelevant" data-feedback-file="${item.id}" title="不相关">×</button></span>`
     : '';
   const clipExport = item.kind==='video' ? `<button class="find-similar" data-video-moments="${item.id}" data-time="${item.match_time ?? ''}">核对片段</button><button class="find-similar" data-export-clip="${item.id}" data-time="${item.match_time ?? 0}">导出片段</button>` : '';
-  const similar = `<button class="find-similar" data-find-similar="${item.id}" type="button">找相似</button>`;
-  return `<article class="result-card" data-file="${item.id}" data-time="${item.match_time ?? ''}" tabindex="0" role="button"><div class="result-thumb">${visual}${moment}${favorite}</div><div class="result-body"><h3>${esc(item.name)}</h3><p>${esc(item.snippet || item.caption || item.ai_caption || item.relative_path || item.path)}</p>${matched}<div class="result-meta"><span>${status}${esc(item.kind)} · ${fmtBytes(item.size)}</span><span>${similar}${clipExport}${confidence}<span class="source-tag">${esc((item.sources || []).join(' + '))}</span>${feedback}</span></div></div></article>`;
+  const similar = `<button class="find-similar" data-find-similar="${item.id}" type="button">${matchPage(item) ? '按此页找相似' : '找相似'}</button>`;
+  return `<article class="result-card" data-file="${item.id}" data-page="${matchPage(item) || ''}" data-time="${item.match_time ?? ''}" tabindex="0" role="button"><div class="result-thumb">${visual}${moment}${favorite}</div><div class="result-body"><h3>${esc(item.name)}</h3><p>${esc(item.snippet || item.caption || item.ai_caption || item.relative_path || item.path)}</p>${matched}<div class="result-meta"><span>${status}${esc(item.kind)} · ${fmtBytes(item.size)}</span><span>${similar}${clipExport}${confidence}<span class="source-tag">${esc((item.sources || []).join(' + '))}</span>${feedback}</span></div></div></article>`;
 }
 
 // 阶段三（布局重构）：列表行模式，与网格卡片并列；缩略图复用同一条懒加载管线
 function resultRow(item) {
   const thumb = hasVisualThumbnail(item)
-    ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
+    ? `<img loading="lazy" data-thumbnail="${matchThumbnail(item)}" alt="${esc(item.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[item.kind] || 'files');
   const library = state.libraries.find(entry => entry.id === Number(item.library_id));
-  const moment = item.match_time != null ? ` · 命中 ${fmtDuration(item.match_time)}` : '';
+  const moment = matchPage(item) ? ` · 第 ${item.match_page} 页` : item.match_time != null ? ` · 命中 ${fmtDuration(item.match_time)}` : '';
   const date = item.captured_at || (item.mtime_ns ? new Date(Number(item.mtime_ns) / 1e6).toISOString() : '');
   const meta = [item.kind, fmtBytes(item.size), date ? fmtDate(date) : '', library ? library.name : '']
     .filter(Boolean).join(' · ');
   const favorite = item.favorite != null ? `<button class="card-favorite ${item.favorite ? 'active' : ''}" data-favorite-card="${item.id}" data-enabled="${item.favorite ? '1' : '0'}" aria-label="${item.favorite ? '取消收藏' : '收藏'}">${icon('star')}</button>` : '';
-  return `<div class="result-row" data-file="${item.id}" data-time="${item.match_time ?? ''}" tabindex="0" role="button"><span class="row-thumb">${thumb}</span><div class="row-body"><b>${esc(item.name)}</b><small>${esc(meta)}${esc(moment)}</small></div>${favorite}</div>`;
+  return `<div class="result-row" data-file="${item.id}" data-page="${matchPage(item) || ''}" data-time="${item.match_time ?? ''}" tabindex="0" role="button"><span class="row-thumb">${thumb}</span><div class="row-body"><b>${esc(item.name)}</b><small>${esc(meta)}${esc(moment)}</small></div>${favorite}</div>`;
 }
 
 // 按当前布局模式渲染结果容器（grid 卡片 / list 行），并恢复选中态
@@ -1324,7 +1331,7 @@ function renderLibTrees() {
 // 数据复用现有 /api/files/{id} 详情接口；完整编辑功能仍保留在 fileModal 中
 function renderInspector(details) {
   const preview = hasVisualThumbnail(details)
-    ? `<img data-thumbnail="/api/files/${details.id}/thumbnail" alt="${esc(details.name)}">`
+    ? `<img data-thumbnail="${matchThumbnail(details)}" alt="${esc(details.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[details.kind] || 'files');
   const library = state.libraries.find(entry => entry.id === Number(details.library_id));
   const date = details.captured_at || (details.mtime_ns ? new Date(Number(details.mtime_ns) / 1e6).toISOString() : '');
@@ -1351,7 +1358,7 @@ function renderInspector(details) {
     ${summary ? `<p class="inspector-caption">${esc(summary)}</p>` : ''}
     <div class="inspector-actions">
       ${favoriteButton}
-      <button class="secondary" data-inspector-detail="${details.id}">打开完整详情</button>
+      <button class="secondary" data-inspector-detail="${details.id}" data-page="${matchPage(details) || ''}" data-time="${details.match_time ?? ''}">${matchPage(details) ? `打开第 ${details.match_page} 页` : '打开完整详情'}</button>
       <button class="primary" data-inspector-open="${details.id}">打开原文件</button>
     </div>`;
 }
@@ -1361,7 +1368,7 @@ function inspectorSkeleton() {
   return '<div class="inspector-preview ins-skel"></div><div class="ins-skel ins-skel-line" style="width:72%"></div><div class="ins-skel ins-skel-line" style="width:46%"></div><div class="ins-skel ins-skel-block"></div><div class="ins-skel ins-skel-block"></div>';
 }
 
-async function openInspector(fileId, aside) {
+async function openInspector(fileId, aside, match = {}) {
   aside.closest('.workbench').classList.add('inspector-open');
   state.inspectorFileId = Number(fileId);
   const sequence = ++state.inspectorSeq;
@@ -1370,7 +1377,7 @@ async function openInspector(fileId, aside) {
   try {
     const details = await api(`/api/files/${fileId}`);
     if (sequence !== state.inspectorSeq) return;
-    aside.innerHTML = renderInspector(details);
+    aside.innerHTML = renderInspector({...details, match_page: Number(match.page), match_time: match.time ? Number(match.time) : null});
     loadResultThumbnails(aside);
   } catch (error) {
     if (sequence !== state.inspectorSeq) return;
@@ -1393,7 +1400,7 @@ function selectWorkbenchFile(element) {
   state.inspectorClickTimer = setTimeout(() => {
     state.inspectorClickTimer = null;
     state.inspectorRestore = null;
-    openInspector(element.dataset.file, aside);
+    openInspector(element.dataset.file, aside, element.dataset);
   }, 250);
 }
 
@@ -1470,6 +1477,7 @@ function renderSearchResults(data, append = false, phase = 'fast') {
 }
 
 async function runSearch(query, append = false) {
+  exitVisualSearch();
   const value = String(query || '').trim();
   if (!value) return;
   showView('search');
@@ -1512,7 +1520,8 @@ async function runSearch(query, append = false) {
   }
 }
 
-async function runSimilarSearch(fileId, name) {
+async function runSimilarSearch(fileId, name, page = null) {
+  exitVisualSearch();
   showView('search');
   const sequence = ++state.searchSequence;
   state.searchQuery = '';
@@ -1523,7 +1532,7 @@ async function runSimilarSearch(fileId, name) {
   $('#searchSummary').textContent = '正在查找语义相近的内容…';
   $('#searchResults').innerHTML = '<div class="empty-state"><b>正在比较本地向量…</b><p>不会上传原文件或内容描述。</p></div>';
   try {
-    const data = await api(`/api/files/${fileId}/visual-similar?limit=20`);
+    const data = await api(`/api/files/${fileId}/visual-similar?limit=20${page ? `&page=${Number(page)}` : ''}`);
     if (sequence !== state.searchSequence) return;
     state.searchTotal = Number(data.total || 0);
     state.searchResults = data.results || [];
@@ -1769,6 +1778,8 @@ function isAdmin() {
 }
 
 function applyRole() {
+  if (!state.authReady && state.visualQuery) $('#clearVisualSearch').click();
+  if (!state.authReady && $('#imageSearchModal').classList.contains('open')) closeModal($('#imageSearchModal'));
   const admin = isAdmin();
   $$('.admin-only').forEach(element => { element.hidden = !admin; });
   $$('.personal-only').forEach(element => { element.hidden = !state.user?.id; });
@@ -2583,7 +2594,7 @@ function bindPlaybackQuality(host, video, ticket, endpoint, current) {
   const original = !ticket.preview_url && (!ticket.variant || ticket.variant === 'original');
   host.innerHTML = `<label>画质<select aria-label="播放画质">
     <option value="standard">${original ? '原画' : '标准'}</option>
-    ${original ? '<option value="1080p">1080p</option>' : ''}
+    <option value="1080p">1080p</option>
     <option value="720p">720p</option><option value="480p">480p</option>
   </select></label><span role="status"></span>
   ${host.id === 'filePlayback' ? '<button type="button" class="secondary">预生成代理</button>' : ''}`;
@@ -2651,7 +2662,8 @@ function bindPlaybackQuality(host, video, ticket, endpoint, current) {
   };
 }
 
-async function openFileViewer(fileId, matchTime = null) {
+async function openFileViewer(fileId, matchTime = null, page = null) {
+  const fragment = Number.isInteger(page) && page > 0 ? `#page=${page}` : '';
   if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
   currentMomentRevision = ''; $('#confirmedMomentTime').value = '';
   const request = ++fileViewerRequest;
@@ -2715,11 +2727,11 @@ async function openFileViewer(fileId, matchTime = null) {
       sourced.length ? `<h3>文档来源</h3>${sourced.slice(0, 40).map(chunk => `<div class="source-chunk"><span>${esc(chunk.source_label)}</span><p>${esc(chunk.content)}</p></div>`).join('')}` : '',
     ].join('');
     if (ticket.preview_format === 'pdf') {
-      $('#filePreview').innerHTML = layoutPreviewMarkup(ticket.preview_url, details.name);
+      $('#filePreview').innerHTML = layoutPreviewMarkup(ticket.preview_url + fragment, details.name);
     } else if (ticket.preview_status === 'processing') {
       $('#filePreview').innerHTML = `<div class="empty-state"><b>${ticket.document_preview ? '正在准备排版预览' : '正在准备播放预览'}</b></div>`;
       setTimeout(() => {
-        if (request === fileViewerRequest && modal.classList.contains('open')) openFileViewer(fileId, matchTime).catch(error => toast(error.message, true));
+        if (request === fileViewerRequest && modal.classList.contains('open')) openFileViewer(fileId, matchTime, page).catch(error => toast(error.message, true));
       }, 2500);
     } else if (ticket.preview_status === 'error' && ['video', 'audio'].includes(details.kind)) {
       $('#filePreview').innerHTML = '<div class="empty-state"><b>暂时无法生成播放预览</b><p>可下载原文件，或在任务中心查看转换详情。</p></div>';
@@ -2754,7 +2766,7 @@ async function openFileViewer(fileId, matchTime = null) {
       $('#filePreview').innerHTML = `<div class="audio-preview">${icon('audio')}<audio controls preload="metadata" src="${esc(ticket.preview_url || ticket.url)}"></audio></div>`;
       seekReviewTime($('#filePreview audio'), matchTime);
     } else if (details.mime_type === 'application/pdf') {
-      $('#filePreview').innerHTML = `<iframe src="${esc(ticket.url)}" title="${esc(details.name)}"></iframe>`;
+      $('#filePreview').innerHTML = `<iframe src="${esc(ticket.url + fragment)}" title="${esc(details.name)}"></iframe>`;
     } else {
       $('#filePreview').innerHTML = `<div class="generic-preview">${icon({ document: 'document', archive: 'archive' }[details.kind] || 'files')}<p>${esc(details.name)}</p></div>`;
     }
@@ -3932,6 +3944,8 @@ function renderProjectAssetControls() {
   $('#projectSelectionCount').textContent = selected.size ? `已选 ${fmtCount(selected.size)} 项` : '拖动框选，或勾选素材';
   $('#clearProjectSelection').hidden = !selected.size;
   $('#clearProjectSelection').disabled = state.projectBatchBusy;
+  $('#batchProxyOpen').hidden = !editable || !selected.size;
+  $('#batchProxyOpen').disabled = loading || state.projectBatchBusy;
   $('#shareProjectSelection').hidden = !selected.size || !['owner', 'manager'].includes(state.projectDetails?.access_role);
   const selectPage = $('#selectProjectPage');
   selectPage.checked = visibleCount > 0 && visibleCount === state.projectAssets.length;
@@ -7338,7 +7352,11 @@ document.addEventListener('change', event => {
 });
 
 document.addEventListener('click', async event => {
-  if(event.target.closest('#openImageSearch'))return openModal($('#imageSearchModal'));
+  if (event.target.closest('#openImageSearch')) {
+    $('#visualKind').value = ['image', 'video', 'document'].includes(state.kind) ? state.kind : 'visual';
+    updateVisualProjects($('#visualProject'), state.visualQuery?.project || '');
+    return openModal($('#imageSearchModal'));
+  }
   if(event.target.closest('[data-inspector-toggle]')){event.target.closest('.workbench').classList.toggle('inspector-open');return;}
   const clip=event.target.closest('[data-export-clip]');if(clip){event.stopPropagation();return openClipModal(clip.dataset.exportClip,clip.dataset.time||0);}
   const clipDownload=event.target.closest('[data-clip-download]');if(clipDownload)return downloadAuthenticated(`/api/clips/${clipDownload.dataset.clipDownload}/download`,`视频片段-${clipDownload.dataset.clipDownload}.mp4`);
@@ -7406,6 +7424,10 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#clearSearchFilters')) {
     ['#searchLibrary', '#searchDateFrom', '#searchDateTo', '#searchPerson', '#searchPlace', '#searchEvent', '#searchTag'].forEach(selector => { $(selector).value = ''; });
     $('#searchFavorite').checked = false;
+    if (state.visualQuery) {
+      state.visualQuery.project = '';
+      return refreshVisualSearch();
+    }
     if (state.searchQuery) runSearch(state.searchQuery);
     return;
   }
@@ -7753,7 +7775,9 @@ document.addEventListener('click', async event => {
   if (quickQuery) return runSearch(quickQuery.dataset.query);
   const filter = event.target.closest('[data-kind]');
   if (filter) {
+    if (state.visualQuery && filter.dataset.kind === 'audio') return toast('画面搜索不包含音频，请先退出画面搜索');
     state.kind = filter.dataset.kind;
+    if (state.visualQuery) return refreshVisualSearch();
     $$('[data-kind]').forEach(element => element.classList.toggle('active', element === filter));
     const query = $('#mainSearchInput').value;
     if (query) runSearch(query);
@@ -7985,7 +8009,7 @@ document.addEventListener('click', async event => {
   if (findSimilar) {
     event.stopPropagation();
     const card = findSimilar.closest('[data-file]');
-    return runSimilarSearch(findSimilar.dataset.findSimilar, card?.querySelector('h3')?.textContent || '当前文件');
+    return runSimilarSearch(findSimilar.dataset.findSimilar, card?.querySelector('h3')?.textContent || '当前文件', card?.dataset.page);
   }
   if (event.target.closest('#favoriteFile') && state.currentFile) {
     try {
@@ -8087,7 +8111,7 @@ document.addEventListener('click', async event => {
   const momentDetail = event.target.closest('[data-video-moments]');
   if (momentDetail) return openFileViewer(momentDetail.dataset.videoMoments, momentDetail.dataset.time === '' ? null : Number(momentDetail.dataset.time));
   const inspectorDetail = event.target.closest('[data-inspector-detail]');
-  if (inspectorDetail) return openFileViewer(inspectorDetail.dataset.inspectorDetail);
+  if (inspectorDetail) return openFileViewer(inspectorDetail.dataset.inspectorDetail, inspectorDetail.dataset.time || null, Number(inspectorDetail.dataset.page));
   const inspectorOpen = event.target.closest('[data-inspector-open]');
   if (inspectorOpen) return openOriginalFileById(inspectorOpen.dataset.inspectorOpen);
   const inspectorFavorite = event.target.closest('[data-inspector-favorite]');
@@ -8118,7 +8142,7 @@ document.addEventListener('click', async event => {
     if (file.closest('.workbench') && !matchMedia('(max-width: 1180px)').matches) {
       selectWorkbenchFile(file);
     } else {
-      openFileViewer(file.dataset.file, file.dataset.time === '' ? null : Number(file.dataset.time));
+      openFileViewer(file.dataset.file, file.dataset.time || null, Number(file.dataset.page));
     }
   }
 });
@@ -8129,7 +8153,7 @@ document.addEventListener('dblclick', event => {
   const file = event.target.closest('.workbench [data-file]');
   if (!file) return;
   cancelInspectorClick();
-  openFileViewer(file.dataset.file, file.dataset.time === '' ? null : Number(file.dataset.time));
+  openFileViewer(file.dataset.file, file.dataset.time || null, Number(file.dataset.page));
 });
 
 document.addEventListener('click', async event => {
@@ -8906,19 +8930,25 @@ $('#eventsMore').addEventListener('click', () => loadEvents(false));
 });
 ['#searchLibrary', '#searchDateFrom', '#searchDateTo', '#searchPerson', '#searchPlace', '#searchEvent', '#searchTag', '#searchFavorite'].forEach(selector => {
   $(selector).addEventListener('change', () => {
+    if (state.visualQuery) return refreshVisualSearch();
     if (state.searchQuery) runSearch(state.searchQuery);
   });
 });
 $('#conversationSelect').addEventListener('change', event => openConversation(event.currentTarget.value));
 $('#precisionSearch').addEventListener('change', event => {
   state.preciseSearch = event.currentTarget.checked;
+  if (state.visualQuery) return;
   const query = $('#mainSearchInput').value.trim();
   if (query) runSearch(query);
 });
 
 $$('[data-search-form]').forEach(form => form.addEventListener('submit', event => {
   event.preventDefault();
-  runSearch(new FormData(form).get('q'));
+  const query = new FormData(form).get('q');
+  if (state.visualQuery && form.contains($('#mainSearchInput')) && query === state.visualQuery.label) {
+    return refreshVisualSearch();
+  }
+  runSearch(query);
 }));
 
 $('#askForm').addEventListener('submit', event => {
@@ -9470,6 +9500,63 @@ window.addEventListener('blur', () => cancelProjectBox());
 window.addEventListener('keydown', event => {
   if (event.key === 'Escape') cancelProjectBox();
 });
+
+let proxySelection = null;
+function explainBatchProxy() {
+  const form = $('#batchProxyForm');
+  const editing = form.elements.purpose.value === 'editing';
+  const low = form.querySelector('[value="480p"]');
+  low.disabled = low.hidden = editing;
+  if (editing && form.elements.profile.value === '480p') form.elements.profile.value = '720p';
+  $('#batchProxyHelp').textContent = editing
+    ? '剪辑文件占用空间较大。准备完成后，在各视频的「剪辑代理」中下载。原片目录保持不变。'
+    : '在任务中心查看进度。准备完成后，在素材库或项目审阅中直接选择对应画质。';
+}
+$('#batchProxyOpen').onclick = () => {
+  if (!canEditProjectAssets() || !state.projectSelectedAssets.size || state.projectBatchBusy) return;
+  proxySelection = {project: state.currentProjectId, ids: [...state.projectSelectedAssets]};
+  $('#batchProxySelection').textContent = `已选 ${proxySelection.ids.length} 项。只处理提交时的当前视频版本，跳过其他素材并复用已有代理。`;
+  $('#batchProxyForm').reset();
+  $('#batchProxyForm').hidden = false;
+  $('#batchProxyResult').hidden = true;
+  explainBatchProxy();
+  openModal($('#batchProxyModal'));
+};
+$('#batchProxyForm').elements.purpose.onchange = explainBatchProxy;
+$('#batchProxyForm').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const snapshot = proxySelection;
+  if (state.projectBatchBusy || !canEditProjectAssets() || snapshot?.project !== state.currentProjectId) return;
+  const button = $('button', form);
+  const options = Object.fromEntries(new FormData(form));
+  state.projectBatchBusy = true;
+  renderProjectAssetControls();
+  button.textContent = '正在检查版本…';
+  for (const control of form.elements) control.disabled = true;
+  try {
+    const data = await api(`/api/projects/${snapshot.project}/assets/proxies`, {
+      method: 'POST', body: JSON.stringify({...options, asset_ids: snapshot.ids}),
+    });
+    if (snapshot !== proxySelection || snapshot.project !== state.currentProjectId) return;
+    const labels = {queued:'新加入队列', existing:'已在队列', ready:'已就绪', skipped:'非视频，已跳过', unavailable:'原片或版本不可用'};
+    const summary = Object.entries(data.counts).filter(([, count]) => count)
+      .map(([key, count]) => `${labels[key]} ${count}`).join(' · ');
+    if (!$('#batchProxyModal').classList.contains('open')) return toast(summary);
+    form.hidden = true;
+    const panel = $('#batchProxyResult');
+    panel.innerHTML = `<strong>${esc(summary)}</strong><p>任务中心可查看转码进度和失败原因。</p><ul>${data.items.map(item =>
+      `<li><span>${esc(item.title)}</span><span>${esc(labels[item.status])}${item.task_id ? ' #' + Number(item.task_id) : ''}</span></li>`).join('')}</ul>`;
+    panel.hidden = false;
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    state.projectBatchBusy = false;
+    for (const control of form.elements) control.disabled = false;
+    button.textContent = '开始准备';
+    renderProjectAssetControls();
+  }
+};
 
 $('#projectBatchForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -10686,7 +10773,7 @@ function renderMultimodal(data,refresh=false) {
   $('#multimodalSummary').innerHTML=[
     indexSummaryItem('已完成',`${fmtCount(data.indexed_files)} / ${fmtCount(data.total_media)}`,fmtPercent(data.total_media?data.indexed_files/data.total_media*100:0)),
     indexSummaryItem('待处理',fmtCount(data.processable_pending_files??data.pending_files),'不包含已停止自动重试的失败素材'),
-    indexSummaryItem('可检索片段',fmtCount(data.indexed_points),'图片、视频画面与音轨'),
+    indexSummaryItem('可检索片段',fmtCount(data.indexed_points),'图片、设计文档、视频画面与音轨'),
     indexSummaryItem('近期吞吐',`${fmtCount(data.files_per_hour)} 个/小时`,'按最近一小时的完成记录估算'),
     indexSummaryItem('预计剩余',data.queue_complete?'队列已结束':fmtEta(data.eta_seconds),'仅估算可处理素材；失败需另行处理'),
     indexSummaryItem('失败素材',fmtCount(data.errors),`${fmtCount(data.terminal_errors)} 个需要人工检查`),
@@ -10718,18 +10805,136 @@ function drawVisualReference(){
  const canvas=$('#visualCanvas'),ctx=canvas.getContext('2d');ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(visualImage,0,0,canvas.width,canvas.height);
  if(visualCrop){const [l,t,r,b]=visualCrop;ctx.fillStyle='rgba(0,0,0,.15)';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(visualImage,l*visualImage.width,t*visualImage.height,(r-l)*visualImage.width,(b-t)*visualImage.height,l*canvas.width,t*canvas.height,(r-l)*canvas.width,(b-t)*canvas.height);ctx.strokeStyle='#2563eb';ctx.lineWidth=3;ctx.strokeRect(l*canvas.width,t*canvas.height,(r-l)*canvas.width,(b-t)*canvas.height);}
 }
-$('#visualReference').addEventListener('change',async event=>{
- const file=event.target.files[0];if(!file)return;if(file.size>20*1024*1024)return toast('参考图片最大20MB',true);
- if(visualUrl)URL.revokeObjectURL(visualUrl);visualUrl=URL.createObjectURL(file);visualFile=file;
- const image=new Image();image.onload=()=>{visualImage=image;visualCrop=null;const canvas=$('#visualCanvas');const scale=Math.min(1,800/image.width,420/image.height);canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);canvas.hidden=false;drawVisualReference();$('#submitVisualSearch').disabled=false};image.onerror=()=>toast('图片无法打开，请选择JPEG、PNG或WebP',true);image.src=visualUrl;
+function clearVisualInput() {
+  if (visualUrl) URL.revokeObjectURL(visualUrl);
+  visualUrl = '';
+  visualImage = visualFile = visualCrop = visualAnchor = null;
+  $('#visualReference').value = '';
+  $('#visualCanvas').hidden = true;
+  $('#submitVisualSearch').disabled = true;
+  $('#visualDrop').classList.remove('dragging');
+}
+function chooseReference(file) {
+  clearVisualInput();
+  if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return toast('请选择 JPEG、PNG 或 WebP 图片', true);
+  if (file.size > 20 * 1024 * 1024) return toast('参考图片最大 20 MB', true);
+  const url = visualUrl = URL.createObjectURL(file);
+  const image = new Image();
+  image.onload = () => {
+    if (visualUrl !== url) return;
+    if (image.width * image.height > 40000000) {
+      clearVisualInput();
+      return toast('参考图片超过 4000 万像素，请缩小后重试', true);
+    }
+    visualImage = image;
+    visualFile = file;
+    const canvas = $('#visualCanvas');
+    const scale = Math.min(1, 800 / image.width, 420 / image.height);
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.hidden = false;
+    drawVisualReference();
+    $('#submitVisualSearch').disabled = false;
+  };
+  image.onerror = () => {
+    if (visualUrl !== url) return;
+    clearVisualInput();
+    toast('无法打开参考图片', true);
+  };
+  image.src = url;
+}
+$('#visualDrop').onclick = () => $('#visualReference').click();
+$('#visualReference').onchange = event => chooseReference(event.target.files[0]);
+$('#imageSearchModal').ondragover = event => {
+  event.preventDefault();
+  $('#visualDrop').classList.add('dragging');
+};
+$('#imageSearchModal').ondragleave = event => {
+  if (!event.currentTarget.contains(event.relatedTarget)) $('#visualDrop').classList.remove('dragging');
+};
+$('#imageSearchModal').ondrop = event => {
+  event.preventDefault();
+  event.stopPropagation();
+  chooseReference(event.dataTransfer.files[0]);
+};
+document.addEventListener('paste', event => {
+  if (!$('#imageSearchModal').classList.contains('open') || !event.clipboardData?.files.length) return;
+  event.preventDefault();
+  chooseReference(event.clipboardData.files[0]);
 });
+async function updateVisualProjects(select, current) {
+  function populate(projects) {
+    const options = [new Option('不限项目', '')];
+    for (const item of projects) {
+      if (!item.exclude_ai) options.push(new Option(item.name, String(item.id)));
+    }
+    if (current && !options.some(item => item.value === current)) {
+      options.push(new Option('已选项目（当前版本）', current));
+    }
+    select.replaceChildren(...options);
+    select.value = current;
+  }
+  populate([]);
+  const request = Symbol();
+  select.projectRequest = request;
+  const token = state.token;
+  try {
+    const items = await api('/api/projects');
+    if (token === state.token && request === select.projectRequest && select.value === current) populate(items);
+  } catch (error) {
+    if (token === state.token && request === select.projectRequest) toast(error.message, true);
+  }
+}
+$('#visualProjectFilter').onchange = event => {
+  if (!state.visualQuery) return;
+  state.visualQuery.project = event.target.value;
+  refreshVisualSearch();
+};
+function exitVisualSearch() {
+  if (!state.visualQuery) return;
+  state.visualQuery = null;
+  $('#visualProjectFilter').hidden = true;
+  $('#clearVisualSearch').hidden = true;
+}
+$('#clearVisualSearch').onclick = () => {
+  exitVisualSearch();
+  state.searchSequence++;
+  state.searchResults = [];
+  state.searchTotal = 0;
+  $('#searchResults').replaceChildren();
+  clearInspectorForVisualSearch();
+  $('#searchSummary').textContent = '';
+  $('#mainSearchInput').value = '';
+  $('#mainSearchInput').focus();
+};
+function clearInspectorForVisualSearch() {
+  cancelInspectorClick();
+  state.inspectorSeq++;
+  state.inspectorFileId = null;
+  $('#searchWorkbench').classList.remove('inspector-open');
+  $('#searchWorkbench .wb-inspector').replaceChildren();
+}
+function refreshVisualSearch() {
+  const query = state.visualQuery;
+  if (!query) return;
+  return runVisualSearch(query.file, {...query, kind: state.kind || 'visual'});
+}
 function visualPoint(event){const r=$('#visualCanvas').getBoundingClientRect();return [Math.max(0,Math.min(1,(event.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(event.clientY-r.top)/r.height))]}
 $('#visualCanvas').addEventListener('pointerdown',event=>{visualAnchor=visualPoint(event);event.currentTarget.setPointerCapture(event.pointerId)});
 $('#visualCanvas').addEventListener('pointermove',event=>{if(!visualAnchor)return;const p=visualPoint(event);visualCrop=[Math.min(p[0],visualAnchor[0]),Math.min(p[1],visualAnchor[1]),Math.max(p[0],visualAnchor[0]),Math.max(p[1],visualAnchor[1])];drawVisualReference()});
 $('#visualCanvas').addEventListener('pointerup',()=>{visualAnchor=null;if(visualCrop&&(visualCrop[2]-visualCrop[0]<.01||visualCrop[3]-visualCrop[1]<.01))visualCrop=null;drawVisualReference()});
 $('#resetVisualCrop').addEventListener('click',()=>{visualCrop=null;if(visualImage)drawVisualReference()});
-async function runVisualSearch(file, {crop = null, allLibraries = false, label = '以图搜图'} = {}) {
+async function runVisualSearch(file, {crop = null, kind = 'visual', project = '', label = '以图搜图'} = {}) {
   showView('search');
+  clearInspectorForVisualSearch();
+  const picker = $('#visualProjectFilter');
+  if (picker.hidden || picker.value !== project) updateVisualProjects(picker, project);
+  picker.hidden = false;
+  state.visualQuery = {file, crop, label, project};
+  state.kind = kind === 'visual' ? '' : kind;
+  state.searchResults = [];
+  $$('[data-kind]').forEach(element => element.classList.toggle('active', element.dataset.kind === state.kind));
+  $('#clearVisualSearch').hidden = false;
   const sequence = ++state.searchSequence;
   state.searchQuery = '';
   state.currentSearchFeedbackQuery = '';
@@ -10738,9 +10943,10 @@ async function runVisualSearch(file, {crop = null, allLibraries = false, label =
   $('#searchMore').hidden = true;
   $('#searchSummary').textContent = '正在理解参考画面…';
   $('#searchResults').innerHTML = '<div class="empty-state"><b>正在比较素材画面</b><p>结果来自已完成索引的素材。</p></div>';
-  const kind = allLibraries ? 'visual' : (['image','video','audio'].includes(state.kind) ? state.kind : 'image');
-  const params = new URLSearchParams({kind, limit: '20'});
-  if (!allLibraries && $('#searchLibrary').value) params.set('library_id', $('#searchLibrary').value);
+  const params = searchFilterParams();
+  params.set('kind', kind);
+  if (project) params.set('project_id', project);
+  params.set('limit', '20');
   if (crop) for (const [index, key] of ['left','top','right','bottom'].entries()) params.set(key, crop[index]);
   try {
     const data = await api('/api/search/image?' + params, {method: 'POST', headers: {'Content-Type': file.type || 'application/octet-stream'}, body: file});
@@ -10748,6 +10954,7 @@ async function runVisualSearch(file, {crop = null, allLibraries = false, label =
     state.searchResults = data.results || [];
     state.searchTotal = data.total;
     renderFileList($('#searchResults'), state.searchResults);
+    if (!data.total) $('#searchResults').innerHTML = '<div class="empty-state"><b>没有匹配的画面</b><p>可放宽筛选条件，或确认素材已完成语义索引。</p></div>';
     $('#searchSummary').textContent = `${label} · 找到 ${fmtCount(data.total)} 个素材`;
   } catch (error) {
     if (sequence !== state.searchSequence) return;
@@ -10759,8 +10966,9 @@ async function runVisualSearch(file, {crop = null, allLibraries = false, label =
 
 $('#submitVisualSearch').addEventListener('click', () => {
   if (!visualFile) return;
+  const file = visualFile, crop = visualCrop, kind = $('#visualKind').value;
   closeModal($('#imageSearchModal'));
-  runVisualSearch(visualFile, {crop: visualCrop});
+  runVisualSearch(file, {crop, kind, project: $('#visualProject').value});
 });
 
 async function searchDisplayedFrame(video, close) {
@@ -10777,7 +10985,7 @@ async function searchDisplayedFrame(video, close) {
     const frame = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .88));
     if (!frame) throw new Error('无法读取当前画面');
     close();
-    await runVisualSearch(frame, {allLibraries: true, label: '用当前帧找相似画面'});
+    await runVisualSearch(frame, {kind: 'visual', label: '用当前帧找相似画面'});
   } catch (error) { toast(error.message, true); }
 }
 

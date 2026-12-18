@@ -1,11 +1,13 @@
 # Seek 功能对照
 
-本表最近一次补充核对为 2026-12-17。正式 NAS 已部署[主线 75e61c2](PROGRESS.md)，内含网页采集扩展 0.8.2。表中的候选测试记录描述部署前的验证环境。各项已测格式、设备和账号范围见下表及版本验收记录。
+本表最近一次补充核对为 2026-12-18。正式 NAS 已部署[主线 75e61c2](PROGRESS.md)，内含网页采集扩展 0.8.2。表中的候选测试记录描述部署前的验证环境。各项已测格式、设备和账号范围见下表及版本验收记录。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
+| 设计文档画面搜索 | 图片、视频和设计文档可混合检索，支持局部参考图、项目当前版本与媒体库组合筛选 | 四种格式样片及两个浏览器已验。64 MB 以内，每份前 6 页。[逐项验收](ACCEPTANCE-design-search-batch.md) |
+| 项目批量生成代理 | 可多选当前视频版本，准备三档播放代理或两档 ProRes 剪辑代理 | NAS 隔离环境五档通过，另验 25 fps 与 29.97 丢帧下载。[逐项验收](ACCEPTANCE-design-search-batch.md) |
 | [多分辨率代理预览](https://help.fnnas.com/articles/v1/seek/seek-proxy) | 素材库可预生成播放代理，项目和素材库可切换画质。同源自动任务复用已有副本 | [12 月 17 日候选验收](ACCEPTANCE-playback-quality.md)，两个浏览器实测，未部署 |
 | 2026-12-15 第二批候选 | 尼康 Z 8 NEV 原片解码、云缓存超时切回直连、扩展 0.8.4 文件入库和剪辑标记核对 | [12 月 15 日补测](ACCEPTANCE-seek-nikon-delivery.md)，未部署 |
 | 2026-12-15 候选功能 | DXF 透视图纸、三维动画、专业视频代理登记、裁剪图查找、截断 PNG 部分索引、云缓存内容比对、扩展 0.8.3 | [逐项实测与边界](ACCEPTANCE-seek-preview-retrieval.md)，未部署 |

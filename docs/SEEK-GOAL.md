@@ -8,6 +8,7 @@
 
 | 项目 | 现状 | 下一步 |
 |---|---|---|
+| 2026-12-18 候选功能 | 设计文档按页检索、项目内以图搜图、批量生成播放和剪辑代理 | [逐项验收](ACCEPTANCE-design-search-batch.md)，未部署 |
 | 2026-12-15 第二批候选 | 尼康 Z 8 NEV 原片解码、云缓存超时切回直连、扩展 0.8.4 文件入库和剪辑标记核对 | [12 月 15 日补测](ACCEPTANCE-seek-nikon-delivery.md)，未部署 |
 | 2026-12-15 候选功能 | DXF 透视图纸、三维动画、专业视频代理登记、裁剪图查找、截断 PNG 部分索引、云缓存内容比对、扩展 0.8.3 | [逐项实测与边界](ACCEPTANCE-seek-preview-retrieval.md)，未部署 |
 | 原链接访客权限 | 可切换下载、评论及字段权限。保存后撤销旧媒体凭证，写入前复查权限 | [Chromium 和 Firefox 已验收](ACCEPTANCE-visitor-permissions.md)，公网云端签名地址寿命另验 |

@@ -77,6 +77,77 @@ class MultimodalTests(unittest.TestCase):
         service.multimodal = MediaSearch(hits)
         return service
 
+    @unittest.skipUnless(shutil.which("pdftoppm"), "Poppler needed for page tests")
+    def test_design_pages_index_limit_preview_and_revision(self):
+        from app.services.design_search import page_thumbnail
+        from PIL import ImageStat
+        colors = ["red", "green", "blue", "orange", "black", "yellow", "purple"]
+        pages = [Image.new("RGB", (240, 140), c) for c in colors]
+        pdf = self.library_path / "proof.PDF"
+        pages[0].save(pdf, save_all=True, append_images=pages[1:])
+        original = pdf.read_bytes()
+        (self.library_path / "private.txt").write_text("skip unrelated documents")
+        scan_library(self.db, self.library, lambda *_: None, lambda: False)
+        row = self.db.fetchone("SELECT * FROM files WHERE name='proof.PDF'")
+        media = MultimodalService(self.cfg)
+        media.embed = Mock(return_value=validate_embedding([1.] * DIMENSION))
+        media.vectors._ensure_collection = Mock()
+        media._http = Mock()
+        media.set_policy({"kind": "document"})
+        result = media.run_batch()
+        self.assertEqual((result["ready"], result["total_media"]), (1, 1))
+        points = media._http.put.call_args.kwargs["json"]["points"]
+        self.assertEqual([item["payload"]["page_number"] for item in points], list(range(1, 7)))
+        self.assertEqual(media.status()["partial_files"], 1)
+        self.assertEqual(media.status([self.library["id"]])["total_media"], 2)
+        self.assertEqual(media.run_batch()["ready"], 0)
+        self.assertEqual(media.embed.call_count, 6)
+        hit = {"score": .96, "payload": points[1]["payload"]}
+        search = self.search([hit])
+        for kind in ("document", "visual"):
+            rows = search.visual_results([hit], kind, 20)["results"]
+            self.assertEqual([(item["id"], item["match_page"]) for item in rows], [(row["id"], 2)])
+        self.assertFalse(search.visual_results([hit], "visual", 20, [])["results"])
+        self.assertFalse(search.visual_results([hit], "image", 20)["results"])
+        self.assertEqual(search.search("绿色画面", kind="document")["results"][0]["match_page"], 2)
+        with Image.open(page_thumbnail(self.cfg, row, 2)) as preview:
+            r, g, b = ImageStat.Stat(preview).mean
+            self.assertGreater(g, max(r, b) + 80)
+        with self.assertRaises(ValueError):
+            page_thumbnail(self.cfg, row, 7)
+        self.assertEqual(pdf.read_bytes(), original)
+        pdf.write_bytes(original + b"changed")
+        with self.assertRaises(ValueError):
+            page_thumbnail(self.cfg, row, 2)
+        scan_library(self.db, self.library, lambda *_: None, lambda: False)
+        self.assertFalse(search.visual_results([hit], "visual", 20)["results"])
+
+    def test_visual_search_reuses_embedding_but_not_permissions_or_audio_matches(self):
+        media = MultimodalService(self.cfg)
+        media.embed = Mock(return_value=validate_embedding([1.] * DIMENSION))
+        media.vectors._ensure_collection = Mock()
+        client = Mock()
+        media.vectors._http = Mock(return_value=client)
+        client.post.return_value.json.return_value = {"result": {"points": []}}
+        content = {"content": ["reference"]}
+        media.image_search(content, 20, library_ids=[19])
+        filters = client.post.call_args.kwargs["json"]["filter"]
+        self.assertIn({"key": "source_label", "match": {"value": "视频音轨"}}, filters["must_not"])
+        self.assertIn({"key": "library_id", "match": {"any": [19]}}, filters["must"])
+        media.image_search(content, 20, "video", [45], [7])
+        filters = client.post.call_args.kwargs["json"]["filter"]
+        self.assertIn({"key": "library_id", "match": {"any": [45]}}, filters["must"])
+        self.assertIn({"key": "file_id", "match": {"any": [7]}}, filters["must"])
+        self.assertEqual(media.image_search(content, 20, library_ids=[]), [])
+        self.assertEqual(media.embed.call_count, 1)
+        self.assertEqual(client.post.call_count, 2)
+        self.db.execute("UPDATE files SET kind='video' WHERE id=?", (self.file["id"],))
+        hits = [self.hit(source_label="视频音轨", start_time=9), self.hit(source_label="直接视频画面", start_time=1)]
+        hits[0]["score"] = .95
+        for kind in ("video", "visual"):
+            rows = self.search([]).visual_results(hits, kind, 20)["results"]
+            self.assertEqual([item["match_time"] for item in rows], [1])
+
     def test_visual_reference_only_sees_current_authorized_images(self):
         search = self.search([])
         search.multimodal.settings = self.cfg
