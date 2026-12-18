@@ -113,6 +113,8 @@
 
 ### 安装网页采集扩展
 
+v1.15.1 用户可在项目「网页采集」下载 0.8.4，解压后重新加载扩展。
+
 如果 NAS 使用 v1.14.5，项目「网页采集」里的下载按钮提供内置版 0.6.1。要使用独立版 **0.8.2**，请从下面的发行包开始。服务器可以继续使用 v1.14.5。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-0.8.2.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-firefox-0.8.2.xpi)
 
 - **Chrome / Edge**：把 ZIP 解压到长期保留的文件夹。在 Chrome 打开 `chrome://extensions`，或在 Edge 打开 `edge://extensions`，开启「开发者模式／开发人员模式」。Edge 窗口较窄时，先点左上角「扩展」菜单。点「加载已解压的扩展程序／加载解压缩的扩展」，选择含有 `manifest.json` 的 `nas-ai-space-clipper` 文件夹。确认扩展卡片显示 **0.8.2** 且已开启。扩展放在外置盘时，使用前请挂载该盘。[微软安装说明](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading)

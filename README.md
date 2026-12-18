@@ -2,9 +2,9 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
-**v1.15.0** 支持原地调整客户链接权限、批量关联剪辑原片、搜索调色表和设置定时备份。可直接拉取 [应用及媒体镜像](docs/RELEASE-NOTES-v1.15.0.md)，或使用下方安装向导。
+**v1.15.1** 新增长文档逐页检索、项目批量代理和视频画质切换。可直接拉取 [应用及媒体镜像](docs/RELEASE-NOTES-v1.15.1.md)，或使用下方安装向导。
 
-本版内置网页采集扩展 0.8.2，也可单独配合 v1.14.5 使用。批量采集时，可给每项素材追加标签、编辑和复制提示词，并从上传记录打开素材或所在文件夹。Pinterest 和移动版微博采集会核对当前作品。来源阻止直传时，可选取已保存的对应文件入库。[下载扩展与安装说明](docs/GETTING-STARTED.md#安装网页采集扩展)
+本版内置网页采集扩展 0.8.4。批量采集时，可给每项素材追加标签、编辑和复制提示词，并从上传记录打开素材或所在文件夹。Pinterest 和移动版微博采集会核对当前作品。来源阻止直传时，可选取已保存的对应文件入库。[下载扩展与安装说明](docs/GETTING-STARTED.md#安装网页采集扩展)
 
 升级服务后，请从项目的「网页采集」重新下载扩展，并在浏览器中重新加载。
 
@@ -72,7 +72,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.15.0
+VERSION=v1.15.1
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```
@@ -141,7 +141,7 @@ bash install-ai-space.sh --upgrade --directory /path/to/existing-ai-space
 当前版本同时包含：
 
 - 图片、视频、音频、PDF、Office、EPUB 和文本文件增量扫描，并支持 PSD/PSB、AI/EPS 设计稿与 TTF/OTF/TTC 字体预览
-- [候选版文档检索与审阅](docs/ACCEPTANCE-document-pages.md)支持按图查找 PDF、CDR、IDML、INDD 与 Office 页面，可从结果跳转到命中页
+- [文档检索与审阅](docs/ACCEPTANCE-document-pages.md)支持按图查找 PDF、CDR、IDML、INDD 与 Office 页面，可从结果跳转到命中页
 - 中文子串/全文搜索与向量语义搜索融合排序
 - Qwen3 查询指令、多条件覆盖率、同文件向量去重与独立本地小模型精准重排，不与图片识别争抢视觉队列
 - 快速结果先返回、首屏后台精准重排，支持组合筛选，并能识别“昨天、上周、去年、2024年5月”等自然语言日期
