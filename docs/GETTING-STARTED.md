@@ -113,7 +113,7 @@
 
 ### 安装网页采集扩展
 
-v1.16.0 用户可在项目「网页采集」下载 0.8.4，解压后重新加载扩展。
+v1.17.0 用户可在项目「网页采集」下载 0.8.4，解压后重新加载扩展。
 
 如果 NAS 使用 v1.14.5，项目「网页采集」里的下载按钮提供内置版 0.6.1。要使用独立版 **0.8.2**，请从下面的发行包开始。服务器可以继续使用 v1.14.5。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-0.8.2.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-firefox-0.8.2.xpi)
 

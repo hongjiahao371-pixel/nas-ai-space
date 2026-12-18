@@ -2,7 +2,7 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
-**v1.16.0** 新增客户选片导出、水印模板、剪辑代理打包和项目 AI 索引管理。可直接拉取 [应用及媒体镜像](docs/RELEASE-NOTES-v1.16.0.md)，或使用下方安装向导。
+**v1.17.0** 支持[边转边播、项目自动同步与代理、多人选片、离线安装包和交付检查](docs/ACCEPTANCE-seek-workflows.md)。可直接拉取 [应用及媒体镜像](docs/RELEASE-NOTES-v1.17.0.md)，或使用下方安装向导。
 
 源码候选分支的[六项新增功能与验收](docs/ACCEPTANCE-seek-workflows.md)尚未随上述镜像发布。
 
@@ -74,7 +74,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.16.0
+VERSION=v1.17.0
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```

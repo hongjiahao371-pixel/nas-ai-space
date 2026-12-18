@@ -3,6 +3,14 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.17.0] - 2026-12-19
+
+- Stream a temporary preview while a video proxy is being prepared.
+- Schedule project folder intake and generate playback and ProRes proxies on arrival.
+- Collect individual reviewer votes and export scores to Excel.
+- Recommend a setup profile and import a single architecture-specific media model ZIP.
+- Check delivery readiness and confirm reachability from a visitor device.
+
 ## [1.16.0] - 2026-12-18
 
 - 客户选片按链接保留最新评级，支持分页、筛选、导出 Excel。项目支持星级区间、排序和智能文件夹。
