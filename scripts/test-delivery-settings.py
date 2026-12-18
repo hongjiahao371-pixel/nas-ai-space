@@ -80,7 +80,7 @@ def verify(client, base, chrome, output):
         expect(row.locator("b").first).to_have_text("海岸终审")
         after = api("GET", path)
         assert after == {**before, "name": "海岸终审", "layout": "grid", "sort": "name", "revision": after["revision"]}
-        modal.locator("summary").click()
+        modal.locator("#deliveryVerify > summary").click()
         original = verify_form.locator("[name=original]")
         origin = verify_form.locator("[name=share_origin]")
         submit = verify_form.locator("button")
