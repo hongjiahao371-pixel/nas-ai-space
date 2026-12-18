@@ -6,7 +6,7 @@
 
 ## 本次交付
 
-v1.17.0 的[六项工作流](ACCEPTANCE-seek-workflows.md)涵盖入库、试看、选片、安装及交付。
+2026-12-19 已完成 [v1.17.0 发布验收](ACCEPTANCE-v1.17.0.md)。[六项工作流](ACCEPTANCE-seek-workflows.md)涵盖入库、试看、选片、安装及交付。
 
 2026-12-18 已完成 [v1.16.0 发布验收](ACCEPTANCE-v1.16.0.md)。此前的候选记录保留原测试条件。
 
