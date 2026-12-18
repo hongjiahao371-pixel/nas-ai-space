@@ -97,11 +97,11 @@ class MultimodalTests(unittest.TestCase):
         result = media.run_batch()
         self.assertEqual((result["ready"], result["total_media"]), (1, 1))
         points = media._http.put.call_args.kwargs["json"]["points"]
-        self.assertEqual([item["payload"]["page_number"] for item in points], list(range(1, 7)))
-        self.assertEqual(media.status()["partial_files"], 1)
+        self.assertEqual([item["payload"]["page_number"] for item in points], list(range(1, 8)))
+        self.assertEqual(media.status()["partial_files"], 0)
         self.assertEqual(media.status([self.library["id"]])["total_media"], 2)
         self.assertEqual(media.run_batch()["ready"], 0)
-        self.assertEqual(media.embed.call_count, 6)
+        self.assertEqual(media.embed.call_count, 7)
         hit = {"score": .96, "payload": points[1]["payload"]}
         search = self.search([hit])
         for kind in ("document", "visual"):
@@ -113,8 +113,9 @@ class MultimodalTests(unittest.TestCase):
         with Image.open(page_thumbnail(self.cfg, row, 2)) as preview:
             r, g, b = ImageStat.Stat(preview).mean
             self.assertGreater(g, max(r, b) + 80)
+        self.assertTrue(page_thumbnail(self.cfg, row, 7).is_file())
         with self.assertRaises(ValueError):
-            page_thumbnail(self.cfg, row, 7)
+            page_thumbnail(self.cfg, row, 8)
         self.assertEqual(pdf.read_bytes(), original)
         pdf.write_bytes(original + b"changed")
         with self.assertRaises(ValueError):
@@ -122,13 +123,98 @@ class MultimodalTests(unittest.TestCase):
         scan_library(self.db, self.library, lambda *_: None, lambda: False)
         self.assertFalse(search.visual_results([hit], "visual", 20)["results"])
 
+    @unittest.skipUnless(shutil.which("pdftoppm") and shutil.which("pdfinfo"), "Poppler needed")
+    def test_document_checkpoints_pause_recover_and_check_library(self):
+        from app.services.design_search import PAGE_BATCH
+        pdf = self.library_path / "long.pdf"
+        pages = [Image.new("RGB", (64, 48), (i, 20, 40)) for i in range(PAGE_BATCH + 5)]
+        pages[0].save(pdf, save_all=True, append_images=pages[1:])
+        scan_library(self.db, self.library, lambda *_: None, lambda: False)
+        row = self.db.fetchone("SELECT * FROM files WHERE name='long.pdf'")
+        media = MultimodalService(self.cfg)
+        media.set_policy({"kind": "document"})
+        media.embed = Mock(return_value=validate_embedding([1.] * DIMENSION))
+        media.vectors._ensure_collection = Mock()
+        media._http = Mock()
+        media.stopping = lambda: media.embed.call_count == 3
+        self.assertEqual(media.run_batch()["waiting"], "stopping")
+        self.assertEqual(media.status()["document_progress"][0]["pages"], 3)
+        self.assertEqual(media.status([999])["document_progress"], [])
+        media.stopping = lambda: False
+        media._http.post.return_value.json.return_value = {"result": {"count": 3}}
+        self.assertEqual(media.run_batch()["ready"], 0)
+        self.assertEqual(media.status()["document_progress"][0]["pages"], PAGE_BATCH + 3)
+        media._http.post.return_value.json.return_value = {"result": {"count": PAGE_BATCH + 3}}
+        self.assertEqual(media.run_batch()["ready"], 1)
+        self.assertEqual(media.embed.call_count, len(pages))
+        self.assertEqual(media.status()["indexed_points"], len(pages))
+        self.assertEqual(media.status()["document_progress"], [])
+        # A restored vector database without the saved pages must start over.
+        with media._state() as db:
+            db.execute("UPDATE media_index SET status='indexing', coverage='pages:13', points=3")
+        media._http.post.return_value.json.return_value = {"result": {"count": 0}}
+        self.assertEqual(media.index_file(row), 0)
+        self.assertEqual(media._http.put.call_args.kwargs["json"]["points"][0]["payload"]["page_number"], 1)
+
+    def test_document_failure_retries_acknowledged_prefix_only(self):
+        pdf = self.library_path / "retry.pdf"
+        pdf.write_bytes(b"fixture")
+        scan_library(self.db, self.library, lambda *_: None, lambda: False)
+        row = self.db.fetchone("SELECT * FROM files WHERE name='retry.pdf'")
+        media = MultimodalService(self.cfg)
+        media.set_policy({"kind": "document"})
+        media._http = Mock()
+        media.vectors._ensure_collection = Mock()
+        media.image_input = Mock(return_value={})
+        vector = validate_embedding([1.] * DIMENSION)
+        media.embed = Mock(side_effect=[vector, ValueError("model offline"), vector, vector])
+        media._http.post.return_value.json.return_value = {"result": {"count": 1}}
+        with patch("app.services.multimodal.page_count", return_value=3), patch("app.services.multimodal.render_page"):
+            with self.assertLogs("app.services.multimodal", level="WARNING"):
+                self.assertEqual(media.run_batch()["errors"], 1)
+            self.assertEqual(media.status()["document_progress"][0]["pages"], 1)
+            media.retry([row["id"]])
+            self.assertEqual(media.run_batch()["ready"], 1)
+        self.assertEqual(media.embed.call_count, 4)
+        self.assertEqual([pt["payload"]["page_number"] for req in media._http.put.call_args_list
+                          for pt in req.kwargs["json"]["points"]], [1, 2, 3])
+        self.assertFalse(media.status()["errors"])
+
+    def test_document_groups_and_legacy_vector_server_fallback(self):
+        media = MultimodalService(self.cfg)
+        media.vectors._ensure_collection = Mock()
+        client = Mock()
+        media.vectors._http = Mock(return_value=client)
+        picked = self.hit()
+        reply = Mock(status_code=200)
+        reply.json.return_value = {"result": {"groups": [{"hits": [picked]}]}}
+        fallback = Mock(status_code=200)
+        fallback.json.return_value = {"result": {"points": [picked]}}
+        client.post.side_effect = [reply, Mock(status_code=404), fallback]
+        for _ in range(2):
+            self.assertEqual(media.vectors.search([1.], 20, "document", [3], [5], visual_only=True), [picked])
+        grouped, unsupported, ungrouped = [c.kwargs["json"] for c in client.post.call_args_list]
+        self.assertEqual(grouped["group_by"], "file_id")
+        self.assertEqual(grouped["group_size"], 1)
+        self.assertEqual(unsupported["filter"], ungrouped["filter"])
+        self.assertNotIn("group_by", ungrouped)
+
+    def test_document_size_policy(self):
+        from app.services.design_search import supports_pages
+        for ext, mb in [("PDF", 1024), ("cdr", 256), ("INDD", 256), ("idml", 256),
+                        ("docx", 64), ("xlsx", 64), ("pptx", 64)]:
+            row = {"name": "presentation." + ext, "size": mb * 1024**2, "kind": "document"}
+            self.assertTrue(supports_pages(row))
+            self.assertFalse(supports_pages(dict(row, size=row["size"] + 1)))
+        self.assertFalse(supports_pages(dict(row, name="ignored.txt", size=2)))
+
     def test_visual_search_reuses_embedding_but_not_permissions_or_audio_matches(self):
         media = MultimodalService(self.cfg)
         media.embed = Mock(return_value=validate_embedding([1.] * DIMENSION))
         media.vectors._ensure_collection = Mock()
         client = Mock()
         media.vectors._http = Mock(return_value=client)
-        client.post.return_value.json.return_value = {"result": {"points": []}}
+        client.post.return_value.json.return_value = {"result": {"groups": []}}
         content = {"content": ["reference"]}
         media.image_search(content, 20, library_ids=[19])
         filters = client.post.call_args.kwargs["json"]["filter"]

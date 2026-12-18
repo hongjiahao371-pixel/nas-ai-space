@@ -240,7 +240,7 @@ class VectorStore:
         kind: str = "",
         library_ids: list[int] | None = None,
         file_ids: list[int] | None = None,
-        *, visual_only: bool = False,
+        *, visual_only: bool = False, group_files: bool = False,
     ) -> list[dict[str, Any]]:
         if not vector:
             return []
@@ -264,11 +264,16 @@ class VectorStore:
             if visual_only:
                 payload["filter"]["must_not"] = [{"key": "source_label", "match": {"value": "视频音轨"}}]
         client = self._http()
-        response = client.post(
-            f"{self.settings.qdrant_url}/collections/{self.settings.qdrant_collection}/points/query",
-            json=payload,
-            timeout=30,
-        )
+        endpoint = f"{self.settings.qdrant_url}/collections/{self.settings.qdrant_collection}/points/query"
+        # A book with hundreds of near-identical pages must not crowd other files
+        # out of the candidate window. Group only multimodal queries.
+        if visual_only or group_files:
+            grouped = client.post(endpoint + "/groups", json={**payload, "group_by": "file_id",
+                                  "group_size": 1}, timeout=30)
+            if grouped.status_code not in (400, 404, 405, 422):
+                grouped.raise_for_status()
+                return [group["hits"][0] for group in grouped.json()["result"]["groups"] if group.get("hits")]
+        response = client.post(endpoint, json=payload, timeout=30)
         response.raise_for_status()
         return response.json().get("result", {}).get("points", [])
 

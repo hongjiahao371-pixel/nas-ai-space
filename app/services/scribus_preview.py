@@ -6,7 +6,7 @@ import scribus
 
 try:
     scribus.openDoc(sys.argv[1])
-    if not 0 < scribus.pageCount() <= 200:
+    if not 0 < scribus.pageCount() <= 500:
         raise ValueError("Invalid page count")
     pdf = scribus.PDFfile()
     pdf.file = sys.argv[2]

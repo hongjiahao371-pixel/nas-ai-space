@@ -2,6 +2,8 @@
 
 2026-12-18 在候选分支验收。对照飞牛公开的 [AI 搜索说明](https://help.fnnas.com/articles/v1/seek/seek-ai)、[本地检索与筛选](https://fnnas.com/seek/features/local-ai) 和 [视频代理说明](https://help.fnnas.com/articles/v1/seek/seek-proxy)。下文的页数、文件大小、批量上限和处理方式均为 NAS AI Space 的实现。
 
+> 本文记录首批测试。后续候选已扩展原件大小、页数和格式，详见[大文档逐页搜索与项目审阅](ACCEPTANCE-document-pages.md)。
+
 ## 以图找设计稿或视频片段
 
 1. 启用本地素材语义模型和向量服务，扫描媒体库，在「素材语义索引」检查进度。已有文件也需要等画面索引完成。PDF 依赖 pdftoppm，其他设计文档先复用设计预览转换器。

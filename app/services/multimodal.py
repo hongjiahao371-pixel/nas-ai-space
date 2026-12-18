@@ -25,7 +25,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from app.config import Settings
-from app.services.design_search import MEDIA_SQL, PAGE_LIMIT, visual_pages
+from app.services.design_search import MEDIA_SQL, PAGE_BATCH, PAGE_LIMIT, document_pdf, page_count, render_page
 from app.services.local_ai import LocalAIClient
 from app.services.scanner import indexed_source_path
 from app.services.vectors import VectorStore
@@ -101,7 +101,7 @@ class MultimodalService:
         if library_ids == [] or file_ids == []:
             return []
         vector = self.query_embedding(query)
-        return [hit for hit in self.vectors.search(vector, limit, kind, library_ids, file_ids)
+        return [hit for hit in self.vectors.search(vector, limit, kind, library_ids, file_ids, group_files=kind in ("", "document"))
                 if float(hit.get("score") or 0) >= self.settings.multimodal_min_score]
 
     @contextmanager
@@ -276,7 +276,7 @@ class MultimodalService:
                     AND f.status<>'missing' AND f.id NOT IN (SELECT file_id FROM source.excluded_project_files)
                     AND {MEDIA_SQL}""" + clause, params).fetchone()[0]
                 db.row_factory=sqlite3.Row
-                entries=[dict(r) for r in db.execute(f"""SELECT m.*,f.mtime_ns,f.size,f.kind FROM media_index m
+                entries=[dict(r) for r in db.execute(f"""SELECT m.*,f.mtime_ns,f.size,f.kind,f.name FROM media_index m
                     JOIN source.files f ON f.id=m.file_id JOIN source.libraries l ON l.id=f.library_id
                     WHERE l.enabled=1 AND f.status<>'missing' AND {MEDIA_SQL}
                     AND f.id NOT IN (SELECT file_id FROM source.excluded_project_files)"""+clause,params)]
@@ -293,6 +293,12 @@ class MultimodalService:
                 result['processable_pending_files']=max(0,result['pending_files']-result['terminal_errors'])
                 result['queue_complete']=result['total_media']>0 and result['processable_pending_files']==0
                 result['fully_indexed']=result['total_media']>0 and result['pending_files']==0
+                active = [r for r in current if r['kind'] == 'document' and r['status'] != 'ready'
+                          and r['coverage'].startswith('pages:') and r['coverage'][6:].isdigit()]
+                result['document_progress'] = [
+                    {'file_id': r['file_id'], 'name': r['name'], 'pages': r['points'],
+                     'total': int(r['coverage'][6:]), 'status': r['status']}
+                    for r in sorted(active, key=lambda r: -r['updated_at'])[:20]]
                 recent=sorted(r['updated_at'] for r in valid if r['updated_at']>time.time()-3600)
                 rate=(len(recent)-1)*3600/(recent[-1]-recent[0]) if len(recent)>1 and recent[-1]>recent[0] else 0
                 result.update(files_per_hour=round(rate,1),eta_seconds=round(result['processable_pending_files']*3600/rate)
@@ -318,7 +324,7 @@ class MultimodalService:
         value = [MODEL_REVISION, file["mtime_ns"], file["size"], self.settings.multimodal_video_frames,
                  self.settings.multimodal_audio_segments]
         if file.get('kind') == 'document':
-            value += ['design-pages-v1', PAGE_LIMIT]
+            value += ['design-pages-v2', PAGE_LIMIT]
         if file.get('kind') == 'video':
             value += ['scene-audio-v2', self.settings.multimodal_scene_frames, self.settings.multimodal_video_audio]
         return hashlib.sha256(json.dumps(value).encode()).hexdigest()
@@ -351,12 +357,6 @@ class MultimodalService:
 
     def media_inputs(self, file: dict, path: Path, temporary: Path):
         kind = file["kind"]
-        if kind == "document":
-            for page, rendered, total in visual_pages(self.settings, path, temporary):
-                yield self.image_input(rendered), f"设计文档 · 第 {page} 页", None, None
-            if total > PAGE_LIMIT:
-                yield None, f"文档共 {total} 页，画面搜索仅覆盖前 {PAGE_LIMIT} 页", None, None
-            return
         if kind == "image":
             try:
                 image = self.image_input(path)
@@ -415,9 +415,78 @@ class MultimodalService:
         with self.maintenance_lock():
             return self._index_file(file)
 
+    def _document_batch(self, file, path, signature):
+        """Checkpoint acknowledged pages only. Stable point IDs make replays idempotent."""
+        pdf = document_pdf(self.settings, path)
+        total = page_count(pdf)
+        limit = min(total, PAGE_LIMIT)
+        fid = int(file["id"])
+        url = f"{self.settings.qdrant_url}/collections/{self.settings.multimodal_collection}/points"
+        coverage = f"pages:{limit}"
+        with self._state() as db:
+            row = db.execute("SELECT points FROM media_index WHERE file_id=? AND signature=? AND coverage=?",
+                             (fid, signature, coverage)).fetchone()
+        done = row[0] if row and 0 <= row[0] <= limit else 0
+        self.vectors._ensure_collection(DIMENSION)
+        current = [{"key": "file_id", "match": {"value": fid}},
+                   {"key": "signature", "match": {"value": signature}}]
+        if done:
+            # The model database and its vector collection may have been restored separately.
+            response = self._http.post(url + "/count", json={"exact": True, "filter": {"must": [
+                *current, {"key": "page_number", "range": {"lte": done}}]}}, timeout=30)
+            response.raise_for_status()
+            if response.json()["result"]["count"] != done:
+                done = 0
+        def checkpoint():
+            with self._state() as db:
+                db.execute("INSERT OR REPLACE INTO media_index VALUES (?,?,?,?,?,?,?)",
+                           (fid, signature, "indexing", done, coverage, "", time.time()))
+        checkpoint()
+        pending = []
+        self.settings.cache_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.settings.cache_dir, prefix="gemma-pages-") as tmp:
+            try:
+                for page in range(done + 1, min(limit, done + PAGE_BATCH) + 1):
+                    self.heartbeat('indexing')
+                    if self.wait_reason():
+                        raise InterruptedError("索引让出交互或维护窗口")
+                    frame = Path(tmp) / "page.jpg"
+                    frame.unlink(missing_ok=True)
+                    render_page(pdf, page, frame)
+                    vector = self.embed(self.image_input(frame))
+                    label = f"文档 · 第 {page} 页"
+                    payload = {"file_id": fid, "library_id": int(file["library_id"]), "kind": "document",
+                               "mtime_ns": int(file["mtime_ns"]), "size": int(file["size"]), "signature": signature,
+                               "source_label": label, "content": label, "page_number": page,
+                               "model_revision": MODEL_REVISION}
+                    pending.append({"id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"nas-ai:{fid}:{signature}:{page-1}")),
+                                    "vector": vector, "payload": payload})
+            finally:
+                if pending:
+                    self.source_path(file)
+                    self._http.put(url + "?wait=true", json={"points": pending}, timeout=60).raise_for_status()
+                    done += len(pending)
+                    checkpoint()
+        if done < limit:
+            return 0
+        self.source_path(file)
+        self._http.post(url + "/delete?wait=true", json={"filter": {
+            "must": current[:1], "must_not": current[1:]}}, timeout=60).raise_for_status()
+        with self._state() as db:
+            db.execute("INSERT OR REPLACE INTO media_index VALUES (?,?,?,?,?,?,?)",
+                       (fid, signature, "ready", done, "design_pages", "", time.time()))
+            db.execute("DELETE FROM retry_state WHERE file_id=?", (fid,))
+            db.execute("DELETE FROM media_warnings WHERE file_id=?", (fid,))
+            if total > limit:
+                db.execute("INSERT INTO media_warnings VALUES (?,?,?,?)",
+                           (fid, signature, f"共 {total} 页，画面搜索覆盖前 {limit} 页", time.time()))
+        return done
+
     def _index_file(self, file: dict):
         path = self.source_path(file)
         signature = self.signature(file)
+        if file["kind"] == "document":
+            return self._document_batch(file, path, signature)
         points = []
         warnings = []
         self.settings.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -442,8 +511,6 @@ class MultimodalService:
                            "signature": signature, "source_label": label, "start_time": start, "end_time": end,
                            "content": label + (f" · {start:.1f} 秒" if start is not None else ""),
                            "model_revision": MODEL_REVISION}
-                if file['kind'] == 'document':
-                    payload['page_number'] = index + 1
                 if file['kind'] == 'video':
                     payload['sampling_revision'] = 'boundary-v3'
                 points.append({"id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"nas-ai:{file['id']}:{signature}:{index}")),
@@ -461,7 +528,7 @@ class MultimodalService:
             "must": [{"key": "file_id", "match": {"value": int(file["id"])}}],
             "must_not": [{"has_id": [point['id'] for point in points]}]}}, timeout=60)
         response.raise_for_status()
-        coverage = {"image": "image", "document": "design_pages", "video": "sampled_frames", "audio": "sampled_audio"}[file["kind"]]
+        coverage = {"image": "image", "video": "sampled_frames", "audio": "sampled_audio"}[file["kind"]]
         with self._state() as db:
             db.execute("INSERT OR REPLACE INTO media_index VALUES (?,?,?,?,?,?,?)",
                        (file["id"], signature, "ready", len(points), coverage, "", time.time()))
@@ -503,7 +570,14 @@ class MultimodalService:
         if policy['kind']:
             files=[f for f in files if f['kind']==policy['kind']]
         files.sort(key=lambda f:(f['size'],f['id']) if policy['order']=='smallest' else (f['mtime_ns'],f['id']),reverse=policy['order']=='latest')
-        ready=errors=0
+        # Rotate incomplete documents behind untouched files of equal priority.
+        def last_attempt(file):
+            row = indexed.get(int(file['id']))
+            if row and row['status'] == 'indexing' and row['signature'] == self.signature(file):
+                return row['updated_at']
+            return 0
+        files.sort(key=last_attempt)
+        ready=errors=progress=0
         for file in files:
             previous=indexed.get(int(file['id']))
             same=previous and previous['signature']==self.signature(file)
@@ -517,8 +591,11 @@ class MultimodalService:
             try:
                 self.heartbeat('indexing')
                 points=self.index_file(file)
-                ready+=1
-                logger.info('多模态索引完成 file_id=%s kind=%s points=%s',file['id'],file['kind'],points)
+                if not points:
+                    progress += 1
+                else:
+                    ready+=1
+                logger.info('多模态索引批次 file_id=%s kind=%s points=%s',file['id'],file['kind'],points)
             except InterruptedError:
                 reason=self.wait_reason() or 'interactive'
                 self.heartbeat(reason)
@@ -527,12 +604,16 @@ class MultimodalService:
                 errors+=1
                 attempts=int(retry.get('attempts',0))+1
                 with self._state() as db:
-                    db.execute('INSERT OR REPLACE INTO media_index VALUES (?,?,?,?,?,?,?)',
-                               (file['id'],self.signature(file),'error',0,'',str(exc)[:500],time.time()))
+                    db.execute("""INSERT INTO media_index VALUES (?,?,?,?,?,?,?)
+                        ON CONFLICT(file_id) DO UPDATE SET status='error',error=excluded.error,
+                        points=CASE WHEN signature=excluded.signature THEN points ELSE 0 END,
+                        coverage=CASE WHEN signature=excluded.signature THEN coverage ELSE '' END,
+                        updated_at=excluded.updated_at,signature=excluded.signature""",
+                        (file['id'],self.signature(file),'error',0,'',str(exc)[:500],time.time()))
                     db.execute('INSERT OR REPLACE INTO retry_state VALUES (?,?,?,?)',
                                (file['id'],attempts,time.time()+min(3600,60*2**min(attempts,6)),int(attempts>=3)))
                 logger.warning('多模态索引失败 file_id=%s: %s',file['id'],exc)
             self.heartbeat('indexing')
-            if ready+errors>=policy['batch_size']:break
-        self.heartbeat(reason or ('indexing' if ready+errors else 'waiting'))
+            if ready+errors+progress>=policy['batch_size']:break
+        self.heartbeat(reason or ('indexing' if ready+errors+progress else 'waiting'))
         return {'ready':ready,'errors':errors,'total_media':len(files),'waiting':reason}

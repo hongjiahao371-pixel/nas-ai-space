@@ -61,6 +61,19 @@ class DesignDocumentTests(unittest.TestCase):
             warnings.simplefilter('ignore'); z.writestr('designmap.xml','<x/>')
         with self.assertRaises(ValueError): sanitize_idml(self.root/'a.idml',self.root/'b.idml')
 
+    def test_idml_master_does_not_consume_page_limit(self):
+        from app.services.design_documents import MAX_PAGES
+        for amount in [MAX_PAGES, MAX_PAGES + 1]:
+            package(self.root / 'book.idml', {
+                'Spreads/p.xml': '<Root>' + '<Page/>' * amount + '</Root>',
+                'MasterSpreads/master.xml': '<Root><Page/></Root>',
+            })
+            if amount == MAX_PAGES:
+                sanitize_idml(self.root / 'book.idml', self.root / 'ready.idml')
+            else:
+                with self.assertRaisesRegex(ValueError, '页'):
+                    sanitize_idml(self.root / 'book.idml', self.root / 'rejected.idml')
+
     def test_invalid_page_bounds_and_xml_are_rejected(self):
         package(self.root/'a.idml',{'Spreads/p.xml':'<Root><Spread><Page GeometricBounds="0 0 nan 600"/></Spread></Root>'})
         with self.assertRaises(ValueError): sanitize_idml(self.root/'a.idml',self.root/'b.idml')

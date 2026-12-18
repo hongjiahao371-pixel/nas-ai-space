@@ -19,8 +19,11 @@ from pypdf import PdfReader
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
 
+from app.services.document_preview import MAX_DESIGN_BYTES
+
+# Bound intermediate XML separately from the size of the original artwork.
 MAX_BYTES = 64 * 1024 * 1024
-MAX_PAGES = 200
+MAX_PAGES = 500
 
 
 def safe_xml(data: bytes):
@@ -82,7 +85,7 @@ def _images_pdf(images, output: Path, cancelled):
             raise InterruptedError("预览任务已取消")
         count += 1
         if count > MAX_PAGES:
-            raise ValueError("设计文档超过 200 页预览限制")
+            raise ValueError("设计文档超过 500 页预览限制")
         with Image.open(io.BytesIO(raw)) as image:
             if image.width * image.height > 20_000_000:
                 raise ValueError("设计预览图片过大")
@@ -140,11 +143,12 @@ def sanitize_idml(source: Path, target: Path, font_names=None):
     """Copy package XML only. Never resolve host files or remote linked graphics."""
     with ZipFile(source) as archive, ZipFile(target, "w", ZIP_DEFLATED) as clean:
         infos = archive.infolist()
-        if len(infos) > 5000 or sum(i.file_size for i in infos) > 128 * 1024 * 1024:
+        if (len(infos) > 5000 or sum(i.file_size for i in infos) > 2 * MAX_DESIGN_BYTES
+                or sum(i.file_size for i in infos if i.filename.lower().endswith(".xml")) > 128 * 1024 * 1024):
             raise ValueError("IDML 解压内容超过预览限制")
         if len({i.filename for i in infos}) != len(infos) or "designmap.xml" not in archive.namelist():
             raise ValueError("IDML 包结构无效")
-        pages, documents = 0, {}
+        pages, masters, documents = 0, 0, {}
         for info in infos:
             path = PurePosixPath(info.filename)
             if path.is_absolute() or ".." in path.parts or "\\" in info.filename:
@@ -162,9 +166,12 @@ def sanitize_idml(source: Path, target: Path, font_names=None):
                     continue
                 name = etree.QName(node).localname
                 if name == "Page":
-                    pages += 1
-                    if pages > MAX_PAGES:
-                        raise ValueError("IDML 超过 200 页预览限制")
+                    if path.parts[0] == "MasterSpreads":
+                        masters += 1
+                    else:
+                        pages += 1
+                    if pages > MAX_PAGES or masters > MAX_PAGES:
+                        raise ValueError("IDML 超过 500 页预览限制")
                 if name in {"Link", "Movie", "Sound", "HTMLItem", "Script", "ScriptPreference"}:
                     parent = node.getparent()
                     if parent is not None:
@@ -193,8 +200,8 @@ def sanitize_idml(source: Path, target: Path, font_names=None):
 
 def render_design_pdf(source: Path, target: Path, cancelled=lambda: False) -> Path:
     revision = (source.stat().st_size, source.stat().st_mtime_ns)
-    if revision[0] > MAX_BYTES:
-        raise ValueError("设计文档超过 64 MB 预览限制")
+    if revision[0] > MAX_DESIGN_BYTES:
+        raise ValueError("设计文档超过 256 MB 预览限制")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".design-", dir=target.parent) as directory:
         stage = Path(directory)
@@ -217,7 +224,7 @@ def render_design_pdf(source: Path, target: Path, cancelled=lambda: False) -> Pa
             root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False))
             svgs = root.findall(".//{http://www.w3.org/2000/svg}svg")
             if not 0 < len(svgs) <= MAX_PAGES:
-                raise ValueError("CorelDRAW 文件没有可显示页面，或超过 200 页")
+                raise ValueError("CorelDRAW 文件没有可显示页面，或超过 500 页")
             import resvg_py
             def images():
                 for svg in svgs:
@@ -252,7 +259,7 @@ def render_design_pdf(source: Path, target: Path, cancelled=lambda: False) -> Pa
                 original = stage / "source.indd"
                 shutil.copyfile(source, original)
                 idml_source = stage / "preview.idml"
-                _run([converter, "convert", str(original), str(idml_source)], stage, cancelled)
+                _run([converter, "convert", str(original), str(idml_source)], stage, cancelled, max_output_bytes=MAX_DESIGN_BYTES)
             fonts_file = stage / "preview.fonts"
             with fonts_file.open("wb") as handle:
                 _run(["fc-list", "--format", "%{postscriptname}\\n"], stage, cancelled, stdout=handle, seconds=10)
@@ -260,12 +267,13 @@ def render_design_pdf(source: Path, target: Path, cancelled=lambda: False) -> Pa
             sanitize_idml(idml_source, local, fonts)
             script = Path(__file__).with_name("scribus_preview.py")
             _run([executable, "-platform", "offscreen", "-g", "-ns", "--prefs", str(stage / "config"),
-                  "-py", str(script), str(local), str(output)], stage, cancelled)
+                  "-py", str(script), str(local), str(output)], stage, cancelled, max_output_bytes=MAX_DESIGN_BYTES)
         else:
             raise ValueError("不支持的设计文档格式")
-        if not output.is_file() or output.stat().st_size > MAX_BYTES:
+        if not output.is_file() or output.stat().st_size > MAX_DESIGN_BYTES:
             raise ValueError("设计文档无法生成预览")
-        pages = len(PdfReader(output).pages)
+        with output.open("rb") as stream:
+            pages = len(PdfReader(stream).pages)
         if not 0 < pages <= MAX_PAGES:
             raise ValueError("设计文档预览页数无效")
         if cancelled():

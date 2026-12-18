@@ -6,7 +6,7 @@
 
 | 功能 | NAS AI Space 当前情况 | 本轮结果或边界 |
 |---|---|---|
-| 设计文档画面搜索 | 图片、视频和设计文档可混合检索，支持局部参考图、项目当前版本与媒体库组合筛选 | 四种格式样片及两个浏览器已验。64 MB 以内，每份前 6 页。[逐项验收](ACCEPTANCE-design-search-batch.md) |
+| 文档画面搜索与逐页审阅 | 支持局部参考图、限定项目、按文件分组、断点续跑。素材库和项目可跳页、切回完整排版、按页搜索 | PDF 1 GB、前 10,000 页，设计源文件 256 MB、500 页，三种 Office 格式 64 MB。[验收与使用](ACCEPTANCE-document-pages.md) |
 | 项目批量生成代理 | 可多选当前视频版本，准备三档播放代理或两档 ProRes 剪辑代理 | NAS 隔离环境五档通过，另验 25 fps 与 29.97 丢帧下载。[逐项验收](ACCEPTANCE-design-search-batch.md) |
 | [多分辨率代理预览](https://help.fnnas.com/articles/v1/seek/seek-proxy) | 素材库可预生成播放代理，项目和素材库可切换画质。同源自动任务复用已有副本 | [12 月 17 日候选验收](ACCEPTANCE-playback-quality.md)，两个浏览器实测，未部署 |
 | 2026-12-15 第二批候选 | 尼康 Z 8 NEV 原片解码、云缓存超时切回直连、扩展 0.8.4 文件入库和剪辑标记核对 | [12 月 15 日补测](ACCEPTANCE-seek-nikon-delivery.md)，未部署 |

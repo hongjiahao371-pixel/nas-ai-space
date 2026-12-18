@@ -438,23 +438,24 @@ def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool], settin
             from reportlab.pdfgen.canvas import Canvas
             from reportlab.lib.utils import ImageReader
 
-            reader = PdfReader(copy.source)
-            writer = PdfWriter()
-            for page in reader.pages:
-                page.transfer_rotation_to_content()
-                width, height = float(page.mediabox.width), float(page.mediabox.height)
-                label = _overlay(copy, max(1, int(width * 2)), max(1, int(height * 2)))
-                stream = io.BytesIO()
-                canvas = Canvas(stream, pagesize=(width, height))
-                canvas.drawImage(ImageReader(label),
-                                 _offset(copy.position[1], int(width - label.width / 2)),
-                                 _offset({"t": "b", "b": "t", "c": "c"}[copy.position[0]], int(height - label.height / 2)),
-                                 width=label.width / 2, height=label.height / 2, mask="auto")
-                canvas.save()
-                stream.seek(0)
-                page.merge_page(PdfReader(stream).pages[0])
-                writer.add_page(page)
-            writer.write(output)
+            with copy.source.open("rb") as source:
+                reader = PdfReader(source)
+                writer = PdfWriter()
+                for page in reader.pages:
+                    page.transfer_rotation_to_content()
+                    width, height = float(page.mediabox.width), float(page.mediabox.height)
+                    label = _overlay(copy, max(1, int(width * 2)), max(1, int(height * 2)))
+                    stream = io.BytesIO()
+                    canvas = Canvas(stream, pagesize=(width, height))
+                    canvas.drawImage(ImageReader(label),
+                                     _offset(copy.position[1], int(width - label.width / 2)),
+                                     _offset({"t": "b", "b": "t", "c": "c"}[copy.position[0]], int(height - label.height / 2)),
+                                     width=label.width / 2, height=label.height / 2, mask="auto")
+                    canvas.save()
+                    stream.seek(0)
+                    page.merge_page(PdfReader(stream).pages[0])
+                    writer.add_page(page)
+                writer.write(output)
         else:
             video = copy.source
             if settings and video.suffix.lower() in {".braw", ".xocn", ".r3d", ".mxf", ".nev", ".crm"}:

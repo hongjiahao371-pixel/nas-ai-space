@@ -11,6 +11,8 @@ from lxml import etree
 from app.services.scanner import is_text_source
 
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_DESIGN_BYTES = 256 * 1024 * 1024
+MAX_PDF_BYTES = 1024 * 1024 * 1024
 MAX_XML_BYTES = 8 * 1024 * 1024
 MAX_TEXT_BYTES = 96 * 1024
 MAX_SLIDES = 20
@@ -22,6 +24,10 @@ MAX_CELL_CHARS = 400
 OFFICE_EXTENSIONS = {".docx", ".pptx", ".xlsx"}
 DESIGN_DOCUMENT_EXTENSIONS = {".cdr", ".idml", ".indd"}
 LAYOUT_EXTENSIONS = OFFICE_EXTENSIONS | DESIGN_DOCUMENT_EXTENSIONS
+
+
+PAGE_SIZE_LIMITS = {".pdf": MAX_PDF_BYTES, **dict.fromkeys(DESIGN_DOCUMENT_EXTENSIONS, MAX_DESIGN_BYTES),
+                    **dict.fromkeys(OFFICE_EXTENSIONS, MAX_ARCHIVE_BYTES)}
 
 
 def supports_document_preview(path: Path, kind: str) -> bool:

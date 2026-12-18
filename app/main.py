@@ -40,7 +40,7 @@ from app.services.backup_store import BackupStore
 from app.services.backup_schedule import BackupSchedule
 from app.services.recovery import create_database_backup, database_points
 from app.services.document_preview import document_preview, supports_document_preview
-from app.services.design_search import PAGE_LIMIT, page_thumbnail, supports_pages
+from app.services.design_search import PAGE_LIMIT, document_pdf, page_count, page_thumbnail, supports_pages
 from app.services.document_preview import LAYOUT_EXTENSIONS
 from app.services.office_preview import office_pdf_path
 from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, DESIGN_EXTENSIONS, create_thumbnail
@@ -2150,7 +2150,7 @@ def retry_multimodal_file(file_id:int,principal:Auth):
     _require_admin(principal)
     file=_visible_file(file_id,principal)
     if file['kind'] not in {'image','video','audio'} and not supports_pages(file):
-        raise HTTPException(400,'仅支持图片、视频、音频及 64 MB 以内的设计文档')
+        raise HTTPException(400,'支持图片、视频、音频、PDF（1 GB）、设计源文件（256 MB）及 Office（64 MB）')
     if not state.search.multimodal.enabled:
         raise HTTPException(409,'素材语义模型尚未启用')
     with state.search.multimodal.maintenance_lock():
@@ -3703,7 +3703,7 @@ async def asset_version_ticket(
             pdf = office_pdf_path(settings, Path(file["path"]))
             if pdf.is_file():
                 return {"url": _workspace_ticket(str(pdf), "application/pdf", Path(file["name"]).stem + ".pdf"),
-                        "variant": "office", "expires_in": 3600}
+                        "variant": "office", "expires_in": 3600, "page_preview": supports_pages(file)}
         selected = "proxy" if paths["proxy"] and Path(paths["proxy"]).is_file() else "original"
         if selected == "original" and file and Path(file["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS:
             try:
@@ -3728,6 +3728,8 @@ async def asset_version_ticket(
         "variant": selected,
         "expires_in": 3600,
     }
+    if include_document_preview and variant == "best" and file and supports_pages(file):
+        result["page_preview"] = True
     if file and version["kind"] == "video" and variant == "best":
         result["playback_revision"] = _playback_revision(file)
     if include_document_preview and variant == "best" and supports_document_preview(Path(path), version["kind"]):
@@ -6054,6 +6056,8 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
             state.media_tickets.pop(min(state.media_tickets, key=lambda key: state.media_tickets[key][1]), None)
         state.media_tickets[ticket] = (file_id, now + 3600)
     result: dict[str, Any] = {"url": f"/api/media/{ticket}", "expires_in": 3600}
+    if include_document_preview and supports_pages(row):
+        result["page_preview"] = True
     if Path(row["path"]).suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS:
         try:
             preview = await asyncio.to_thread(_cached_thumbnail, row, 1600, kind="image")
@@ -6118,14 +6122,53 @@ def _cached_thumbnail(row: dict, size: int, *, kind: str | None = None) -> Path:
     return destination
 
 
+@app.get("/api/asset-versions/{version_id}/pages")
+def review_document_page(version_id: int, principal: Auth, page: int | None = Query(None, ge=1, le=PAGE_LIMIT)):
+    version, _, _ = _version_context(version_id, principal)
+    row = state.database.get_file(version["file_id"]) if version.get("file_id") else None
+    if not row or not supports_pages(row):
+        raise HTTPException(415, "此版本不能逐页预览")
+    if page is None:
+        result = _document_info(row)
+    else:
+        try:
+            path = page_thumbnail(settings, row, page, large=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(409, "此页无法读取，请检查页码和原件") from exc
+        result = FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    # Access may change while a cold layout is rendered.
+    current, _, _ = _version_context(version_id, principal)
+    if current.get("file_id") != row["id"]:
+        raise HTTPException(409, "原件已变更，请重新打开")
+    return result
+
+
+@app.get("/api/files/{file_id}/pages")
+def document_pages(file_id: int, principal: Auth):
+    return _document_info(_visible_file(file_id, principal))
+
+
+def _document_info(row):
+    if not supports_pages(row):
+        raise HTTPException(415, "当前文件不支持逐页预览")
+    try:
+        source = indexed_source_path(settings, row)
+        total = page_count(document_pdf(settings, source))
+        indexed_source_path(settings, row)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(409, "无法读取文档页，请检查原件或重新扫描") from exc
+    return {"total": total, "available": min(total, PAGE_LIMIT)}
+
+
 @app.get("/api/files/{file_id}/thumbnail")
-def file_thumbnail(file_id: int, principal: Auth, page: int | None = Query(None, ge=1, le=PAGE_LIMIT)) -> FileResponse:
+def file_thumbnail(file_id: int, principal: Auth, page: int | None = Query(None, ge=1, le=PAGE_LIMIT),
+                   large: bool = False) -> FileResponse:
     row = _visible_file(file_id, principal)
     if not Path(row["path"]).is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
     try:
         kind = "image" if Path(row["path"]).suffix.lower() in DESIGN_EXTENSIONS else row["kind"]
-        destination = (page_thumbnail(settings, row, page) if page is not None else
+        destination = (page_thumbnail(settings, row, page, large=large) if page is not None else
                        _cached_thumbnail(row, settings.thumbnail_size, kind=kind))
     except Exception as exc:
         raise HTTPException(status_code=415, detail=f"无法生成缩略图：{exc}") from exc

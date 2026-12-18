@@ -12,7 +12,7 @@ import tempfile
 from zipfile import ZipFile
 
 
-def make_idml(path):
+def make_idml(path, pages=2):
     ns = 'http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging'
     items = {
         'mimetype': 'application/vnd.adobe.indesign-idml-package',
@@ -21,7 +21,11 @@ def make_idml(path):
         'Resources/Graphic.xml': f'<idPkg:Graphic xmlns:idPkg="{ns}"><Color Self="Color/Red" Model="Process" Space="RGB" ColorValue="255 0 0"/><Color Self="Color/Blue" Model="Process" Space="RGB" ColorValue="0 0 255"/><Swatch Self="Swatch/None" Name="$ID/None"/></idPkg:Graphic>',
         'Resources/Styles.xml': f'<idPkg:Styles xmlns:idPkg="{ns}"><RootObjectStyleGroup Self="os"><ObjectStyle Self="ObjectStyle/None" Name="$ID/[None]"/></RootObjectStyleGroup></idPkg:Styles>',
     }
-    for page,color in [(1,'Red'),(2,'Blue')]:
+    items['designmap.xml'] = items['designmap.xml'].replace(
+        '<idPkg:Spread src="Spreads/p1.xml"/><idPkg:Spread src="Spreads/p2.xml"/>',
+        ''.join(f'<idPkg:Spread src="Spreads/p{n}.xml"/>' for n in range(1, pages + 1)))
+    for page in range(1, pages + 1):
+        color = 'Red' if page % 2 else 'Blue'
         points=''.join(f'<PathPointType Anchor="{x} {y}" LeftDirection="{x} {y}" RightDirection="{x} {y}"/>' for x,y in [(0,0),(0,200),(300,200),(300,0)])
         items[f'Spreads/p{page}.xml']=f'<idPkg:Spread xmlns:idPkg="{ns}"><Spread Self="s{page}" PageCount="1"><Page Self="p{page}" Name="{page}" GeometricBounds="0 0 800 600" ItemTransform="1 0 0 1 0 0"/><Rectangle Self="r{page}" ItemTransform="1 0 0 1 80 100" FillColor="Color/{color}" StrokeColor="Swatch/None" StrokeWeight="0" ContentType="GraphicType"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{points}</PathPointArray></GeometryPathType></PathGeometry></Properties></Rectangle></Spread></idPkg:Spread>'
     from PIL import Image

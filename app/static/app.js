@@ -313,6 +313,7 @@ function closeModal(modal) {
   // 各弹窗的关闭清理：暂停并移除可能仍在播放的媒体
   if (modal.id === 'fileModal') {
     if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
+    releasePagePreview();
     fileViewerRequest += 1;
     videoMomentRequest += 1;
     state.currentFile = null;
@@ -2662,7 +2663,94 @@ function bindPlaybackQuality(host, video, ticket, endpoint, current) {
   };
 }
 
+let disposeFilePages = null;
+function releasePagePreview() {
+  disposeFilePages?.();
+  disposeFilePages = null;
+  $('#documentPages').hidden = true;
+  $('#documentPages').replaceChildren();
+}
+
+function bindDocumentPages({name, match, original, bar, stage, current, infoUrl, pageUrl, onSimilar}) {
+  let pagePreviewUrl = '';
+  bar.hidden = false;
+  bar.innerHTML = `<button type="button" class="secondary" data-mode>逐页预览</button>
+    <div class="page-actions" hidden>
+      <form><button type="button" class="secondary" data-prev aria-label="上一页">‹</button>
+        <input type="number" aria-label="页码" min="1" required step="1">
+        <span data-count></span><button type="button" class="secondary" data-next aria-label="下一页">›</button>
+        <button type="submit" class="secondary">跳转</button></form>
+      <button type="button" class="secondary" data-similar>按此页找相似</button>
+    </div><span role="status"></span>`;
+  const mode = $('[data-mode]', bar), controls = $('.page-actions', bar);
+  const input = $('input', bar), status = $('[role=status]', bar);
+  const previous = $('[data-prev]', bar), next = $('[data-next]', bar);
+  const similar = $('[data-similar]', bar);
+  let position = match || 1, available = 0, sequence = 0;
+  const active = id => current() && id === sequence && mode.isConnected;
+  async function display(page) {
+    const id = ++sequence;
+    status.textContent = '正在读取第 ' + page + ' 页…';
+    previous.disabled = next.disabled = similar.disabled = true;
+    try {
+      if (!available) {
+        const meta = await api(infoUrl);
+        if (!active(id)) return;
+        available = meta.available;
+        input.max = available;
+        $('[data-count]', bar).textContent = '/ ' + available + (available < meta.total ? '（共 ' + meta.total + ' 页）' : '');
+      }
+      if (!Number.isInteger(page) || page < 1 || page > available) throw new Error('页码超出可预览范围');
+      const url = await authenticatedBlobUrl(pageUrl(page));
+      if (!active(id)) { URL.revokeObjectURL(url); return; }
+      if (pagePreviewUrl) URL.revokeObjectURL(pagePreviewUrl);
+      pagePreviewUrl = url;
+      const image = new Image();
+      image.alt = name + ' · 第 ' + page + ' 页';
+      image.src = url;
+      stage.replaceChildren(image);
+      position = page;
+      controls.hidden = false;
+      mode.textContent = '打开完整排版';
+      status.textContent = '';
+    } catch (err) {
+      if (!active(id)) return;
+      status.textContent = err.message || '页面读取失败';
+      if (controls.hidden) original();
+    } finally {
+      if (active(id)) {
+        input.value = position;
+        previous.disabled = position <= 1;
+        next.disabled = position >= available;
+        similar.disabled = false;
+      }
+    }
+  }
+  previous.onclick = () => display(position - 1);
+  next.onclick = () => display(position + 1);
+  $('form', bar).onsubmit = event => { event.preventDefault(); display(input.valueAsNumber); };
+  similar.onclick = () => onSimilar(position, pagePreviewUrl);
+  mode.onclick = () => {
+    if (controls.hidden) return display(position);
+    ++sequence;
+    if (pagePreviewUrl) URL.revokeObjectURL(pagePreviewUrl);
+    pagePreviewUrl = '';
+    original(position);
+    controls.hidden = true;
+    mode.textContent = '逐页预览';
+    status.textContent = '';
+  };
+  if (match) display(match);
+  else original();
+  return () => {
+    ++sequence;
+    if (pagePreviewUrl) URL.revokeObjectURL(pagePreviewUrl);
+    pagePreviewUrl = '';
+  };
+}
+
 async function openFileViewer(fileId, matchTime = null, page = null) {
+  releasePagePreview();
   const fragment = Number.isInteger(page) && page > 0 ? `#page=${page}` : '';
   if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
   currentMomentRevision = ''; $('#confirmedMomentTime').value = '';
@@ -2726,7 +2814,24 @@ async function openFileViewer(fileId, matchTime = null, page = null) {
       timed.length ? `<h3>音视频时间轴</h3>${timed.map(chunk => `<button data-seek="${chunk.start_time}"><span>${fmtDuration(chunk.start_time)}</span><b>${esc(chunk.source_label || '')}</b>${esc(chunk.content)}</button>`).join('')}` : '',
       sourced.length ? `<h3>文档来源</h3>${sourced.slice(0, 40).map(chunk => `<div class="source-chunk"><span>${esc(chunk.source_label)}</span><p>${esc(chunk.content)}</p></div>`).join('')}` : '',
     ].join('');
-    if (ticket.preview_format === 'pdf') {
+    if (ticket.page_preview && (ticket.preview_format === 'pdf' || details.mime_type === 'application/pdf')) {
+      const original = (at = page) => {
+        const suffix = Number.isInteger(at) && at > 0 ? '#page=' + at : '';
+        $('#filePreview').innerHTML = ticket.preview_format === 'pdf'
+          ? layoutPreviewMarkup(ticket.preview_url + suffix, details.name)
+          : `<iframe src="${esc(ticket.url + suffix)}" title="${esc(details.name)}"></iframe>`;
+      };
+      disposeFilePages = bindDocumentPages({
+        name: details.name, match: page || (details.size > 64 * 1024 * 1024 ? 1 : null), original,
+        bar: $('#documentPages'), stage: $('#filePreview'), current: () => request === fileViewerRequest,
+        infoUrl: `/api/files/${details.id}/pages`,
+        pageUrl: n => `/api/files/${details.id}/thumbnail?page=${n}&large=true`,
+        onSimilar: n => {
+          closeFileViewer();
+          runSimilarSearch(details.id, details.name + ' · 第 ' + n + ' 页', n);
+        }
+      });
+    } else if (ticket.preview_format === 'pdf') {
       $('#filePreview').innerHTML = layoutPreviewMarkup(ticket.preview_url + fragment, details.name);
     } else if (ticket.preview_status === 'processing') {
       $('#filePreview').innerHTML = `<div class="empty-state"><b>${ticket.document_preview ? '正在准备排版预览' : '正在准备播放预览'}</b></div>`;
@@ -5670,6 +5775,27 @@ async function loadReviewVersion(versionId, seekTime = null) {
       });
     } else if (ticket.preview_status === 'error') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>预览生成失败</b><p>请到任务中心查看原因并重试。</p></div>');
+    } else if (ticket.page_preview) {
+      const panel = document.createElement('div');
+      panel.className = 'review-document';
+      panel.innerHTML = '<div class="review-sheet"></div><div class="review-pages"></div>';
+      $('#reviewCanvas').prepend(panel);
+      const stage = $('.review-sheet', panel);
+      const infoUrl = `/api/asset-versions/${version.id}/pages`;
+      reviewViewerDispose = bindDocumentPages({
+        name: version.file_name, stage, bar: $('.review-pages', panel), infoUrl, current,
+        match: Number(version.size) > 64 * 1024 * 1024 ? 1 : null,
+        pageUrl: n => infoUrl + '?page=' + n,
+        original: n => { stage.innerHTML = layoutPreviewMarkup(ticket.url + (n ? '#page=' + n : ''), version.file_name); },
+        onSimilar: async (n, url) => {
+          try {
+            const reference = await (await fetch(url)).blob();
+            if (!current()) return;
+            closeReview();
+            await runVisualSearch(reference, {kind: 'visual', label: '按文档第 ' + n + ' 页找相似'});
+          } catch (error) { toast(error.message, true); }
+        }
+      });
     } else if (ticket.variant === 'office') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', layoutPreviewMarkup(ticket.url, version.file_name));
     } else if (MODEL_PREVIEW_PATTERN.test(version.file_name || '') && Number(version.size || 0) <= 80 * 1024 * 1024) {
@@ -10781,7 +10907,8 @@ function renderMultimodal(data,refresh=false) {
   ].join('');
   $('#toggleMultimodal').textContent=data.policy?.paused?'继续索引':'暂停索引';
   $('#retryMultimodal').disabled=!data.errors;
-  $('#multimodalErrors').innerHTML=(data.error_files||[]).map(x=>`<p><button class="secondary" data-file="${x.file_id}">查看失败素材 ${x.file_id}</button> ${esc(x.action||'查看失败原因后单独重试')}${isAdmin()?` <button class="secondary" data-mm-retry="${x.file_id}">单独重试</button>`:''}</p>`).join('')
+  $('#multimodalErrors').innerHTML=(data.document_progress||[]).map(x=>`<p><button class="secondary" data-file="${x.file_id}">${esc(x.name)}</button> 已保存 ${fmtCount(x.pages)} / ${fmtCount(x.total)} 页</p>`).join('')
+    +(data.error_files||[]).map(x=>`<p><button class="secondary" data-file="${x.file_id}">查看失败素材 ${x.file_id}</button> ${esc(x.action||'查看失败原因后单独重试')}${isAdmin()?` <button class="secondary" data-mm-retry="${x.file_id}">单独重试</button>`:''}</p>`).join('')
     +(data.warning_files||[]).map(x=>`<p><button class="secondary" data-file="${x.file_id}">查看部分覆盖素材 ${x.file_id}</button> ${esc(x.warning)}</p>`).join('');
   if(refresh||!state.mmPolicyLoaded){
     const form=$('#multimodalPolicyForm');for(const name of ['mode','start_hour','end_hour','order','batch_size'])form.elements[name].value=data.policy[name];state.mmPolicyLoaded=true;

@@ -218,6 +218,33 @@ class ApiImprovementsTests(unittest.TestCase):
   self.patch=patch.object(main,'settings',self.cfg);self.patch.start();self.client=TestClient(main.app);self.client.__enter__()
   self.headers={'Authorization':'Bearer '+self.cfg.api_token}
  def tearDown(self):self.client.__exit__(None,None,None);self.patch.stop();ImprovementsTests.tearDown(self)
+ @unittest.skipUnless(shutil.which('pdftoppm') and shutil.which('pdfinfo'),'Poppler needed')
+ def test_page_reader_checks_bounds_version_and_access(self):
+  pdf=self.library/'blue.pdf'
+  Image.new('RGB',(96,64),'blue').save(pdf)
+  scan_library(self.db,self.lib,lambda *_:None,lambda:False)
+  row=self.db.fetchone("SELECT * FROM files WHERE name='blue.pdf'")
+  ws=self.main.state.workspaces
+  project=ws.create_project("画册", "", "#123456", None)
+  asset=ws.create_asset(project["id"],row,None,"印前",None)
+  version=asset["cover_version_id"]
+  base=f"/api/asset-versions/{version}/pages"
+  def get(path):
+   return self.client.get(path,headers=self.headers)
+  self.assertEqual(self.client.get(base).status_code,401)
+  self.assertEqual(get(base).json(),{"total":1,"available":1})
+  self.assertEqual(get(f"/api/files/{row['id']}/pages").json(),get(base).json())
+  first=get(base+'?page=1')
+  self.assertIn("no-store",first.headers["cache-control"])
+  with Image.open(io.BytesIO(first.content)) as im:
+   self.assertEqual(max(im.size),1600)
+   self.assertGreater(im.getpixel((1,1))[2],240)
+  self.assertEqual(get(base+'?page=2').status_code,409)
+  self.assertEqual(get(base+'?page=0').status_code,422)
+  with patch.object(ws,'access_role',side_effect=['viewer',None]):
+   self.assertEqual(get(base+'?page=1').status_code,404)
+  pdf.write_bytes(b"replaced")
+  self.assertEqual(get(base+'?page=1').status_code,409)
  def test_visual_project_rechecks_cover_and_access_after_inference(self):
   state=self.main.state
   ws=state.workspaces

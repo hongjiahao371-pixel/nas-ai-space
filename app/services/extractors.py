@@ -182,9 +182,9 @@ def _extract_pdf_sections(
     errors: list[str] = []
     total = 0
     ocr_pages = 0
-    reader = PdfReader(str(path))
     settings.cache_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="pdf-ocr-") as temporary:
+    with path.open("rb") as source, tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="pdf-ocr-") as temporary:
+        reader = PdfReader(source)
         directory = Path(temporary)
         for page_number, page in enumerate(reader.pages, 1):
             text = (page.extract_text() or "").strip()

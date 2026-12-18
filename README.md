@@ -141,6 +141,7 @@ bash install-ai-space.sh --upgrade --directory /path/to/existing-ai-space
 当前版本同时包含：
 
 - 图片、视频、音频、PDF、Office、EPUB 和文本文件增量扫描，并支持 PSD/PSB、AI/EPS 设计稿与 TTF/OTF/TTC 字体预览
+- [候选版文档检索与审阅](docs/ACCEPTANCE-document-pages.md)支持按图查找 PDF、CDR、IDML、INDD 与 Office 页面，可从结果跳转到命中页
 - 中文子串/全文搜索与向量语义搜索融合排序
 - Qwen3 查询指令、多条件覆盖率、同文件向量去重与独立本地小模型精准重排，不与图片识别争抢视觉队列
 - 快速结果先返回、首屏后台精准重排，支持组合筛选，并能识别“昨天、上周、去年、2024年5月”等自然语言日期

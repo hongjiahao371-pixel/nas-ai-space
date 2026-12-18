@@ -12,7 +12,7 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from app.config import Settings
-from app.services.document_preview import MAX_ARCHIVE_BYTES, OFFICE_EXTENSIONS, LAYOUT_EXTENSIONS
+from app.services.document_preview import MAX_ARCHIVE_BYTES, OFFICE_EXTENSIONS, LAYOUT_EXTENSIONS, PAGE_SIZE_LIMITS
 
 
 def office_pdf_path(settings: Settings, source: Path) -> Path:
@@ -24,7 +24,7 @@ def office_pdf_path(settings: Settings, source: Path) -> Path:
 
 
 def render_office_pdf(settings: Settings, source: Path, cancelled=lambda: False) -> Path:
-    if source.suffix.lower() not in LAYOUT_EXTENSIONS or source.stat().st_size > MAX_ARCHIVE_BYTES:
+    if source.suffix.lower() not in LAYOUT_EXTENSIONS or source.stat().st_size > PAGE_SIZE_LIMITS[source.suffix.lower()]:
         raise ValueError("此文件不适合在线转换")
     target = office_pdf_path(settings, source)
     if target.is_file():
