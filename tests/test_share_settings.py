@@ -341,6 +341,28 @@ class ExistingShareSettingsTests(unittest.TestCase):
         self.assertFalse(self.db.fetchall("PRAGMA foreign_key_check"))
         self.assertNotIn(token, str(self.db.fetchall("SELECT * FROM audit_log")))
 
+    def test_isolated_votes_are_scoped_and_aggregated(self):
+        url, sid, token = self.link(editable_fields=["rating"],visible_fields=["rating"])
+        guest = f"/api/public/shares/{token}"
+        aid = self.asset["id"]
+        def rate(key, value):
+            return self.client.patch(guest+f"/assets/{aid}",json={"reviewer_key":key, "reviewer_name":"Guest",
+                                                                   "rating":value}).status_code
+        self.assertEqual(rate("invalid",4),422)
+        self.assertEqual(rate("a"*64,4),200)
+        self.assertEqual(rate("b"*64,2),200)
+        data = self.client.get(url+"/ratings").json()
+        self.assertEqual(data["total"],2)
+        self.assertEqual({item["average"] for item in data["items"]},{3})
+        self.assertNotIn("a"*64,str(data))
+        self.assertEqual(rate("a"*64,0),200)
+        row, = self.client.get(url+"/ratings?minimum=1").json()["items"]
+        self.assertEqual((row["votes"],row["average"],row["project_rating"]),(1,2,2))
+        self.ws.set_share_enabled(sid, False)
+        self.assertNotEqual(rate("b"*64,5),200)
+        self.assertEqual(self.delete(url,self.read(url)["revision"]).status_code,200)
+        self.assertFalse(self.db.fetchall("SELECT 1 FROM reviewer_votes"))
+
     def cached(self, *shares):
         key = "nas-ai-space/video-cache/shared.mp4"
         self.db.execute("""INSERT INTO cloud_cache_objects(object_key,backend,version_id,quality,fingerprint,size,ready)

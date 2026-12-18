@@ -21,6 +21,12 @@
         const branding = await fetch('/api/branding', options);
         if (branding.ok) { const data = await branding.json();if (typeof data.name === 'string' && data.name.length <= 100) brand = data.name; }
       } catch { /* A successful health response remains valid if optional branding fails. */ }
+      const probe = new URLSearchParams(location.hash.slice(1)).get('probe');
+      if (probe && /^[a-f0-9]{48}$/.test(probe)) {
+        const receipt = await fetch('/api/public/access-confirm', {...options, method:'POST',
+          headers:{'Content-Type':'application/json'}, body:JSON.stringify({payload:probe})});
+        if (!receipt.ok) throw new Error();
+      }
       $('#accessVersion').textContent = `${brand} · ${health.version}`;
       result.dataset.state = 'ok';$('#accessBadge').textContent = '入口可达';
       $('#accessStatus').textContent = '当前设备可以连接应用';

@@ -28,7 +28,7 @@ from typing import Annotated, Any, Literal, Optional
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -63,6 +63,7 @@ from app.services.multimodal import MultimodalService
 from app.services.video_moments import VideoMoments
 from app.services.integration_keys import create_key, public_keys, resolve_key, allowed_request
 from app.services.watcher import LibraryWatcher
+from app.services import live_preview
 from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
 from app.services.scanner import indexed_source_path, RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
@@ -249,7 +250,14 @@ class ProjectFields(BaseModel):
     color: str = Field(default="#7c8cff", pattern=r"^#[0-9A-Fa-f]{6}$")
 
 
+class IngestPolicy(BaseModel, extra="forbid"):
+    auto_sync: bool = False
+    playback: Literal["", "480p", "720p", "1080p"] = ""
+    editing: Literal["", "720p", "1080p"] = ""
+
+
 class ProjectCreate(ProjectFields):
+    ingest: IngestPolicy | None = None
     all_members: bool = False
     directory: str | None = Field(default=None, min_length=1, max_length=4096)
     exclude_ai: bool = Field(default=False, strict=True)
@@ -264,6 +272,7 @@ class ProjectUpdate(ProjectFields):
 
 
 class ProjectNASUpdate(BaseModel):
+    ingest: IngestPolicy | None = None
     expected_exclude_ai: bool | None = Field(default=None, strict=True)
     directory: Optional[str] = Field(default=None, max_length=4096)
     all_members: bool = False
@@ -471,6 +480,7 @@ class FolderShareCreate(ShareCreate):
 
 
 class PublicShareAccess(BaseModel):
+    reviewer_key: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
     access_code: str = Field(default="", max_length=120)
     limit: int = Field(default=200, ge=1, le=200)
     offset: int = Field(default=0, ge=0, le=1000000)
@@ -486,6 +496,8 @@ class ShareCacheRetention(BaseModel):
 
 
 class PublicAssetEdit(BaseModel):
+    reviewer_key: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
+    reviewer_name: str = Field(default="", max_length=60)
     access_code: str = Field(default="", max_length=120)
     description: Optional[str] = Field(default=None, max_length=4000)
     status: Optional[str] = Field(default=None, max_length=40)
@@ -2837,7 +2849,7 @@ def list_projects(principal: Auth) -> list[dict[str, Any]]:
 def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
     if principal.get("user_id") is None and principal.get("auth_type") != "local":
         raise HTTPException(status_code=409, detail="请使用本地账号创建项目")
-    if payload.all_members or {"directory", "exclude_ai"} & payload.model_fields_set:
+    if payload.all_members or {"directory", "exclude_ai", "ingest"} & payload.model_fields_set:
         _require_admin(principal)
     directory = None
     if "directory" in payload.model_fields_set:
@@ -2855,7 +2867,7 @@ def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
             payload.description,
             payload.color,
             int(principal["user_id"]) if principal.get("user_id") is not None else None,
-            all_members=payload.all_members, directory=directory, exclude_ai=payload.exclude_ai,
+            all_members=payload.all_members, directory=directory, exclude_ai=payload.exclude_ai, ingest=payload.ingest,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2874,6 +2886,7 @@ def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
 def project_details(project_id: int, principal: Auth) -> dict[str, Any]:
     project, role = _project_context(project_id, principal)
     nas = state.workspaces.nas_settings(project_id)
+    ingest = state.workspaces.ingest_policy(project_id) if _is_admin(principal) else {}
     return {
         "project": project,
         "access_role": role,
@@ -2886,7 +2899,8 @@ def project_details(project_id: int, principal: Auth) -> dict[str, Any]:
         "review_sessions": state.workspaces.list_review_sessions(project_id),
         "shares": state.workspaces.list_shares(project_id) if role in MANAGE_ROLES else [],
         "cloud_video_cache": role in MANAGE_ROLES and state.tasks.share_cloud_cache.configured,
-        "nas": {"bound": bool(nas["directory"]), "all_members": bool(nas["all_members"]),
+        "nas": {**({"ingest": ingest} if any(ingest.values()) else {}),
+                "bound": bool(nas["directory"]), "all_members": bool(nas["all_members"]),
                 "exclude_ai": bool(nas["exclude_ai"]),
                 "directory": nas["directory"] if _is_admin(principal) else "",
                 "online": bool(nas["directory"] and nas["library_id"] and Path(nas["directory"]).is_dir())},
@@ -2918,6 +2932,7 @@ def update_project_nas(project_id: int, payload: ProjectNASUpdate, principal: Au
     try:
         relocated = state.workspaces.update_nas_settings(
             project_id, directory, payload.all_members, payload.exclude_ai, expected_exclude_ai=payload.expected_exclude_ai,
+            ingest=payload.ingest,
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -3810,6 +3825,9 @@ async def asset_version_ticket(
         result["page_preview"] = True
     if file and version["kind"] == "video" and variant == "best":
         result["playback_revision"] = _playback_revision(file)
+        live_preview.offer(preparation, file, principal, version_id)
+        if preparation.get("stream_url"):
+            result["stream_url"] = preparation["stream_url"]
     if include_document_preview and variant == "best" and supports_document_preview(Path(path), version["kind"]):
         result["document_preview"] = document_preview(Path(path))
     result.update({key: value for key, value in preparation.items() if key == "preview_status"})
@@ -4494,6 +4512,140 @@ def read_share_settings(share_id: int, principal: Auth) -> dict[str, Any]:
     return result
 
 
+# A network check is independent of guest access. Only an expiring random
+# challenge travels to the test device, never a guest token or a project id.
+_delivery_probes: dict[str, tuple[int, float, bool]] = {}
+
+
+class AccessProbe(BaseModel):
+    origin: str = Field(max_length=350)
+
+
+@app.post("/api/shares/{share_id}/probe")
+async def start_delivery_probe(share_id: int, payload: AccessProbe, principal: Auth):
+    _managed_share(share_id, principal)
+    try:
+        origin = normalize_share_origin(payload.origin)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    now = time.monotonic()
+    while _delivery_probes and (len(_delivery_probes) >= 256 or next(iter(_delivery_probes.values()))[1] < now):
+        _delivery_probes.pop(next(iter(_delivery_probes)))
+    key = secrets.token_hex(24)
+    code = hashlib.sha256(key.encode()).hexdigest()
+    link = origin + "/access-check#probe=" + key
+    qr = share_qr_png(link)
+    _delivery_probes[code] = share_id, now + 180, False
+    return {"id": code, "url": link, "qr": qr}
+
+
+@app.post("/api/public/access-confirm")
+async def confirm_delivery_probe(payload: Annotated[str, Body(embed=True, pattern="^[0-9a-f]{48}$")]):
+    code = hashlib.sha256(payload.encode()).hexdigest()
+    entry = _delivery_probes.get(code)
+    if not entry or entry[1] <= time.monotonic():
+        raise HTTPException(404, "检查已失效")
+    _delivery_probes[code] = entry[0], entry[1], True
+    return {"ok": True}
+
+
+@app.get("/api/shares/{share_id}/probe/{code}")
+async def delivery_probe(share_id: int, code: str, principal: Auth):
+    _managed_share(share_id, principal)
+    entry = _delivery_probes.get(code)
+    if not entry or entry[0] != share_id or entry[1] <= time.monotonic():
+        raise HTTPException(404, "检查已失效")
+    return {"confirmed": entry[2]}
+
+
+@app.get("/api/shares/{share_id}/preflight")
+def delivery_preflight(share_id: int, principal: Auth, offset: int = Query(0, ge=0),
+                       revision: str = Query("", max_length=64)):
+    from app.services.watermark_delivery import delivery_page
+    share = _managed_share(share_id, principal, require_active=False)
+    info = share_settings(state.workspaces, share["project_id"], share_id)
+    share["options"] = state.workspaces.share_options(share_id)
+    if revision and info["revision"] != revision:
+        raise HTTPException(409, "分享设置已改变，请重新检查")
+    issues = []
+    def note(level, text):
+        issues.append({"level": level, "text": text})
+
+    if not info["active"]:
+        note("block", "链接已过期" if info["expired"] else "链接已关闭")
+    elif not info["asset_count"]:
+        note("block", "分享范围内没有素材")
+    protected = info["file_watermark"]
+    if not offset:
+        if not info["access_code_required"]:
+            note("warn", "未设置访问码")
+        if not info["expires_at"]:
+            note("warn", "未设置到期时间")
+        if info["can_download"] and not protected:
+            note("warn", "访客可以下载原件")
+        if info["editable_fields"]:
+            note("warn", "访客可以修改" + "、".join({"status":"状态", "description":"描述", "rating":"评分"}.get(k,k)
+                                                for k in info["editable_fields"]))
+        if info["can_view_versions"]:
+            note("warn", "访客可查看历史版本")
+        if info["cloud_quality"] and info["active"]:
+            try:
+                cloud = state.tasks.share_cloud_cache.progress(share_id)
+                if not cloud["total"] or cloud["ready"] != cloud["total"]:
+                    note("warn", "云端副本尚未全部就绪")
+            except (ValueError, OSError, RuntimeError):
+                note("warn", "暂时无法核对云端副本")
+    ready = checked = 0
+    following = None
+    if info["active"]:
+        assets, following = delivery_page(state.workspaces, settings, share, offset, 24)
+        for asset in assets.values():
+            versions = _shared_versions(asset, share)
+            if not versions:
+                note("block", asset["title"] + " · 交付版本不存在")
+            for version in versions:
+                checked += 1
+                label = asset["title"] + " · V" + str(version["version_number"])
+                try:
+                    if not version["path"] or version["status"] == "missing":
+                        raise ValueError
+                    source = indexed_source_path(settings, version)
+                    if not source.stat().st_size or not os.access(source, os.R_OK):
+                        raise ValueError
+                    if protected:
+                        copy, _ = watermark_request(state.database, settings, share, version, source)
+                        if not watermark_ready(copy):
+                            note("block", label + " · 带水印副本未就绪")
+                            continue
+                    elif source.suffix.lower() in LAYOUT_EXTENSIONS:
+                        if not office_pdf_path(settings, source).is_file():
+                            note("warn", label + " · 尚无排版预览")
+                            continue
+                    elif version["kind"] in ("video", "audio"):
+                        needs = needs_browser_proxy if version["kind"] == "video" else needs_browser_audio_proxy
+                        if not usable_proxy(Path(version["proxy_path"] or "")) and needs(source):
+                            note("warn", label + " · 需要先准备兼容预览")
+                            continue
+                    elif source.suffix.lower() in BROWSER_IMAGE_PREVIEW_EXTENSIONS:
+                        _cached_thumbnail(state.database.get_file(version["file_id"]), 1600, kind="image")
+                    elif source.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
+                        from PIL import Image
+                        with Image.open(source) as image:
+                            image.verify()
+                    elif version["kind"] not in {"image", "video", "audio"} and source.suffix.lower() != ".pdf":
+                        note("warn", label + " · 特殊格式请在访客预览中确认")
+                        continue
+                    ready += 1
+                except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, subprocess.SubprocessError):
+                    note("block", label + " · 原件离线、已变更或无法预览")
+    final = share_settings(state.workspaces, share["project_id"], share_id)
+    if any(final[k] != info[k] for k in ("active", "revision", "asset_count")):
+        raise HTTPException(409, "分享已变化，请重新检查")
+    return {"issues": issues, "checked": checked, "ready": ready, "next_offset": following,
+            "revision": info["revision"], "protected": protected, "active": info["active"],
+            "can_comment": info["can_comment"], "can_download": info["can_download"]}
+
+
 @app.post("/api/shares/{share_id}/verify-link")
 async def verify_existing_share(share_id: int, request: Request, principal: Auth) -> dict[str, Any]:
     share = _managed_share(share_id, principal)
@@ -4756,6 +4908,15 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
     assets = await asyncio.to_thread(lambda: [_public_asset_payload(item["id"], share, copies) for item in page["items"]])
     if not share_is_active(share):
         raise HTTPException(status_code=404, detail="分享不存在、已关闭或已过期")
+    if payload.reviewer_key and "rating" in share["options"].get("editable_fields", []) and assets:
+        ids = [asset["id"] for asset in assets]
+        votes = state.database.fetchall(
+            "SELECT asset_id,rating FROM reviewer_votes WHERE share_id=? AND reviewer=? AND asset_id IN ("
+            + ",".join("?" for _ in ids) + ")", (share["id"], _reviewer(share, payload.reviewer_key), *ids))
+        mine = {item["asset_id"]: item["rating"] for item in votes}
+        for asset in assets:
+            if "rating" in asset:
+                asset["rating"] = mine.get(asset["id"], 0)
     for asset in assets:
         for version in asset["versions"]:
             version.update({key: value for key, value in preparation.get(version["id"], {}).items()
@@ -4803,12 +4964,16 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
     }
 
 
+def _reviewer(share, key):
+    return hashlib.sha256(f"{share['id']}:{key}".encode()).hexdigest() if key else ""
+
+
 @app.patch("/api/public/shares/{token}/assets/{asset_id}")
 def edit_public_asset(token: str, asset_id: int, payload: PublicAssetEdit, request: Request) -> dict[str, bool]:
     share = _public_share_access(request, token, payload.access_code)
     if not state.workspaces.share_allows_asset(share, asset_id):
         raise HTTPException(status_code=404, detail="分享素材不存在")
-    changes = payload.model_dump(exclude={"access_code"}, exclude_none=True, exclude_unset=True)
+    changes = payload.model_dump(exclude={"access_code", "reviewer_key", "reviewer_name"}, exclude_none=True, exclude_unset=True)
     if not changes or not changes.keys() <= set(share["options"].get("editable_fields", [])):
         raise HTTPException(status_code=403, detail="该分享不允许编辑所选字段")
     rate_key = _public_rate_key(request, token)
@@ -4817,7 +4982,9 @@ def edit_public_asset(token: str, asset_id: int, payload: PublicAssetEdit, reque
         raise HTTPException(status_code=429, detail="修改过于频繁，请稍后重试", headers={"Retry-After": str(retry_after)})
     _record_rate_attempt(PUBLIC_COMMENT_ATTEMPTS, PUBLIC_RATE_LIMIT_LOCK, rate_key, 30, 3600)
     try:
-        state.workspaces.edit_published_fields(share["project_id"], asset_id, changes, guest_share=share)
+        state.workspaces.edit_published_fields(share["project_id"], asset_id, changes, guest_share=share,
+                                               reviewer=_reviewer(share, payload.reviewer_key),
+                                               reviewer_name=payload.reviewer_name.strip())
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     _audit({"username": "share-guest"}, "share.asset.edit", "asset", str(asset_id),
@@ -6229,6 +6396,7 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
         if row["kind"] == "video":
             result["playback_revision"] = _playback_revision(row)
         preparation = await _prepare_asset_preview({"file_id": file_id, "kind": row["kind"]}, principal.get("user_id"))
+        live_preview.offer(preparation, row, principal)
         if cached := preparation.get("library_proxy"):
             mime = "video/mp4" if row["kind"] == "video" else "audio/mp4"
             result["preview_url"] = _workspace_ticket(cached, mime, Path(row["name"]).stem + Path(cached).suffix)
@@ -6246,6 +6414,32 @@ async def media_ticket(file_id: int, principal: Auth, include_document_preview: 
             else:
                 result.update(preparation)
     return result
+
+
+@app.get("/api/live-preview/{ticket}")
+async def live_video(ticket: str):
+    file_id, size, mtime, principal, version_id = live_preview.claim(ticket)
+    if principal["user_id"] is not None:
+        user = state.database.get_user(principal["user_id"])
+        if not user or not user["enabled"]:
+            raise HTTPException(403, "当前账号不可用")
+        principal = dict(principal, role=user["role"], library_ids=user["library_ids"])
+    elif principal["auth_type"] == "local" and state.database.user_count():
+        raise HTTPException(403, "请登录")
+    if version_id:
+        version, _, _ = _version_context(version_id, principal)
+        if version.get("file_id") != file_id:
+            raise HTTPException(409, "版本已变化")
+        file = state.database.get_file(file_id)
+    else:
+        file = _visible_file(file_id, principal)
+    if not file or (file["size"], file["mtime_ns"]) != (size, mtime) or file["status"] == "missing":
+        raise HTTPException(409, "原片已变化")
+    try:
+        path = indexed_source_path(settings, file)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, "请重新扫描素材") from exc
+    return await live_preview.stream(path)
 
 
 @app.get("/api/media/{ticket}")

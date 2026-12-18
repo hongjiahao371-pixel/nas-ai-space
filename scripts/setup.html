@@ -4,11 +4,14 @@
 #modelDirs button{overflow-wrap:anywhere}#modelImport p{margin:10px 0}
 </style>
 <main><div class="muted">NAS AI SPACE</div><h1>把资料变成随时可问的知识库</h1><p>第一次安装只需选择资料文件夹。模型下载、校验和启动由系统完成。</p><p class="notice" id="error" role="alert"></p>
-<section id="install"><h2>1. 选择你的资料</h2><p class="muted">原始文件保持原位。上传内容和AI生成的成果会单独保存。</p><div class="row"><button id="roots">可用位置</button><button id="up">上一级</button></div><div id="location">正在读取文件夹…</div><div class="folders" id="folders"></div><button id="choose">使用当前文件夹</button><label>已选资料文件夹<input id="library" placeholder="选择上方文件夹，或填写NAS上的资料目录"></label><h2>2. 选择检索方案</h2><label>使用方式<select id="mode"><option value="media">完整素材检索：照片、视频、音频＋文档（建议12GB以上）</option><option value="text">轻量文字检索：文档与素材描述（适合8GB设备）</option></select></label><p class="muted">首次需要下载容器和模型，通常10–60分钟；网络慢时会更久。下载中断可继续启动。</p><label>访问端口<input id="port" type="number" min="1024" max="65535" value="8766"></label><details><summary>下载网络（可选）</summary><p class="muted">只有无法连接模型下载站时才需要填写。使用你已有的 HTTP 代理地址，不支持带账号密码的地址。</p><label>下载代理<input id="installProxy" placeholder="http://代理地址:端口" autocomplete="off"></label></details><details id="modelImport" hidden>
+<section id="install"><h2>1. 选择你的资料</h2><p class="muted">原始文件保持原位。上传内容和AI生成的成果会单独保存。</p><div class="row"><button id="roots">可用位置</button><button id="up">上一级</button></div><div id="location">正在读取文件夹…</div><div class="folders" id="folders"></div><button id="choose">使用当前文件夹</button><label>已选资料文件夹<input id="library" placeholder="选择上方文件夹，或填写NAS上的资料目录"></label><h2>2. 选择检索方案</h2><p id="hardwareHint" class="muted"></p><label>使用方式<select id="mode"><option value="media">完整素材检索：照片、视频、音频＋文档（建议12GB以上）</option><option value="text">轻量文字检索：文档与素材描述（适合8GB设备）</option></select></label><p class="muted">首次需要下载容器和模型，通常10–60分钟；网络慢时会更久。下载中断可继续启动。</p><label>访问端口<input id="port" type="number" min="1024" max="65535" value="8766"></label><details><summary>下载网络（可选）</summary><p class="muted">只有无法连接模型下载站时才需要填写。使用你已有的 HTTP 代理地址，不支持带账号密码的地址。</p><label>下载代理<input id="installProxy" placeholder="http://代理地址:端口" autocomplete="off"></label></details><details id="modelImport" hidden>
 <summary>从 NAS 导入素材检索模型（可选）</summary>
-<p class="muted">下载以下三个文件并原名保存到同一文件夹，运行包无需解压。导入约需 1 GB 临时空间，按 SHA-256 校验。容器镜像和其他模型仍需单独准备。</p>
+<p class="muted">选择本项目的单个模型 ZIP，无需解压。也可以下载以下三个文件并原名保存到同一文件夹。导入约需 1 GB 临时空间，按 SHA-256 校验。容器镜像和其他模型仍需单独准备。</p>
+<details><summary>在联网电脑上制作单个离线包</summary>
+<p class="muted">在项目根目录运行下面的命令，然后把生成的 ZIP 复制到 NAS。使用 NAS 对应的架构。</p>
+<code style="overflow-wrap:anywhere" id="packCommand"></code></details>
 <div id="modelFiles"></div>
-<label>NAS 模型文件夹<input id="modelFolder" placeholder="留空则自动下载" autocomplete="off"></label>
+<label>NAS 模型文件夹或离线 ZIP<input id="modelFolder" placeholder="留空则自动下载" autocomplete="off"></label>
 <div class="row"><button id="modelBrowse">浏览位置</button><button id="modelUp" hidden>上一级</button><button id="modelClear">清空选择</button></div>
 <div id="modelDirs" class="folders"></div>
 <div id="modelRetry" hidden><button id="modelLoad">校验并导入</button><p class="muted">导入完成后，可点击「继续启动 / 重试下载」。导入本身不会重启服务。</p></div>
@@ -152,11 +155,22 @@ function displayModels(configured, mode) {
   const target = configured ? $('maintenance') : $('install');
   if (view.parentElement !== target) target.insertBefore(view, configured ? target.querySelector('details') : $('begin'));
 }
-$('mode').onchange = () => displayModels(false);
+let pickedMode = false;
+$('mode').onchange = () => { pickedMode = true; displayModels(false); };
+function suggest(d) {
+  if (d.configured || !d.recommendation || pickedMode) return;
+  const {arch,memory,profile,mode} = d.recommendation;
+  $('hardwareHint').textContent = arch + ' · ' + (memory/1024).toFixed(1) + ' GiB · ' + profile +
+    '。已按内存推荐' + (mode === 'media' ? '完整素材检索' : '轻量文字检索') + '，可手动更改。';
+  $('mode').value = mode;
+  pickedMode = true;
+}
 $('modelImport').ontoggle = async () => {
   if (!$('modelImport').open || $('modelFiles').childElementCount) return;
   try {
     const {items} = await api('/model-files');
+    const arch = items[items.length-1].target.split('-')[1];
+    $('packCommand').textContent = 'python3 scripts/media_cache.py ./model-downloads --download --arch ' + arch + ' --pack nas-ai-' + arch + '.zip';
     $('modelFiles').replaceChildren(...items.map(item => {
       const a = document.createElement('a');
       a.href = item.url;
@@ -169,7 +183,7 @@ $('modelImport').ontoggle = async () => {
 async function browseModels(path = '') {
   const id = ++modelRequest;
   try {
-    const data = await api('/folders?path=' + encodeURIComponent(path));
+    const data = await api('/folders?purpose=models&path=' + encodeURIComponent(path));
     if (id !== modelRequest) return;
     $('modelFolder').value = data.path;
     $('modelFolder').scrollLeft = $('modelFolder').scrollWidth;
@@ -179,6 +193,14 @@ async function browseModels(path = '') {
       const b = document.createElement('button');
       b.textContent = item.name; b.disabled = busy;
       b.onclick = () => browseModels(item.path);
+      return b;
+    }), ...(data.packages || []).map(name => {
+      const b = document.createElement('button');
+      b.textContent = '选择离线包 · ' + name;
+      b.onclick = () => {
+        $('modelFolder').value = data.path.replace(/\/$/,'') + '/' + name;
+        $('modelFolder').scrollLeft = $('modelFolder').scrollWidth;
+      };
       return b;
     }));
   } catch (e) { fail(e); }
@@ -190,6 +212,6 @@ $('modelClear').onclick = () => {
 };
 $('modelFolder').oninput = () => { modelRequest++; };
 $('modelLoad').onclick = () => act('import-models', {model_folder:$('modelFolder').value.trim()});
-async function status(){try{const d=await api('/status');busy=d.busy;displayModels(d.configured,d.mode);$('install').hidden=d.configured;$('maintenance').hidden=!d.configured;$('phase').textContent=busy?'正在处理，请保留此页面':'安装与维护进度';$('result').textContent=d.result;$('logs').textContent=d.logs.join('\n')||'等待开始';$('configured').textContent=d.mode==='media'?'完整素材检索已配置；首次启动完成后即可创建账号。':'轻量文字检索已配置。';$('open').href=location.protocol+'//'+location.hostname+':'+d.port;document.querySelectorAll('button').forEach(b=>b.disabled=busy);$('currentBackup').textContent=d.backup_path || '';$('currentBackupSpace').textContent=formatSpace(d.backup_space);isExternal=!!d.external_backup;updateLocationButtons();$('storageNotice').textContent=d.backup_notice||'';$('storageNotice').hidden=!d.backup_notice;showBackups(d.backups);$('backupAccess').textContent=d.backup_notice||'';}catch(e){fail(e);}}
+async function status(){try{const d=await api('/status');busy=d.busy;suggest(d);displayModels(d.configured,d.mode);$('install').hidden=d.configured;$('maintenance').hidden=!d.configured;$('phase').textContent=busy?'正在处理，请保留此页面':'安装与维护进度';$('result').textContent=d.result;$('logs').textContent=d.logs.join('\n')||'等待开始';$('configured').textContent=d.mode==='media'?'完整素材检索已配置；首次启动完成后即可创建账号。':'轻量文字检索已配置。';$('open').href=location.protocol+'//'+location.hostname+':'+d.port;document.querySelectorAll('button').forEach(b=>b.disabled=busy);$('currentBackup').textContent=d.backup_path || '';$('currentBackupSpace').textContent=formatSpace(d.backup_space);isExternal=!!d.external_backup;updateLocationButtons();$('storageNotice').textContent=d.backup_notice||'';$('storageNotice').hidden=!d.backup_notice;showBackups(d.backups);$('backupAccess').textContent=d.backup_notice||'';}catch(e){fail(e);}}
 $('roots').onclick=()=>browse();$('up').onclick=()=>browse(parent||'');$('choose').onclick=()=>{$('library').value=folder;};$('begin').onclick=()=>act('install',{library:$('library').value,mode:$('mode').value,port:$('port').value,proxy:$('installProxy').value,model_folder:$('mode').value==='media'?$('modelFolder').value.trim():''});$('saveNetwork').onclick=()=>act('network',{proxy:$('downloadProxy').value});$('switchMode').onclick=()=>act('mode',{mode:$('changeMode').value});$('restore').onclick=()=>act('restore',{name:$('backup').value,confirm:$('confirm').value});document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>act(b.dataset.action));status();browse();setInterval(status,2500);
 </script></html>

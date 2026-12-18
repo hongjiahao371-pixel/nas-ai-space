@@ -13,16 +13,16 @@ from app.services.workspaces import WorkspaceService, shared_versions
 BATCH_SIZE = 24
 
 
-def _page(workspaces: WorkspaceService, settings: Settings, share: dict, offset: int, limit: int):
+def delivery_page(workspaces: WorkspaceService, settings: Settings, share: dict, offset: int, limit: int):
     """Read only the version fields needed for delivery, without loading comments or metadata."""
     page = workspaces.list_assets(
         share["project_id"], **workspaces.share_asset_filters(share), limit=limit, offset=offset, sort="name",
     )
     assets = {item["id"]: {**item, "versions": []} for item in page["items"]}
     if not assets:
-        return [], None
+        return {}, None
     rows = workspaces.database.fetchall(
-        f"""SELECT av.id, av.asset_id, av.version_number, av.kind, av.proxy_path, av.file_id, f.path
+        f"""SELECT av.id, av.asset_id, av.version_number, av.kind, av.proxy_path, av.file_id, f.path, f.status, f.size, f.mtime_ns
             FROM asset_versions av LEFT JOIN files f ON f.id=av.file_id
             WHERE av.archived_at IS NULL AND av.asset_id IN ({','.join('?' for _ in assets)})
             ORDER BY av.asset_id, COALESCE(av.sort_order,av.version_number) DESC,av.version_number DESC""",
@@ -31,7 +31,12 @@ def _page(workspaces: WorkspaceService, settings: Settings, share: dict, offset:
     for row in rows:
         assets[row["asset_id"]]["versions"].append(row)
     next_offset = offset + len(assets)
-    return _entries(workspaces, settings, share, assets), next_offset if next_offset < page["total"] else None
+    return assets, next_offset if next_offset < page["total"] else None
+
+
+def _page(workspaces, settings, share, offset, limit):
+    assets, next_offset = delivery_page(workspaces, settings, share, offset, limit)
+    return _entries(workspaces, settings, share, assets), next_offset
 
 
 def _entries(workspaces: WorkspaceService, settings: Settings, share: dict, assets: dict) -> Iterator[dict]:

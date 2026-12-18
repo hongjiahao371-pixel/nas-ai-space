@@ -2598,3 +2598,12 @@ button.productivity-feed-row { width: 100%; cursor: pointer; }
   .scope-tools #scopeReload { margin:0 }
   #scopeSave { grid-column:2 / -1 }
 }
+
+.preflight { margin:12px 0; padding:12px 14px; background:rgba(112,132,166,.09); border-radius:10px; font-size:13px; line-height:1.65; overflow-wrap:anywhere }
+.preflight .secondary { margin-left:10px; padding:4px 9px; min-height:26px; font-size:12px }
+.preflight p { margin:4px 0 }
+.preflight details { max-height:160px; overflow:auto }
+.preflight summary { cursor:pointer }
+.preflight[data-level=block] { box-shadow:inset 3px 0 #d66b50 }
+.preflight[data-level=warn] { box-shadow:inset 3px 0 #d3a343 }
+.preflight[data-level=ok] { box-shadow:inset 3px 0 #319678 }

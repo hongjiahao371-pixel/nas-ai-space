@@ -36,8 +36,23 @@ def disk_space(path, *, use_parent_if_missing=False):
     return {'free': usage.free, 'total': usage.total}
 
 
+def recommendation():
+    try:
+        result = subprocess.run(['bash', str(ROOT / 'scripts/nas-ai'), 'hardware'], cwd=ROOT,
+                                timeout=6, capture_output=True, text=True, check=True)
+        arch, memory, profile = result.stdout.strip().split()
+        size = int(memory)
+        if not size or arch not in ('arm64', 'amd64'):
+            return None
+        return {'arch': arch, 'memory': size, 'profile': profile,
+                'mode': 'media' if size >= 12288 else 'text'}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 class Wizard:
     def __init__(self, roots):
+        self.recommendation = recommendation() if not manage.configuration() else None
         self.token = secrets.token_urlsafe(32)
         self.roots = [p.resolve() for p in roots if p.is_dir()]
         self.lock = threading.Lock()
@@ -118,7 +133,7 @@ class Wizard:
                 backups = []
                 backup_notice = '当前账号无法读取备份目录，应用也未能提供列表。请检查应用是否启动以及部署账号的目录权限。'
         current_space = disk_space(directory_root, use_parent_if_missing=not config.get('NAS_AI_BACKUP_PATH'))
-        return {'configured': (ROOT / '.env').is_file(), 'backup_space': current_space, 'busy': self.busy, 'result': self.result,
+        return {'recommendation': self.recommendation, 'configured': (ROOT / '.env').is_file(), 'backup_space': current_space, 'busy': self.busy, 'result': self.result,
                 'logs': list(self.log), 'port': config.get('NAS_AI_PORT', '8766'),
                 'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': backups, 'backup_notice': backup_notice,
                 'backup_path': str(directory_root), 'external_backup': bool(config.get('NAS_AI_BACKUP_PATH'))}
@@ -126,7 +141,13 @@ class Wizard:
     def model_import(self, value):
         if not isinstance(value, str) or not value or not Path(value).is_absolute():
             raise ValueError('请选择 NAS 上存放模型的文件夹')
-        folder = self.folder(value)
+        path = Path(value)
+        if path.suffix.lower() == '.zip' and not path.is_dir():
+            folder = self.folder(str(path.parent)) / path.name
+            if path.name.startswith('.'):
+                raise ValueError('请勿选择隐藏文件')
+        else:
+            folder = self.folder(value)
         media_cache.inventory(folder)
         return ['import-models', str(folder)]
 
@@ -243,7 +264,13 @@ def handler_for(wizard):
                 if parsed.path == '/folders':
                     query = parse_qs(parsed.query)
                     browse = wizard.backup_folders if query.get('purpose') == ['backup'] else wizard.folders
-                    return self.respond(200, browse(query.get('path', [''])[0]))
+                    result = browse(query.get('path', [''])[0])
+                    if query.get('purpose') == ['models'] and result['path']:
+                        directory = Path(result['path'])
+                        result['packages'] = sorted(p.name for p in directory.iterdir()
+                            if p.suffix.lower() == '.zip' and not p.name.startswith('.')
+                            and not p.is_symlink() and p.is_file())[:100]
+                    return self.respond(200, result)
                 if parsed.path == '/backup-space':
                     path = parse_qs(parsed.query).get('path', [''])[0]
                     if not path:

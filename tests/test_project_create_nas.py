@@ -104,6 +104,19 @@ class CreateProjectNasTests(unittest.TestCase):
         self.watcher.refresh.assert_not_called()
         self.submit.assert_not_called()
 
+    def test_auto_intake_requires_admin_and_valid_binding(self):
+        policy = {"auto_sync": True, "playback":"480p", "editing":"720p"}
+        self.create(409, ingest=policy)
+        self.assert_no_project()
+        self.create(422, directory=str(self.folder), ingest={"editing":"480p"})
+        self.actor.update(role="member", user_id=self.member)
+        self.create(403, ingest={"playback":"480p"})
+        self.actor.update(role="admin", user_id=self.admin)
+        project = self.create(directory=str(self.folder), ingest=policy)["id"]
+        self.assertEqual(self.ws.ingest_policy(project), policy)
+        self.ws.update_nas_settings(project, None, False, False)
+        self.assertFalse(self.ws.ingest_policy(project)["auto_sync"])
+
     def test_admin_creates_a_bound_project_without_scheduling_an_import(self):
         folders = self.client.get("/api/libraries/folders", params={"path": str(self.root)}).json()
         chosen, = folders["folders"]

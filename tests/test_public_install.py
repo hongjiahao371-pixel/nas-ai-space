@@ -524,6 +524,37 @@ class WizardTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.wizard.model_import(str(self.library))
 
+    def test_model_bundle_roundtrip_rejects_unexpected_paths_and_tampering(self):
+        import zipfile
+        cache = wizard_module.media_cache
+        path = self.library / 'model'
+        path.write_bytes(b'abc')
+        archive = self.library / 'portable.zip'
+        item = dict(name="model", size=3, sha256=hashlib.sha256(b'abc').hexdigest())
+        with patch.object(cache, 'assets', return_value=[item]):
+            cache.pack(self.library, archive)
+            self.assertEqual(self.wizard.model_import(str(archive)), ['import-models',str(archive.resolve())])
+            with cache.bundle(archive, cache.inventory(archive)) as package:
+                self.assertEqual(package.read('model'), b'abc')
+            with zipfile.ZipFile(archive, 'a') as package:
+                package.writestr('../unexpected', b'X')
+            with self.assertRaises(ValueError):
+                self.wizard.model_import(str(archive))
+            path.write_bytes(b'bad')
+            with self.assertRaises(ValueError):
+                cache.pack(self.library, self.library / 'failed.zip')
+            self.assertFalse((self.library / 'failed.zip').exists())
+            archive.write_bytes(b'invalid')
+            with self.assertRaises(ValueError):
+                self.wizard.model_import(str(archive))
+
+    def test_wizard_recommends_modes_based_on_probed_memory(self):
+        for memory, mode in ((8192, 'text'), (16384, 'media')):
+            sample = SimpleNamespace(stdout=f"amd64 {memory} intel")
+            with patch.object(wizard_module.subprocess, 'run', return_value=sample):
+                recommendation = wizard_module.recommendation()
+                self.assertEqual((recommendation["profile"], recommendation["mode"]), ("intel", mode))
+
     def test_model_transfer_checks_every_digest_before_publishing_any_file(self):
         cache = wizard_module.media_cache
         items = [dict(name=name, target=name, size=3, sha256=hashlib.sha256(body).hexdigest())

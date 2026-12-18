@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=142">
+  <link rel="stylesheet" href="/assets/styles.css?v=143">
 </head>
 <body>
   <div class="app-shell">
@@ -733,7 +733,12 @@
             <button class="secondary" type="button" id="browseCreateNas">选择目录</button>
             <button class="secondary" type="button" id="clearCreateNas" hidden>取消关联</button>
           </div>
-          <p class="hint">关联后，进入项目点「同步目录」导入素材。原文件保留在 NAS 原位置。</p>
+          <label class="check-row"><input type="checkbox" name="auto_sync">关联后立即同步，并每 5 分钟核对目录</label>
+      <div class="brand-settings-actions">
+        <label>新视频 · 播放代理<select name="playback"><option value="">按需生成</option><option>480p</option><option>720p</option><option>1080p</option></select></label>
+        <label>新视频 · ProRes 剪辑代理<select name="editing"><option value="">手动生成</option><option>720p</option><option>1080p</option></select></label>
+      </div>
+      <p class="hint">代理仅针对新增版本。目录核对保留离线记录，不会删除原件。媒体库原有监听仍生效。</p>
           <div id="createNasSlot"></div>
           <label class="check-row"><input type="checkbox" name="exclude_ai">从 AI 索引和 AI 搜索中排除本项目素材</label>
           <label id="projectCreateVisibility" class="check-row"><input type="checkbox" name="all_members">允许所有已登录成员查看此项目</label>
@@ -773,6 +778,12 @@
       <label>关联的 NAS 目录<input name="directory" readonly placeholder="尚未关联"></label>
       <div class="brand-settings-actions"><button type="button" class="secondary" id="browseProjectNas">选择目录</button><button type="button" class="secondary" id="clearProjectNas">解除关联</button></div>
       <p class="hint" id="projectNasState"></p>
+      <label class="check-row"><input type="checkbox" name="auto_sync">关联后立即同步，并每 5 分钟核对目录</label>
+      <div class="brand-settings-actions">
+        <label>新视频 · 播放代理<select name="playback"><option value="">按需生成</option><option>480p</option><option>720p</option><option>1080p</option></select></label>
+        <label>新视频 · ProRes 剪辑代理<select name="editing"><option value="">手动生成</option><option>720p</option><option>1080p</option></select></label>
+      </div>
+      <p class="hint">代理仅针对新增版本。目录核对保留离线记录，不会删除原件。媒体库原有监听仍生效。</p>
       <div id="projectNasSlot"><div id="projectNasPicker" hidden><div class="brand-settings-actions"><button type="button" class="secondary" id="projectNasRoot">可用位置</button><button type="button" class="secondary" id="projectNasUp">上一级</button><button type="button" class="secondary" id="projectNasChoose">使用当前目录</button></div>
       <p id="projectNasLocation" role="status"></p><div class="folder-picker-list" id="projectNasFolders"></div><button type="button" class="secondary" id="projectNasMore" hidden>加载更多目录</button><button type="button" class="secondary" id="projectNasCancel">取消选择</button></div></div>
       <label class="check-row"><input name="all_members" type="checkbox">所有已登录成员可查看项目素材</label>
@@ -891,10 +902,11 @@
       <h2 id="deliverySettingsTitle">分享设置</h2>
       <div id="deliverySettingsSummary"></div>
       <p role="status" id="deliverySettingsStatus"></p>
+      <div id="settingsPreflight" class="preflight" hidden></div>
       <button class="secondary" id="reloadDeliverySettings" hidden>重新读取设置</button>
       <button type="button" class="secondary" id="toggleSelections" hidden aria-expanded="false" aria-controls="deliverySelections">客户选片结果</button>
       <section id="deliverySelections" hidden>
-        <p class="hint">按素材显示这条链接最近一次提交的评级，同一链接的多人共用一份结果。项目评级可能已被团队或其他链接改动。旧版未记录来源的评分无法追溯。</p>
+        <p class="hint">同一浏览器在本链接下保留每项最新评分。均分和票数按筛选范围计算，清除不计票。姓名由访客填写，后缀用于区分同名。旧版共用记录单列。</p>
         <div class="scope-tools">
           <select id="selectionRating" aria-label="筛选客户评级">
             <option value="0-5">全部记录</option><option value="4-5">4 星及以上</option>
@@ -1069,6 +1081,7 @@
     <div class="watermark-progress" id="shareWatermarkProgress" hidden></div>
     <div class="watermark-progress" id="shareCloudProgress" hidden></div>
     <div class="share-created" id="shareCreated" hidden>
+      <div id="createdPreflight" class="preflight" hidden></div>
       <label>链接只在本次显示<input readonly autocomplete="off"></label>
       <div class="share-result-actions"><button class="secondary" id="copyShareLink">复制链接</button><a class="secondary" target="_blank" rel="noopener noreferrer" data-preview title="在当前站点以访客身份打开">访客预览 ↗</a></div>
       <div class="share-qr" id="shareQr" hidden><img alt="客户分享二维码"><a class="secondary" download="客户分享二维码.png">下载二维码</a></div>
@@ -1187,6 +1200,6 @@
   </div>
   <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=142"></script>
+  <script src="/assets/app.js?v=143"></script>
 </body>
 </html>

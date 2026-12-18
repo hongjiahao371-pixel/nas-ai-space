@@ -231,6 +231,24 @@ class WorkspaceService:
             {"project": project_id},
         )
 
+    def ingest_policy(self, project_id):
+        return self.database.fetchone("SELECT auto_sync,playback,editing FROM project_ingest WHERE project_id=?",
+                                      (project_id,)) or {"auto_sync": 0, "playback": "", "editing": ""}
+
+    @staticmethod
+    def _save_ingest(conn, project_id, policy, directory):
+        if policy is None:
+            if not directory:
+                conn.execute("UPDATE project_ingest SET auto_sync=0 WHERE project_id=?", (project_id,))
+            return
+        if policy.auto_sync and not directory:
+            raise ValueError("自动同步需要先关联 NAS 目录")
+        conn.execute("""INSERT INTO project_ingest(project_id,auto_sync,playback,editing) VALUES(?,?,?,?)
+            ON CONFLICT(project_id) DO UPDATE SET auto_sync=excluded.auto_sync,playback=excluded.playback,
+            editing=excluded.editing,next_sync=0""", (project_id, policy.auto_sync, policy.playback, policy.editing))
+        if not policy.playback and not policy.editing:
+            conn.execute("DELETE FROM ingest_proxy_queue WHERE project_id=?", (project_id,))
+
     def nas_settings(self, project_id: int) -> dict[str, Any]:
         return self.database.fetchone(
             "SELECT all_members, exclude_ai, library_id, directory FROM project_nas_settings WHERE project_id=?",
@@ -257,7 +275,7 @@ class WorkspaceService:
 
     def update_nas_settings(
         self, project_id: int, directory: Path | None, all_members: bool, exclude_ai: bool,
-        *, expected_exclude_ai: bool | None = None,
+        *, expected_exclude_ai: bool | None = None, ingest=None,
     ) -> int:
         relocated = 0
         with self.database.transaction() as connection:
@@ -305,6 +323,7 @@ class WorkspaceService:
                      library_id=excluded.library_id, directory=excluded.directory""",
                 (project_id, int(all_members), int(exclude_ai), library_id, str(directory) if directory else ""),
             )
+            self._save_ingest(connection, project_id, ingest, directory)
         return relocated
 
     @staticmethod
@@ -335,12 +354,54 @@ class WorkspaceService:
                    WHERE av.file_id=f.id AND a.project_id=?) ORDER BY relative_path""",
             (settings["library_id"], prefix, prefix, project_id),
         )
+        # Match only unique, unchanged files inside this binding. Do not follow
+        # moves across project boundaries or overwrite a manually assigned title.
+        moved = {}
+        if rows and self.ingest_policy(project_id)["auto_sync"]:
+            from collections import Counter
+            def identity(row):
+                return row["inode"], row["size"], row["mtime_ns"], row["kind"]
+            old = self.database.fetchall("""SELECT f.*,a.id aid,a.title,v.id vid FROM files f
+                JOIN asset_versions v ON v.file_id=f.id JOIN assets a ON a.cover_version_id=v.id AND a.id=v.asset_id
+                WHERE a.project_id=? AND f.library_id=? AND f.status='missing' AND f.inode>0
+                AND substr(f.path,1,length(?))=? AND v.archived_at IS NULL""",
+                (project_id, settings["library_id"], prefix, prefix))
+            counts = Counter(map(identity, old))
+            counts.update(map(identity, rows))
+            moved = {identity(r): r for r in old if counts[identity(r)] == 2}
         imported = 0
         file_ids = []
         for row in rows:
             if cancelled():
                 raise InterruptedError
             relative = Path(row["path"]).relative_to(settings["directory"])
+            prior = moved.get(identity(row)) if moved else None
+            if prior:
+                try:
+                    source = Path(row["path"])
+                    info = source.stat()
+                    if info.st_nlink != 1:
+                        prior = None
+                    if (source.resolve() != source or
+                            (info.st_ino, info.st_size, info.st_mtime_ns) != identity(row)[:3]):
+                        continue
+                except (OSError, RuntimeError):
+                    continue
+            if prior and not Path(prior["path"]).exists():
+                with self.database.transaction() as conn:
+                    changed = conn.execute("""UPDATE asset_versions SET file_id=?,file_name=?
+                        WHERE id=? AND file_id=? AND archived_at IS NULL AND EXISTS(
+                        SELECT 1 FROM assets a JOIN project_nas_settings n ON n.project_id=a.project_id
+                        WHERE a.id=? AND a.cover_version_id=? AND n.project_id=? AND n.directory=?)
+                        AND NOT EXISTS (SELECT 1 FROM asset_versions sibling JOIN assets owner
+                            ON owner.id=sibling.asset_id WHERE owner.project_id=? AND sibling.file_id=?)""",
+                        (row["id"], row["name"], prior["vid"], prior["id"], prior["aid"], prior["vid"],
+                         project_id, settings["directory"], project_id, row["id"])).rowcount
+                    if changed:
+                        folder = self._import_folder(conn, project_id, {(): None}, relative.parts[:-1], utc_now())
+                        conn.execute("""UPDATE assets SET folder_id=?,title=CASE WHEN title=? THEN ? ELSE title END,
+                            updated_at=? WHERE id=?""", (folder, prior["name"], row["name"], utc_now(), prior["aid"]))
+                        continue
             if self.import_asset(project_id, row, None, row["name"], folder_paths=[tuple(relative.parts[:-1])]):
                 imported += 1
                 file_ids.append(row["id"])
@@ -352,7 +413,7 @@ class WorkspaceService:
         description: str,
         color: str,
         user_id: int | None,
-        *, all_members: bool = False, directory: Path | None = None, exclude_ai: bool = False,
+        *, all_members: bool = False, directory: Path | None = None, exclude_ai: bool = False, ingest=None,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.database.transaction() as connection:
@@ -362,6 +423,7 @@ class WorkspaceService:
                 (name.strip(), description.strip(), color, user_id, user_id, now, now),
             )
             project_id = int(cursor.lastrowid)
+            self._save_ingest(connection, project_id, ingest, directory)
             if directory is not None or all_members or exclude_ai:
                 library_id = None
                 if directory is not None:
@@ -1293,7 +1355,7 @@ class WorkspaceService:
         self.database.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
 
     def edit_published_fields(self, project_id: int, asset_id: int, values: dict[str, Any],
-                              *, guest_share: dict | None = None) -> None:
+                              *, guest_share: dict | None = None, reviewer="", reviewer_name="") -> None:
         with self.database.transaction() as connection:
             _check_guest_write(connection, guest_share, values)
             asset = connection.execute(
@@ -1302,6 +1364,14 @@ class WorkspaceService:
             if not asset:
                 raise ValueError("素材已移出分享")
             changes = dict(asset) | values
+            if guest_share and reviewer and "rating" in values:
+                sid = guest_share["id"]
+                connection.execute("""INSERT INTO reviewer_votes VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(share_id,asset_id,reviewer) DO UPDATE SET rating=excluded.rating,
+                    display_name=excluded.display_name,updated_at=excluded.updated_at""",
+                    (sid, asset_id, reviewer, reviewer_name or "访客", values["rating"], utc_now()))
+                changes["rating"] = connection.execute("""SELECT coalesce(cast(round(avg(rating)) as integer),0)
+                    FROM reviewer_votes WHERE share_id=? AND asset_id=? AND rating>0""", (sid, asset_id)).fetchone()[0]
             if values.get("status") and not connection.execute(
                 "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project_id, changes["status"]),
             ).fetchone():
@@ -1311,7 +1381,7 @@ class WorkspaceService:
                 (changes["description"], changes["status"], changes["rating"], utc_now(), asset_id),
             )
 
-            if guest_share is not None and "rating" in values:
+            if guest_share is not None and not reviewer and "rating" in values:
                 connection.execute(
                     """INSERT INTO share_ratings(share_id,asset_id,rating,updated_at) VALUES(?,?,?,?)
                        ON CONFLICT(share_id,asset_id) DO UPDATE
@@ -1320,15 +1390,21 @@ class WorkspaceService:
                 )
 
     def share_ratings(self, project_id, share_id, minimum, maximum, limit, offset):
-        source = """FROM share_ratings r JOIN assets a ON a.id=r.asset_id
+        source = """FROM (
+            SELECT asset_id,share_id,rating,updated_at,display_name||' · '||substr(reviewer,1,6) voter
+                FROM reviewer_votes WHERE share_id=?
+            UNION ALL SELECT asset_id,share_id,rating,updated_at,'旧版共用' FROM share_ratings WHERE share_id=?
+            ) r JOIN assets a ON a.id=r.asset_id
             JOIN share_links s ON s.id=r.share_id AND s.project_id=a.project_id
             WHERE a.project_id=? AND r.share_id=? AND r.rating BETWEEN ? AND ?"""
-        params = (project_id, share_id, minimum, maximum)
+        params = (share_id, share_id, project_id, share_id, minimum, maximum)
         with self.database.connect() as conn:
             conn.execute("BEGIN")
             total = conn.execute("SELECT count(*) " + source, params).fetchone()[0]
-            rows = conn.execute("""SELECT a.id, a.title, a.rating AS project_rating, r.rating, r.updated_at """
-                                + source + " ORDER BY r.rating DESC, r.updated_at DESC, a.id LIMIT ? OFFSET ?",
+            rows = conn.execute("""SELECT a.id, a.title, a.rating AS project_rating, r.rating, r.updated_at, r.voter,
+                count(nullif(r.rating,0)) OVER (PARTITION BY a.id) AS votes,
+                round(avg(nullif(r.rating,0)) OVER (PARTITION BY a.id),2) AS average """
+                                + source + " ORDER BY r.rating DESC, r.updated_at DESC, a.id, r.voter LIMIT ? OFFSET ?",
                                 (*params, limit, offset))
             return {"total": total, "items": [dict(row) for row in rows]}
 

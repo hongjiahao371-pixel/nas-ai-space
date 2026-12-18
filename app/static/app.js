@@ -317,6 +317,7 @@ function closeModal(modal) {
   if (modal.id === 'versionModal') mediaPickers.version.request++;
   // 各弹窗的关闭清理：暂停并移除可能仍在播放的媒体
   if (modal.id === 'fileModal') {
+    stopLive($('#filePreview'));
     if(fileModelDispose){fileModelDispose();fileModelDispose=null;}
     releasePagePreview();
     fileViewerRequest += 1;
@@ -353,6 +354,7 @@ function closeModal(modal) {
 let reviewViewerDispose = null;
 
 function disposeReviewViewer() {
+  stopLive($('#reviewCanvas'));
   reviewViewerDispose?.();
   reviewViewerDispose = null;
 }
@@ -2848,9 +2850,12 @@ async function openFileViewer(fileId, matchTime = null, page = null) {
       $('#filePreview').innerHTML = layoutPreviewMarkup(ticket.preview_url + fragment, details.name);
     } else if (ticket.preview_status === 'processing') {
       $('#filePreview').innerHTML = `<div class="empty-state"><b>${ticket.document_preview ? '正在准备排版预览' : '正在准备播放预览'}</b></div>`;
-      setTimeout(() => {
-        if (request === fileViewerRequest && modal.classList.contains('open')) openFileViewer(fileId, matchTime, page).catch(error => toast(error.message, true));
-      }, 2500);
+      const refresh = () => {
+        if (request === fileViewerRequest && modal.classList.contains('open') && !$('#filePreview [data-live-preview]'))
+          openFileViewer(fileId, matchTime, page).catch(error => toast(error.message, true));
+      };
+      liveOption($('#filePreview'), ticket, refresh);
+      setTimeout(refresh, 2500);
     } else if (ticket.preview_status === 'error' && ['video', 'audio'].includes(details.kind)) {
       $('#filePreview').innerHTML = '<div class="empty-state"><b>暂时无法生成播放预览</b><p>可下载原文件，或在任务中心查看转换详情。</p></div>';
     } else if (ticket.document_preview) {
@@ -3249,6 +3254,10 @@ async function loadProjectWorkspace(projectId, quiet = false) {
   }
 }
 
+function ingestOptions(fields) {
+  return {auto_sync: Boolean(fields.directory.value && fields.auto_sync.checked),
+    editing: fields.editing.value, playback:fields.playback.value};
+}
 const projectNasForm = $('#projectNasForm');
 let projectNasPicker = {path:'', parent:'', next_offset:null};
 let directoryRequest = 0;
@@ -3299,6 +3308,9 @@ $('#projectNasButton').addEventListener('click', () => {
   if (!state.projectDetails?.nas) return;
   const data = state.projectDetails.nas;
   projectNasForm.dataset.project = state.currentProjectId;
+  projectNasForm.elements.auto_sync.checked = Boolean(data.ingest?.auto_sync);
+  projectNasForm.elements.playback.value = data.ingest?.playback || '';
+  projectNasForm.elements.editing.value = data.ingest?.editing || '';
   projectNasForm.elements.directory.value = data.directory || '';
   projectNasForm.elements.all_members.checked = data.all_members;
   projectNasForm.elements.exclude_ai.checked = data.exclude_ai;
@@ -3346,7 +3358,7 @@ projectNasForm.addEventListener('submit', async event => {
     })) return;
     const data = await api(`/api/projects/${project}/nas`, {method:'PUT', body:JSON.stringify({
       directory:fields.directory.value, all_members:fields.all_members.checked, exclude_ai:fields.exclude_ai.checked,
-      expected_exclude_ai:Boolean(state.projectDetails.nas.exclude_ai),
+      ingest:ingestOptions(fields), expected_exclude_ai:Boolean(state.projectDetails.nas.exclude_ai),
     })});
     closeModal($('#projectNasModal'));
     await loadProjectWorkspace(project);
@@ -4295,6 +4307,12 @@ function showWatermarkProgress(panel, shareId) {
         ).join('')}</ul>${failed + unavailable > failures.length ? '<p>仅列出前 10 项</p>' : ''}`;
       }
       allowCopy(complete || (!active && !pending && ready > 0));
+      if (complete && (session.waiting || regenerate)) {
+        const box = panel.id === 'settingsWatermarkProgress' ? $('#settingsPreflight') :
+          panel.id === 'shareWatermarkProgress' ? $('#createdPreflight') : null;
+        box?.refreshChecks?.();
+      }
+      session.waiting = !complete;
       retry.hidden = active || !(failed || pending);
       retry.textContent = failed ? '重试未完成的水印' : '补齐水印';
       if (active && !complete) session.timer = setTimeout(() => update(), total > 200 ? 5000 : 1800);
@@ -4392,6 +4410,8 @@ function observeCloudProgress(shareId, panel = null) {
       }
       if (!active) session.verify = false;
       const complete = total > 0 && ready === total;
+      if (complete && session.waiting && panel?.id === 'shareCloudProgress') $('#createdPreflight').refreshChecks?.();
+      session.waiting = !complete;
       const preparing = state === 'queued' ? '等待处理' : '准备中';
       const button = row();
       if (button) {
@@ -4492,7 +4512,123 @@ function deliveryDeadline(item, sentAt = performance.now()) {
   return Math.min(sentAt + atStart, performance.now() + remaining);
 }
 
+function stopPreflight(box) {
+  box.runId = null;
+  box.refreshChecks = null;
+  box.hidden = true;
+  box.replaceChildren();
+}
+async function preflight(box, id, address) {
+  const key = box.runId = Symbol();
+  const again = document.createElement('button');
+  again.type = 'button';
+  again.className = 'secondary';
+  again.textContent = '重新检查';
+  again.onclick = box.refreshChecks = () => preflight(box, id, address);
+  delete box.dataset.level;
+  const summary = document.createElement('strong');
+  summary.textContent = '正在检查交付版本…';
+  box.hidden = false;
+  box.replaceChildren(summary, again);
+  let offset = 0, total = 0, ready = 0, revision = '', blocked = false, issueCount = 0;
+  const problems = [];
+  try {
+    let page;
+    do {
+      page = await api('/api/shares/' + id + '/preflight?' + new URLSearchParams({offset, revision}));
+      if (box.runId !== key) return;
+      revision = page.revision;
+      total += page.checked;
+      ready += page.ready;
+      issueCount += page.issues.length;
+      blocked ||= page.issues.some(issue => issue.level === 'block');
+      problems.push(...page.issues.slice(0, Math.max(0, 30-problems.length)));
+      offset = page.next_offset;
+      summary.textContent = '已检查 ' + total + ' 个版本…';
+    } while (offset != null);
+    const target = window.NASAccessAddress.describe(address);
+    let reach = target.hint;
+    if (target.origin === location.origin && target.kind === 'custom' && target.origin.startsWith('https:')) {
+      try {
+        const response = await fetch('/api/health', {credentials:'omit',cache:'no-store',redirect:'error'});
+        reach = response.ok && (await response.json()).ok ? '当前网络可连接，仍需异地验证。' : '站点未通过匿名访问检查。';
+      } catch { reach = '当前网络无法访问站点。'; }
+    }
+    if (box.runId !== key) return;
+    summary.textContent = (blocked ? '暂缓交付' : issueCount ? '交付前请确认' : '素材检查通过') +
+      ' · ' + ready + ' / ' + total + ' 个版本就绪';
+    box.dataset.level = blocked ? 'block' : issueCount ? 'warn' : 'ok';
+    const info = document.createElement('p');
+    info.textContent = [page.protected ? '文件水印' : '无文件水印', page.can_comment ? '可评论' : '禁止评论',
+      page.can_download ? '可下载' : '禁止下载'].join(' · ');
+    box.append(info);
+    if (issueCount) {
+      const details = document.createElement('details'), label = document.createElement('summary');
+      label.textContent = '查看 ' + issueCount + ' 条提醒' + (issueCount>30 ? '（前 30 条）' : '');
+      details.append(label);
+      for (const issue of problems) {
+        const line = document.createElement('p');
+        line.textContent = (issue.level==='block'?'需处理 · ':'') + issue.text;
+        details.append(line);
+      }
+      box.append(details);
+    }
+    const hint = document.createElement('p');
+    hint.textContent = reach + ' ';
+    if (target.valid) {
+      const test = document.createElement('a');
+      test.href = target.checkUrl;
+      test.rel = 'noopener noreferrer';
+      test.target = '_blank';
+      test.textContent = '打开访问检查页 ↗';
+      hint.append(test);
+    }
+    box.append(hint);
+    if (page.active && target.valid && target.kind !== 'loopback') {
+      const check = document.createElement('button');
+      check.type = 'button';
+      check.className = 'secondary';
+      check.textContent = '用手机验证访问地址';
+      check.onclick = async () => {
+        check.disabled = true;
+        const panel = document.createElement('div');
+        check.nextElementSibling?.remove();
+        box.append(panel);
+        try {
+          const path = '/api/shares/' + id + '/probe';
+          const probe = await api(path, {method:'POST', body:JSON.stringify({origin:target.origin})});
+          if (box.runId !== key) return;
+          const image = document.createElement('img'), link = document.createElement('a');
+          image.src = probe.qr;
+          image.width = 170;
+          image.alt = '访问测试二维码';
+          link.textContent = '复制此检查地址或用手机扫码。异地测试请关闭 Wi-Fi，3 分钟内有效。';
+          link.href = probe.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          panel.append(image, document.createElement('br'), link);
+          for (let i = 0; i < 90; i++) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            if (box.runId !== key) return;
+            const status = await api(path + '/' + probe.id);
+            if (status.confirmed) {
+              panel.textContent = '检查页面已连通本服务。结果仅适用于刚才测试的网络。';
+              return;
+            }
+          }
+          panel.textContent = '未收到检查回执，请核对域名、证书和网络。';
+        } catch { panel.textContent = '检查未完成或已失效，请重新验证。'; }
+        finally { check.disabled = false; }
+      };
+      box.append(check);
+    }
+  } catch(error) {
+    if (box.runId === key) summary.textContent = '检查未完成 · ' + error.message;
+  }
+}
+
 function clearShareResult(box) {
+  if (box.id === 'shareCreated') stopPreflight($('#createdPreflight'));
   box.hidden = true;
   $('input', box).value = '';
   $('img', box).removeAttribute('src');
@@ -4551,6 +4687,7 @@ function displayShareResult(box, share, ready = true) {
     $('a', qr).href = share.qr_image;
   }
   box.hidden = false;
+  if (box.id === 'shareCreated') preflight($('#createdPreflight'), share.id, url.origin);
 }
 
 let deliveryEdit = null;
@@ -4613,7 +4750,7 @@ async function loadSelections(offset=0) {
     if (deliveryEdit !== edit || request !== edit.selectionRequest) return;
     edit.offset = offset;
     list.innerHTML = result.items.map(row => '<div><span><b>' + esc(row.title) +
-      '</b><small>#' + row.id + ' · ' + esc(fmtTime(row.updated_at)) + '</small></span><span>' +
+      '</b><small>' + esc(row.voter) + ' · ' + row.votes + ' 票 · 均分 ' + (row.average ?? '—') + '</small><small>#' + row.id + ' · ' + esc(fmtTime(row.updated_at)) + '</small></span><span>' +
       (row.rating ? row.rating + ' 星' : '已清除') + '<small>项目 ' +
       (row.project_rating ? row.project_rating + ' 星' : '未评级') + '</small></span></div>').join('');
     list.scrollTop = 0;
@@ -4645,6 +4782,7 @@ function resetDeliverySettings() {
   deliveryEdit = null;
   stopDeliveryProgress($('#settingsWatermarkProgress'));
   $('#settingsWatermarkProgress').hidden = true;
+  stopPreflight($('#settingsPreflight'));
   $('#deliverySettingsSummary').replaceChildren();
   $('#deliveryVerify').open = false;
   $('#deliveryVerify').hidden = $('#removeDelivery').hidden = $('#reloadDeliverySettings').hidden = true;
@@ -4757,11 +4895,13 @@ function renderDeliverySettings(item, deadline) {
   $('#removeDelivery').hidden = item.enabled;
   verifyDeliveryForm.elements.share_origin.value = state.branding?.share_origin || location.origin;
   refreshDeliveryOrigin();
+  preflight($('#settingsPreflight'), item.id, verifyDeliveryForm.elements.share_origin.value);
   $('#deliveryVerify').hidden = !item.active || stamp;
   if (!item.active || !item.expires_at) return;
   edit.expire = () => {
     if (deliveryEdit !== edit) return;
     renderDeliverySettings({...item, active: false, expired: true}, 0);
+    stopPreflight($('#settingsPreflight'));
     $('#deliverySettingsStatus').textContent = '链接已过期，已清除临时预览。';
   };
   edit.stopExpiry = watchShareExpiry(deadline, edit.expire);
@@ -5909,6 +6049,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     if (!current()) return;
     if (ticket.preview_status === 'processing') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>正在准备预览</b><p>完成后将自动显示，可在任务中心查看进度。</p></div>');
+      liveOption($('#reviewCanvas'), ticket, () => { if (current()) loadReviewVersion(version.id, seekTime); });
       watchAutomaticPreview(asset, Number(version.id), seekTime, current).catch(error => {
         if (current()) toast(error.message, true);
       });
@@ -6337,15 +6478,50 @@ async function openAssetReview(assetId, seekTime = null, target = {}) {
   }
 }
 
+function stopLive(stage) {
+  const player = stage?.querySelector('video[data-live-preview]');
+  if (!player) return;
+  player.remove();
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+}
+function liveOption(stage, ticket, retry) {
+  if (!ticket.stream_url) return;
+  const box = $('.empty-state', stage);
+  const button = document.createElement('button');
+  button.className = 'secondary';
+  button.textContent = '立即试看 · 边转边播';
+  button.title = '从头播放，完整代理就绪后重新打开即可拖动进度';
+  button.onclick = () => {
+    const player = document.createElement('video');
+    player.controls = player.playsInline = true;
+    player.dataset.livePreview = 'true';
+    player.src = ticket.stream_url;
+    player.addEventListener('error', () => {
+      if (!player.isConnected) return;
+      player.remove();
+      toast('即时预览不可用，正在检查完整代理', true);
+      retry();
+    }, {once:true});
+    box.replaceWith(player);
+    if (stage.id === 'reviewCanvas') player.addEventListener('timeupdate', updateReviewTimecode);
+    player.play().catch(() => {});
+  };
+  box.append(button);
+}
+
 async function watchAutomaticPreview(asset, versionId, seekTime, current) {
   for (let attempt = 0; attempt < 120; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 2500));
     if (!current()) return;
     const ticket = await api(`/api/asset-versions/${versionId}/ticket?auto_prepare=true`, { method: 'POST' });
     if (!current()) return;
+    if ($('#reviewCanvas [data-live-preview]')) return;
     if (ticket.preview_status === 'processing') continue;
     const refreshed = await api(`/api/assets/${asset.id}`);
     if (!current()) return;
+    if ($('#reviewCanvas [data-live-preview]')) return;
     asset.versions = refreshed.versions;
     await loadReviewVersion(versionId, seekTime);
     return;
@@ -7177,13 +7353,27 @@ function publicAssetFields(asset, version) {
   return details.length ? `<div class="project-asset-tags">${details.map(value => `<span>${esc(value)}</span>`).join('')}</div>` : '';
 }
 
+// One random capability per link and browser. Never put it in a URL.
+const reviewer = (() => {
+  if (!location.pathname.startsWith('/share/')) return {};
+  const slot = 'pick-' + location.pathname.split('/')[2].slice(0, 16);
+  let key = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2,'0')).join('');
+  let name = '';
+  try {
+    key = localStorage.getItem(slot) || key;
+    localStorage.setItem(slot, key);
+    name = localStorage.getItem(slot+'-name') || '';
+  } catch { /* private browser without storage keeps its votes for this page */ }
+  return {key, name, slot};
+})();
 function publicAssetEditor(asset, share) {
   if (!share.editable_fields?.length) return '';
   const inputs = {
     description: `<label>描述<textarea name="description" maxlength="4000">${esc(asset.description || '')}</textarea></label>`,
     status: `<label>流程状态<select name="status"><option value="">无状态</option>${share.editable_statuses.map(item =>
       `<option value="${esc(item.key)}"${asset.status === item.key ? ' selected' : ''}>${esc(item.name)}</option>`).join('')}</select></label>`,
-    rating: `<label>评级<select name="rating">${[0, 1, 2, 3, 4, 5].map(value =>
+    rating: `<label>选片署名（可选）<input name="reviewer_name" maxlength="60" value="${esc(reviewer.name || '')}" placeholder="例：小林"></label>
+      <label>我的评级 · 当前浏览器独立保存<select name="rating">${[0, 1, 2, 3, 4, 5].map(value =>
       `<option value="${value}"${asset.rating === value ? ' selected' : ''}>${value ? value : '未评级'}</option>`).join('')}</select></label>`,
   };
   return `<details class="public-field-editor"><summary>编辑素材信息</summary><form data-public-edit="${asset.id}">
@@ -7361,7 +7551,7 @@ async function refreshPublicWatermark(button) {
   button.disabled = true;
   try {
     const data = await guestRequest(`/api/public/shares/${encodeURIComponent(token)}`, {
-      json: {access_code: state.publicAccessCode, asset_id: id},
+      json: {access_code: state.publicAccessCode, asset_id: id, reviewer_key:reviewer.key},
     });
     if (!data) return;
     const asset = data.assets[0];
@@ -7559,7 +7749,7 @@ async function loadPublicShare(accessCode = '', offset = 0, append = false) {
     do {
       const limit = next > offset && loaded > next ? Math.min(200, loaded - next) : 200;
       data = await guestRequest(`/api/public/shares/${encodeURIComponent(token)}`, {
-        json: { access_code: accessCode, limit, offset: next },
+        json: { access_code: accessCode, limit, offset: next, reviewer_key:reviewer.key },
       });
       if (!data || revision !== publicShareRevision) return;
       for (const item of data.assets) {
@@ -9572,6 +9762,8 @@ $('#projectForm').addEventListener('submit', async event => {
     if (!$('#projectNasPicker').hidden) return toast('请先使用当前目录或取消选择', true);
     values.all_members = fields.all_members.checked;
     values.exclude_ai = fields.exclude_ai.checked;
+    const policy = ingestOptions(fields);
+    if (policy.auto_sync || policy.playback || policy.editing) values.ingest = policy;
     if (fields.directory.value) values.directory = fields.directory.value;
   }
   button.disabled = true;
@@ -9580,7 +9772,7 @@ $('#projectForm').addEventListener('submit', async event => {
     if (session !== projectCreateSession) return loadProjects(true);
     closeModal($('#projectModal'));
     form.reset();
-    toast(values.directory ? '项目已创建，点「同步目录」导入素材' : '项目已创建');
+    toast(values.ingest?.auto_sync ? '项目已创建，即将自动同步' : values.directory ? '项目已创建，点「同步目录」导入素材' : '项目已创建');
     await loadProjects();
     await openProject(project.id);
   } catch (error) {
@@ -10583,7 +10775,12 @@ $('#publicAssets').addEventListener('submit', async event => {
   const asset = currentPublicAsset(form.closest('[data-public-asset]'));
   if (!asset) return;
   const values = Object.fromEntries(new FormData(form));
-  if ('rating' in values) values.rating = Number(values.rating);
+  if ('rating' in values) {
+    values.rating = Number(values.rating);
+    reviewer.name = values.reviewer_name.trim();
+    try { localStorage.setItem(reviewer.slot+'-name', reviewer.name); } catch {}
+    delete values.reviewer_name;
+  }
   const changes = changedAssetFields(asset, values);
   // Saving an unchanged rating explicitly confirms a second client's identical selection.
   if (!Object.keys(changes).length && 'rating' in values) changes.rating = values.rating;
@@ -10593,7 +10790,7 @@ $('#publicAssets').addEventListener('submit', async event => {
   button.disabled = true;
   try {
     if (Object.keys(changes).length) {
-      const result = await guestRequest(endpoint, {method: 'PATCH', json: {...changes, access_code: state.publicAccessCode}});
+      const result = await guestRequest(endpoint, {method: 'PATCH', json: {...changes, reviewer_key:reviewer.key, reviewer_name:reviewer.name, access_code: state.publicAccessCode}});
       if (!result) return;
       toast('素材信息已保存');
     }

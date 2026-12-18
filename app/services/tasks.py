@@ -73,6 +73,7 @@ class TaskManager:
             "last_pruned": 0,
             "last_error": "",
         }
+        self.ingest_worker = None
         self.scheduler_state: dict[str, Any] = {
             "state": "starting",
             "reason": "调度器正在启动",
@@ -104,6 +105,8 @@ class TaskManager:
         count = self.settings.task_workers or max(1, min(2, detect_hardware().plan.index_workers))
         self.workers = [asyncio.create_task(self._worker(index, self.queue), name=f"task-worker-{index}") for index in range(count)]
         self.light_workers = [asyncio.create_task(self._worker(0, self.light_queue), name="task-light-worker")]
+        from app.services.ingest_policy import run_ingest
+        self.ingest_worker = asyncio.create_task(run_ingest(self), name="ingest-scheduler")
         self.scheduler = asyncio.create_task(self._auto_index_loop(), name="auto-index-scheduler")
         self.backup_scheduler = asyncio.create_task(self._backup_loop(), name="backup-scheduler")
         self.maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance-scheduler")
@@ -111,7 +114,7 @@ class TaskManager:
     async def stop(self) -> None:
         self.stopping = True
         tasks = [*self.workers, *self.light_workers]
-        tasks.extend(task for task in (self.scheduler, self.maintenance, self.backup_scheduler) if task is not None)
+        tasks.extend(task for task in (self.scheduler, self.maintenance, self.backup_scheduler, self.ingest_worker) if task is not None)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

@@ -629,6 +629,31 @@ CREATE TABLE IF NOT EXISTS share_links (
     last_access_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS project_ingest (
+    project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    auto_sync INTEGER NOT NULL DEFAULT 0,
+    playback TEXT NOT NULL DEFAULT '',
+    editing TEXT NOT NULL DEFAULT '',
+    next_sync INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS ingest_proxy_queue (
+    version_id INTEGER PRIMARY KEY REFERENCES asset_versions(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES project_ingest(project_id) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS queue_ingest_proxy AFTER INSERT ON asset_versions
+WHEN NEW.kind='video' BEGIN
+    INSERT OR IGNORE INTO ingest_proxy_queue(version_id,project_id)
+    SELECT NEW.id,p.project_id FROM project_ingest p JOIN assets a ON a.project_id=p.project_id
+    WHERE a.id=NEW.asset_id AND (p.playback<>'' OR p.editing<>'');
+END;
+CREATE TABLE IF NOT EXISTS reviewer_votes (
+    share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    reviewer TEXT NOT NULL, display_name TEXT NOT NULL,
+    rating INTEGER NOT NULL CHECK(rating BETWEEN 0 AND 5), updated_at TEXT NOT NULL,
+    PRIMARY KEY(share_id,asset_id,reviewer)
+);
+CREATE INDEX IF NOT EXISTS idx_votes_asset ON reviewer_votes(asset_id);
 CREATE TABLE IF NOT EXISTS share_ratings (
     share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,

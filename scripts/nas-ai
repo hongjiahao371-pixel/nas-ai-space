@@ -88,7 +88,7 @@ NAS AI Space 管理工具
   restore    恢复完整恢复包；兼容旧版 SQLite 备份
   update     校验官方版本、备份并升级（Git 与压缩包安装均支持）
   rollback   恢复上次升级前的程序
-  import-models DIR  从本机目录校验并导入完整素材检索模型
+  import-models PATH 从本机目录或 ZIP 校验并导入完整素材检索模型
   mode       切换 media 完整素材 / text 轻量文字检索，保留已有数据
   uninstall  移除容器和网络，保留配置、资料、数据库与模型
   config     输出最终 Compose 配置
@@ -742,6 +742,7 @@ update_command() {
 command=${1:-help}
 [ "$#" -eq 0 ] || shift
 case "$command" in
+  hardware) printf '%s %s %s\n' "$(host_architecture)" "$(total_memory_mb)" "$(detect_profile)" ;;
   wizard) python3 "$SCRIPT_DIR/setup-web.py" "$@" ;;
   compose-exec) compose "$@" ;;
   import-models)
