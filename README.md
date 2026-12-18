@@ -2,7 +2,7 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
-**v1.15.1** 新增长文档逐页检索、项目批量代理和视频画质切换。可直接拉取 [应用及媒体镜像](docs/RELEASE-NOTES-v1.15.1.md)，或使用下方安装向导。
+**v1.16.0** 新增客户选片导出、水印模板、剪辑代理打包和项目 AI 索引管理。可直接拉取 [应用及媒体镜像](docs/RELEASE-NOTES-v1.16.0.md)，或使用下方安装向导。
 
 本版内置网页采集扩展 0.8.4。批量采集时，可给每项素材追加标签、编辑和复制提示词，并从上传记录打开素材或所在文件夹。Pinterest 和移动版微博采集会核对当前作品。来源阻止直传时，可选取已保存的对应文件入库。[下载扩展与安装说明](docs/GETTING-STARTED.md#安装网页采集扩展)
 
@@ -72,7 +72,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.15.1
+VERSION=v1.16.0
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```
@@ -81,7 +81,7 @@ scripts/nas-ai wizard
 `setup --search media` 启用完整素材检索；`--search text` 使用轻量文字检索。
 完整方案默认在12GB以上设备推荐；两种方案都保留同一套账号与资料界面。
 
-使用本分支源码时，完整方案还可[从 NAS 文件夹导入素材检索模型](docs/ACCEPTANCE-delivery-index-scope.md#管理员)。此入口尚未包含在 v1.15.1 正式版中。
+完整素材检索方案还可[从 NAS 文件夹导入素材检索模型](docs/ACCEPTANCE-delivery-index-scope.md#管理员)。
 
 ### 以后如何升级和恢复
 

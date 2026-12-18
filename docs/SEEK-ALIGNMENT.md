@@ -2,7 +2,7 @@
 
 本表最近一次补充核对为 2026-12-18。正式 NAS 已部署[v1.15.1](ACCEPTANCE-v1.15.1.md)，内含网页采集扩展 0.8.4。表中的候选测试记录描述部署前的验证环境。各项已测格式、设备和账号范围见下表及版本验收记录。
 
-**未发布候选**本轮新增[客户选片结果、资产水印模板、剪辑代理打包和原片旁写入、项目索引管理及手动模型导入](ACCEPTANCE-delivery-index-scope.md)。已在隔离环境验收，以下正式版本状态保持不变。
+**v1.16.0** 新增[客户选片结果、资产水印模板、剪辑代理打包和原片旁写入、项目索引管理及手动模型导入](ACCEPTANCE-delivery-index-scope.md)。以下记录保留各版本的验证条件。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
