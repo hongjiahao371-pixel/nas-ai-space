@@ -167,7 +167,7 @@ class WorkspaceService:
         visibility = "" if admin else "WHERE (mine.user_id IS NOT NULL OR ns.all_members=1)"
         params: list[Any] = [] if admin else [user_id]
         rows = self.database.fetchall(
-            f"""SELECT p.*, u.display_name AS owner_name,
+            f"""SELECT p.*, u.display_name AS owner_name, COALESCE(ns.exclude_ai,0) AS exclude_ai,
                 {("'owner'" if admin else "COALESCE(mine.role, 'viewer')")} AS access_role,
                 COUNT(DISTINCT a.id) AS asset_count,
                 COUNT(DISTINCT pm.user_id) AS member_count,
@@ -257,9 +257,15 @@ class WorkspaceService:
 
     def update_nas_settings(
         self, project_id: int, directory: Path | None, all_members: bool, exclude_ai: bool,
+        *, expected_exclude_ai: bool | None = None,
     ) -> int:
         relocated = 0
         with self.database.transaction() as connection:
+            if expected_exclude_ai is not None:
+                prior = connection.execute("SELECT exclude_ai FROM project_nas_settings WHERE project_id=?",
+                                           (project_id,)).fetchone()
+                if bool(prior and prior[0]) != expected_exclude_ai:
+                    raise ValueError("项目的 AI 索引范围已改变，请刷新后重试")
             if not all_members:
                 self._unassign_team_viewers(connection, project_id)
             previous = connection.execute(
@@ -949,7 +955,7 @@ class WorkspaceService:
         if query.strip():
             clauses.append(
                 """(a.title LIKE ? ESCAPE '\\' OR a.description LIKE ? ESCAPE '\\'
-                   OR av.file_name LIKE ? ESCAPE '\\' OR COALESCE(f.ai_caption, '') LIKE ? ESCAPE '\\'
+                   OR av.file_name LIKE ? ESCAPE '\\' OR (f.id NOT IN (SELECT file_id FROM excluded_project_files) AND COALESCE(f.ai_caption, '') LIKE ? ESCAPE '\\')
                    OR COALESCE(f.manual_caption, '') LIKE ? ESCAPE '\\')"""
             )
             escaped = query.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -958,6 +964,8 @@ class WorkspaceService:
             clauses.append("av.kind = ?")
             params.append(kind)
         if min_rating is not None:
+            if file_filters and file_filters.max_rating is not None and min_rating > file_filters.max_rating:
+                raise ValueError("最低评级不能高于最高评级")
             clauses.append("a.rating >= ?")
             params.append(min_rating)
         duration_sql = "COALESCE(NULLIF(av.duration, 0), f.duration)"
@@ -979,7 +987,9 @@ class WorkspaceService:
         source = f"""FROM assets a
                 LEFT JOIN asset_versions av ON {CURRENT_COVER}
                 LEFT JOIN files f ON f.id = av.file_id"""
-        order_by = "a.title COLLATE NOCASE, a.id" if sort == "name" else "a.updated_at DESC, a.id DESC"
+        order_by = {"name": "a.title COLLATE NOCASE, a.id",
+                    "rating": "a.rating DESC, a.id", "rating_asc": "a.rating, a.id",
+                    }.get(sort, "a.updated_at DESC, a.id DESC")
         with self.database.connect() as connection:
             # Keep totals, the page and its tags on one read snapshot.
             connection.execute("BEGIN")
@@ -1300,6 +1310,27 @@ class WorkspaceService:
                 "UPDATE assets SET description = ?, status = ?, rating = ?, updated_at = ? WHERE id = ?",
                 (changes["description"], changes["status"], changes["rating"], utc_now(), asset_id),
             )
+
+            if guest_share is not None and "rating" in values:
+                connection.execute(
+                    """INSERT INTO share_ratings(share_id,asset_id,rating,updated_at) VALUES(?,?,?,?)
+                       ON CONFLICT(share_id,asset_id) DO UPDATE
+                       SET rating=excluded.rating,updated_at=excluded.updated_at""",
+                    (guest_share["id"], asset_id, values["rating"], utc_now()),
+                )
+
+    def share_ratings(self, project_id, share_id, minimum, maximum, limit, offset):
+        source = """FROM share_ratings r JOIN assets a ON a.id=r.asset_id
+            JOIN share_links s ON s.id=r.share_id AND s.project_id=a.project_id
+            WHERE a.project_id=? AND r.share_id=? AND r.rating BETWEEN ? AND ?"""
+        params = (project_id, share_id, minimum, maximum)
+        with self.database.connect() as conn:
+            conn.execute("BEGIN")
+            total = conn.execute("SELECT count(*) " + source, params).fetchone()[0]
+            rows = conn.execute("""SELECT a.id, a.title, a.rating AS project_rating, r.rating, r.updated_at """
+                                + source + " ORDER BY r.rating DESC, r.updated_at DESC, a.id LIMIT ? OFFSET ?",
+                                (*params, limit, offset))
+            return {"total": total, "items": [dict(row) for row in rows]}
 
     def create_review_session(
         self,

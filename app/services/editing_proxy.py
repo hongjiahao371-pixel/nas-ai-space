@@ -240,22 +240,32 @@ def sidecar_parent(settings, source):
     raise PermissionError("此媒体库为只读。可下载代理包，经 SMB 解压到原片目录；直接写入需管理员配置可写维护挂载")
 
 
-def publish_sidecar(database, settings, version_id, profile, user_id):
+def publish_sidecar(database, settings, version_id, profile, user_id, expected_revision=None):
     if not _CACHE_LOCK.acquire(blocking=False):
         raise ValueError("剪辑代理正在处理，请稍后写入")
     try:
-        return _publish_sidecar(database, settings, version_id, profile, user_id)
+        return _publish_sidecar(database, settings, version_id, profile, user_id, expected_revision)
     finally:
         _CACHE_LOCK.release()
 
 
-def _publish_sidecar(database, settings, version_id, profile, user_id):
-    _, _, source = source_context(database, settings, version_id, user_id, edit=True)
-    manifest = ready(database, settings, version_id, profile, user_id)
+def _publish_sidecar(database, settings, version_id, profile, user_id, expected_revision=None):
+    row, _, source = source_context(database, settings, version_id, user_id, edit=True)
+    if expected_revision:
+        from app.services.proxy_bundle import current_versions, inspect_version
+        current_versions(database, row["project_id"], [version_id])
+        checked = inspect_version(database, settings, version_id, profile, user_id)
+        if not checked or checked[2]["source_revision"] != expected_revision:
+            raise ValueError("原片或代理已变更，请刷新后重试")
+        manifest = checked[2]
+    else:
+        manifest = ready(database, settings, version_id, profile, user_id)
     if not manifest:
         raise ValueError("请先生成并校验剪辑代理")
     parent = sidecar_parent(settings, source)
-    root = directory(settings, version_id, profile, revision(source))
+    if revision(source) != manifest["source_revision"]:
+        raise ValueError("原片已变更，请刷新后重试")
+    root = directory(settings, version_id, profile, manifest["source_revision"])
     parts = Path(manifest["proxy_relative_path"]).parts
     if not parts or parts[0] != ".nasAIProxy" or any(p in {"..", "."} for p in parts):
         raise ValueError("代理清单路径无效")

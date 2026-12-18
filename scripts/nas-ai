@@ -88,6 +88,7 @@ NAS AI Space 管理工具
   restore    恢复完整恢复包；兼容旧版 SQLite 备份
   update     校验官方版本、备份并升级（Git 与压缩包安装均支持）
   rollback   恢复上次升级前的程序
+  import-models DIR  从本机目录校验并导入完整素材检索模型
   mode       切换 media 完整素材 / text 轻量文字检索，保留已有数据
   uninstall  移除容器和网络，保留配置、资料、数据库与模型
   config     输出最终 Compose 配置
@@ -743,6 +744,9 @@ command=${1:-help}
 case "$command" in
   wizard) python3 "$SCRIPT_DIR/setup-web.py" "$@" ;;
   compose-exec) compose "$@" ;;
+  import-models)
+    [ "$(env_value NAS_AI_SEARCH_MODE)" = media ] || die "请先配置完整素材检索"
+    python3 "$SCRIPT_DIR/media_cache.py" "$@" ;;
   rollback) python3 "$SCRIPT_DIR/manage.py" rollback ;;
   mode) python3 "$SCRIPT_DIR/manage.py" mode "$@" ;;
   backup-location) python3 "$SCRIPT_DIR/manage.py" backup-location "$@" ;;

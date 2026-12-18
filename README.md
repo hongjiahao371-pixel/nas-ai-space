@@ -81,6 +81,8 @@ scripts/nas-ai wizard
 `setup --search media` 启用完整素材检索；`--search text` 使用轻量文字检索。
 完整方案默认在12GB以上设备推荐；两种方案都保留同一套账号与资料界面。
 
+使用本分支源码时，完整方案还可[从 NAS 文件夹导入素材检索模型](docs/ACCEPTANCE-delivery-index-scope.md#管理员)。此入口尚未包含在 v1.15.1 正式版中。
+
 ### 以后如何升级和恢复
 
 v1.6.x及更早的压缩包安装，先下载上面的新版安装入口，再运行：

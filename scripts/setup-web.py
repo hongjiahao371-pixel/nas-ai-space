@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location('nas_manage', ROOT / 'scripts/manage.py')
 manage = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(manage)
+from scripts import media_cache
 
 
 def disk_space(path, *, use_parent_if_missing=False):
@@ -122,6 +123,13 @@ class Wizard:
                 'mode': config.get('NAS_AI_SEARCH_MODE', 'text'), 'backups': backups, 'backup_notice': backup_notice,
                 'backup_path': str(directory_root), 'external_backup': bool(config.get('NAS_AI_BACKUP_PATH'))}
 
+    def model_import(self, value):
+        if not isinstance(value, str) or not value or not Path(value).is_absolute():
+            raise ValueError('请选择 NAS 上存放模型的文件夹')
+        folder = self.folder(value)
+        media_cache.inventory(folder)
+        return ['import-models', str(folder)]
+
     def start(self, payload):
         if not isinstance(payload, dict):
             raise ValueError('请求格式无效')
@@ -145,6 +153,10 @@ class Wizard:
             proxy = manage.validate_proxy(str(payload.get('proxy', '')))
             if proxy:
                 commands[0] += ['--download-proxy', proxy]
+            if mode == 'media' and payload.get('model_folder'):
+                commands.insert(1, self.model_import(payload['model_folder']))
+        elif action == 'import-models' and config.get('NAS_AI_SEARCH_MODE') == 'media':
+            commands = [self.model_import(payload.get('model_folder'))]
         elif action in {'start', 'update', 'backup', 'rollback'} and config:
             commands = [[action]]
         elif action == 'mode' and config and payload.get('mode') in {'text', 'media'}:
@@ -226,6 +238,8 @@ def handler_for(wizard):
             try:
                 if parsed.path == '/status':
                     return self.respond(200, wizard.status())
+                if parsed.path == '/model-files':
+                    return self.respond(200, {'items': media_cache.assets()})
                 if parsed.path == '/folders':
                     query = parse_qs(parsed.query)
                     browse = wizard.backup_folders if query.get('purpose') == ['backup'] else wizard.folders

@@ -44,6 +44,23 @@ def review_prompt(project_name: str, rows: list[dict[str, Any]]) -> str:
     )
 
 
+def selection_workbook(name: str, rows: list[dict]) -> bytes:
+    from xlsxwriter import Workbook
+
+    output = io.BytesIO()
+    with Workbook(output, {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False}) as book:
+        sheet = book.add_worksheet("客户选片")
+        header = book.add_format({"bold": True, "bg_color": "#18304A", "font_color": "#FFFFFF"})
+        sheet.write_row(0, 0, ["分享名称", "素材编号", "素材名称", "链接评级", "项目当前评级", "提交时间（UTC）"], header)
+        for i, row in enumerate(rows, 1):
+            sheet.write_row(i, 0, [name, row["id"], row["title"], row["rating"], row["project_rating"], row["updated_at"]])
+        for i, width in enumerate((24, 14, 42, 14, 18, 30)):
+            sheet.set_column(i, i, width)
+        sheet.freeze_panes(1, 0)
+        sheet.autofilter(0, 0, len(rows), 5)
+    return output.getvalue()
+
+
 def review_workbook(rows: list[dict[str, Any]]) -> bytes:
     from xlsxwriter import Workbook
 

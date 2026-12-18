@@ -16,6 +16,10 @@ from app.services.share_cloud_cache import MAX_ASSETS
 from app.services.workspaces import WorkspaceService, _share_token_digest, share_expires_in_ms, share_folder_paths, share_is_active
 
 
+def stamp_digest(image: str) -> str:
+    return hashlib.sha256(image.encode()).hexdigest() if image else ""
+
+
 class VisitorPermissions(BaseModel, extra="forbid"):
     can_comment: StrictBool
     can_download: StrictBool
@@ -29,6 +33,12 @@ class ShareSettingsPatch(BaseModel, extra="forbid"):
     layout: Literal["list", "grid"] | None = None
     sort: Literal["updated", "name"] | None = None
     permissions: VisitorPermissions | None = None
+    file_watermark: StrictBool | None = None
+    confirm_unprotected: StrictBool | None = None
+    watermark_scale: int | None = Field(default=None, ge=12, le=70, strict=True)
+    watermark_resolution: Literal["auto", "480p", "720p", "1080p"] | None = None
+    watermark_graphic: Literal["brand", "none", "workspace"] | None = None
+    stamp_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     watermark_text: str | None = Field(default=None, max_length=100)
     watermark_position: Literal["auto", "tl", "tc", "tr", "cl", "cc", "cr", "bl", "bc", "br"] | None = None
 
@@ -133,6 +143,9 @@ def share_settings(workspaces: WorkspaceService, project_id: int, share_id: int)
         "editable_fields": options.get("editable_fields", []), "layout": options.get("layout", "list"),
         "sort": options.get("sort", "updated"), "file_watermark": bool(options.get("file_watermark")),
         "watermark_text": share["watermark_text"], "watermark_position": options.get("watermark_position", "auto"),
+        "watermark_scale": options.get("watermark_scale", 55),
+        "stamp_digest": stamp_digest(options.get("stamp_image", "")),
+        "has_brand_logo": bool(workspaces.share_logo(share_id)),
         "watermark_resolution": options.get("watermark_resolution", "auto"),
         "watermark_logo": bool(options.get("watermark_logo")), "cloud_quality": options.get("cloud_quality", ""),
     }
@@ -142,6 +155,52 @@ def _unlink_cache(conn: sqlite3.Connection, share_id: int) -> None:
     # Keep the objects for other shares and for the existing retention policy.
     conn.execute("DELETE FROM cloud_cache_links WHERE share_id=?", (share_id,))
     conn.execute("UPDATE share_video_cache SET expires_at=? WHERE share_id=?", (utc_now(), share_id))
+
+
+def _stamp_changes(conn, share, fields):
+    """Resolve an explicit manager edit against one frozen link and its workspace image."""
+    old = share["options"]
+    protected = bool(old.get("file_watermark"))
+    enabled = fields.get("file_watermark", protected)
+    if protected and not enabled:
+        if not fields.get("confirm_unprotected") or set(fields) - {"file_watermark", "confirm_unprotected"}:
+            raise HTTPException(422, "请单独确认停止保护，访客将能看到未加印的预览")
+        return {"file_watermark": False, "watermark_text": "", "watermark_position": "auto",
+                "watermark_scale": 55, "watermark_resolution": "auto", "watermark_logo": False, "stamp_image": ""}
+    if "confirm_unprotected" in fields:
+        raise HTTPException(422, "请核对水印选项")
+    content = {
+        "file_watermark": protected, "watermark_text": share["watermark_text"],
+        "watermark_position": old.get("watermark_position", "auto"),
+        "watermark_scale": old.get("watermark_scale", 55), "watermark_resolution": old.get("watermark_resolution", "auto"),
+        "watermark_logo": bool(old.get("watermark_logo")), "stamp_image": old.get("stamp_image", ""),
+    }
+    updated = {key: fields.get(key, value) for key, value in content.items()}
+    updated["watermark_text"] = updated["watermark_text"].strip()
+    graphic = fields.get("watermark_graphic")
+    if ("stamp_digest" in fields) != (graphic == "workspace"):
+        raise HTTPException(422, "请确认工作台水印图")
+    if graphic:
+        updated.update(watermark_logo=graphic == "brand", stamp_image="")
+        if graphic == "workspace":
+            row = conn.execute("SELECT value_json FROM app_settings WHERE key='workspace_branding'").fetchone()
+            image = json.loads(row[0]).get("stamp_image", "") if row else ""
+            if stamp_digest(image) != fields["stamp_digest"]:
+                raise HTTPException(409, "工作台水印图已变化，请刷新后重新确认")
+            updated["stamp_image"] = image
+    if updated == content:
+        return None
+    if not enabled:
+        raise HTTPException(409, "修改前请启用文件水印")
+    if updated["watermark_logo"] and not conn.execute(
+        "SELECT 1 FROM share_logos WHERE share_id=? AND image<>''", (share["id"],),
+    ).fetchone():
+        raise HTTPException(422, "该链接没有品牌标识")
+    if not (updated["watermark_text"] or updated["stamp_image"] or updated["watermark_logo"]):
+        raise HTTPException(422, "请保留水印文字或水印图")
+    if old.get("cloud_quality") == "720p" and updated["watermark_resolution"] == "480p":
+        raise HTTPException(409, "请先把此链接的云缓存降至 480p 或关闭")
+    return updated
 
 
 def change_share_settings(workspaces: WorkspaceService, project_id: int, share_id: int,
@@ -155,17 +214,13 @@ def change_share_settings(workspaces: WorkspaceService, project_id: int, share_i
         name = fields.get("name", share["name"]).strip()
         if not name:
             raise HTTPException(422, "请填写分享名称")
-        text = fields.get("watermark_text", share["watermark_text"]).strip()
-        position = fields.get("watermark_position", options.get("watermark_position", "auto"))
-        changing = text != share["watermark_text"] or position != options.get("watermark_position", "auto")
+        style = _stamp_changes(conn, share, fields)
+        changing = style is not None
+        text = share["watermark_text"]
         cloud_revision = ""
         if changing:
-            if not share_is_active(share) or not options.get("file_watermark"):
-                raise HTTPException(409, "只能调整生效中且已开启文件水印的链接")
-            if not text and not (options.get("watermark_logo") and conn.execute(
-                "SELECT 1 FROM share_logos WHERE share_id=? AND image<>''", (share_id,),
-            ).fetchone()):
-                raise HTTPException(422, "请保留水印文字或已启用的水印标识")
+            if not share_is_active(share):
+                raise HTTPException(409, "只能调整生效中链接的文件水印")
             if conn.execute(
                 """SELECT 1 FROM tasks WHERE status IN ('pending','running')
                    AND type IN ('share_cloud_cache','share_watermark_batch','share_watermark')
@@ -179,7 +234,14 @@ def change_share_settings(workspaces: WorkspaceService, project_id: int, share_i
                     raise HTTPException(409, "当前无法同步更新云缓存，请先关闭此链接的云缓存")
                 cloud_revision = options["cloud_revision"] = secrets.token_hex(12)
                 _unlink_cache(conn, share_id)
-            options.update(watermark_position=position, watermark_revision=secrets.token_hex(16))
+            text = style.pop("watermark_text")
+            options.update(style, watermark_revision=secrets.token_hex(16))
+            if options["watermark_resolution"] == "auto":
+                options.pop("watermark_resolution")
+            if not options["file_watermark"]:
+                # Permission to download a marked derivative never grants an original.
+                conn.execute("UPDATE share_links SET can_download=0 WHERE id=?", (share_id,))
+                options["permission_revision"] = secrets.token_hex(16)
         for key in ("layout", "sort"):
             if key in fields:
                 options[key] = fields[key]

@@ -10,6 +10,7 @@ from app.services.project_colors import CURRENT_PALETTE, FAMILIES
 
 class ProjectFileFilters(BaseModel):
     status_is_empty: bool = False
+    max_rating: int | None = Field(default=None, ge=0, le=5)
     color_family: str = Field(default="", max_length=20)
     file_extensions: str = Field(default="", max_length=200)
     min_size_mib: float | None = Field(default=None, ge=0, le=2**32, allow_inf_nan=False)
@@ -62,6 +63,9 @@ class ProjectFileFilters(BaseModel):
         return bounds
 
     def apply(self, clauses: list[str], params: list[Any], *, external_comments_only: bool) -> None:
+        if self.max_rating is not None:
+            clauses.append("a.rating <= ?")
+            params.append(self.max_rating)
         if self.status_is_empty:
             clauses.append("a.status = ''")
         if self.color_family:

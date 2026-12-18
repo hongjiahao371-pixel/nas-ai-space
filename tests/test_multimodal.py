@@ -43,7 +43,7 @@ class MediaSearch:
 class MultimodalTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.library_path = self.root / "library"
         self.library_path.mkdir()
         self.db = Database(self.root / "source.db")
@@ -512,6 +512,37 @@ class MultimodalTests(unittest.TestCase):
         with patch('app.services.multimodal.subprocess.run',side_effect=decode):
             segments=list(service.media_inputs({**self.file,'kind':'audio','duration':90},Path(self.file['path']),self.root))
         self.assertEqual([(start,end) for _,_,start,end in segments],[(0,1),(30,31),(60,61)])
+
+    def test_project_reset_respects_shared_exclusions_and_clears_only_eligible_pages(self):
+        from app.services.workspaces import WorkspaceService
+        from app.services.index_scope import reset_project, scope_page
+        from fastapi import HTTPException
+        ws = WorkspaceService(self.db)
+        owner = self.db.create_user("indexadmin", "Admin", "fixture", "admin", [])["id"]
+        pid = ws.create_project("All", "", "#112233", owner, directory=self.library_path.resolve())["id"]
+        other = ws.create_project("Secret", "", "#112233", owner, exclude_ai=True)["id"]
+        ws.create_asset(other, self.file, None, "Hidden", owner)
+        (self.library_path / "open.pdf").write_bytes(b"%PDF")
+        scan_library(self.db, self.library, lambda *_: None, lambda: False)
+        fid = self.db.fetchone("SELECT id FROM files WHERE name='open.pdf'")["id"]
+        service = MultimodalService(self.cfg)
+        with service._state() as db:
+            for i in (self.file["id"], fid):
+                db.execute("INSERT INTO media_index VALUES (?,?,?,?,?,?,?)",(i, "old", "indexing", 9, "pages:100", "", 1))
+                db.execute("INSERT INTO retry_state VALUES (?,?,?,?)",(i, 3, 9, 1))
+        first, second = scope_page(self.db, "", False, 0, 20)["items"]
+        with self.assertRaises(HTTPException):
+            reset_project(self.db, service, other, second["revision"])
+        self.assertEqual(reset_project(self.db, service, pid, first["revision"]), 1)
+        with service._state() as db:
+            self.assertEqual(db.execute("SELECT status,points,coverage FROM media_index WHERE file_id=?", (fid,)).fetchone()[:],
+                             ("pending",0,""))
+            self.assertEqual(db.execute("SELECT file_id FROM retry_state").fetchone()[0], self.file["id"])
+        service.embed = Mock()
+        self.assertEqual(service.source_path(self.file), Path(self.file['path']))
+        with self.assertRaises(InterruptedError):
+            service.index_file(self.file)
+        service.embed.assert_not_called()
 
     def test_optional_video_audio_failure_publishes_visual_points_with_warning(self):
         service = MultimodalService(self.cfg)

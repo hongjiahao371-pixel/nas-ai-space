@@ -58,6 +58,7 @@ from app.services.recycle import RecycleBin
 from app.services.review_interchange import export_review_markers
 from app.services.review_reports import REVIEW_COLUMNS, review_pdf, review_prompt, review_report_row, review_workbook
 from app.services.search import SearchService
+from app.services.index_scope import reset_project, scope_change, scope_page
 from app.services.multimodal import MultimodalService
 from app.services.video_moments import VideoMoments
 from app.services.integration_keys import create_key, public_keys, resolve_key, allowed_request
@@ -66,9 +67,9 @@ from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
 from app.services.scanner import indexed_source_path, RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
 from app.services.share_presentation import LOGO_LIMIT, POSTER_LIMIT
-from app.services.share_presentation import normalize_share_logo, normalize_share_origin, share_qr_png
+from app.services.share_presentation import normalize_stamp_image, normalize_share_logo, normalize_share_origin, share_qr_png
 from app.services.share_settings import ShareRemoval, ShareSettingsPatch, ShareVerification
-from app.services.share_settings import change_share_settings, remove_share, share_settings, verify_share_link
+from app.services.share_settings import stamp_digest, change_share_settings, remove_share, share_settings, verify_share_link
 from app.services.share_watermarks import WatermarkResolution, active_watermark_share, cleanup_deleted_watermarks, watermark_ready, watermark_request
 from app.services.watermark_delivery import watermark_progress
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
@@ -263,6 +264,7 @@ class ProjectUpdate(ProjectFields):
 
 
 class ProjectNASUpdate(BaseModel):
+    expected_exclude_ai: bool | None = Field(default=None, strict=True)
     directory: Optional[str] = Field(default=None, max_length=4096)
     all_members: bool = False
     exclude_ai: bool = False
@@ -361,6 +363,20 @@ class BatchProxyCreate(BaseModel):
     profile: Literal["480p", "720p", "1080p"]
 
 
+class ProxyInspection(BaseModel, extra="forbid"):
+    version_ids: list[Annotated[int, Field(gt=0, le=2**63-1)]] = Field(min_length=1, max_length=500)
+    profile: Literal["720p", "1080p"]
+
+
+class ProxyBundleRequest(ProxyInspection):
+    revisions: list[Annotated[str, Field(pattern=r"^[0-9a-f]{24}$")]] = Field(min_length=1, max_length=500)
+
+
+class EditingProxySidecar(BaseModel):
+    profile: Literal["720p", "1080p"] = "720p"
+    expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{24}$")
+
+
 class EditingProxyCreate(BaseModel):
     profile: Literal["720p", "1080p"] = "720p"
 
@@ -398,12 +414,19 @@ class CommentResolve(BaseModel):
     resolved: bool = True
 
 
+StampPosition = Literal["auto", "tl", "tc", "tr", "cl", "cc", "cr", "bl", "bc", "br"]
+
+
 class BrandingImages(BaseModel):
+    stamp_image: str | None = Field(default=None, max_length=4 * ((LOGO_LIMIT + 2) // 3))
     logo: Optional[str] = Field(default=None, max_length=4 * ((LOGO_LIMIT + 2) // 3))
     poster: Optional[str] = Field(default=None, max_length=4 * ((POSTER_LIMIT + 2) // 3))
 
 
 class WorkspaceBrandingUpdate(BrandingImages):
+    stamp_text: str | None = Field(default=None, max_length=100)
+    stamp_position: StampPosition | None = None
+    stamp_scale: int | None = Field(default=None, ge=12, le=70, strict=True)
     name: str = Field(default="NAS AI Space", min_length=1, max_length=100)
     color: str = Field(default="#7c8cff", pattern=r"^#[0-9a-fA-F]{6}$")
     share_origin: str = Field(default="", max_length=512)
@@ -422,7 +445,8 @@ class ShareCreate(BaseModel):
     can_view_versions: bool = False
     watermark_text: str = Field(default="", max_length=100)
     watermark_logo: bool = False
-    watermark_position: Literal["auto", "tl", "tc", "tr", "cl", "cc", "cr", "bl", "bc", "br"] = "auto"
+    watermark_position: StampPosition = "auto"
+    stamp_digest: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
     watermark_scale: int = Field(default=55, ge=12, le=70)
     brand_name: str = Field(default="NAS AI Space", max_length=100)
     brand_logo: str = Field(default="", max_length=4 * ((LOGO_LIMIT + 2) // 3))
@@ -554,6 +578,7 @@ class AppState:
     workspaces: WorkspaceService
     productivity: ProductivityService
     media_tickets: dict[str, tuple[int, float]]
+    proxy_bundles: dict
     workspace_tickets: dict[str, tuple[str, str, str, float, bool, str, int | None, int | None, str, bool, int | None, int, str]]
 
 
@@ -616,6 +641,7 @@ async def lifespan(_: FastAPI):
     state.workspaces = WorkspaceService(state.database)
     state.media_tickets = {}
     state.workspace_tickets = {}
+    state.proxy_bundles = {}
     await state.tasks.start()
     state.watcher = LibraryWatcher(state.database, settings, state.tasks)
     await state.watcher.start()
@@ -1814,8 +1840,9 @@ def bootstrap_status() -> dict[str, bool]:
     return {"required": state.database.bootstrap_required()}
 
 
-def _workspace_branding() -> dict[str, str]:
+def _workspace_branding() -> dict[str, Any]:
     return {"name": "NAS AI Space", "color": "#7c8cff", "logo": "", "poster": "",
+            "stamp_image": "", "stamp_text": "", "stamp_position": "auto", "stamp_scale": 55,
             "share_origin": "", "internal_watermark": "", "watermark_resolution": "auto"} | state.database.get_setting("workspace_branding", {})
 
 
@@ -1826,13 +1853,14 @@ def public_branding() -> dict[str, str]:
 
 
 @app.get("/api/branding/workspace")
-def workspace_branding(principal: Auth) -> dict[str, str]:
+def workspace_branding(principal: Auth) -> dict[str, Any]:
     return _workspace_branding()
 
 
 def _brand_images(payload: BrandingImages) -> dict[str, str]:
     try:
-        return {key: normalize_share_logo(value, poster=key == "poster")
+        stamp = {} if payload.stamp_image is None else {"stamp_image": normalize_stamp_image(payload.stamp_image)}
+        return stamp | {key: normalize_share_logo(value, poster=key == "poster")
                 for key, value in (("logo", payload.logo), ("poster", payload.poster)) if value is not None}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1845,7 +1873,7 @@ def preview_brand_images(payload: BrandingImages, principal: Auth) -> dict[str, 
 
 
 @app.put("/api/branding/workspace")
-def update_workspace_branding(payload: WorkspaceBrandingUpdate, principal: Auth) -> dict[str, str]:
+def update_workspace_branding(payload: WorkspaceBrandingUpdate, principal: Auth) -> dict[str, Any]:
     _require_admin(principal)
     branding = _workspace_branding()
     try:
@@ -1856,6 +1884,11 @@ def update_workspace_branding(payload: WorkspaceBrandingUpdate, principal: Auth)
     if not name:
         raise HTTPException(status_code=400, detail="请输入品牌名称")
     branding.update(_brand_images(payload))
+    for key in ("stamp_text", "stamp_position", "stamp_scale"):
+        value = getattr(payload, key)
+        if value is not None:
+            branding[key] = value.strip() if key == "stamp_text" else value
+    branding["stamp_digest"] = stamp_digest(branding["stamp_image"])
     branding.update(name=name, color=payload.color.lower(), share_origin=origin,
                     internal_watermark=" ".join(payload.internal_watermark.split()))
     if payload.watermark_resolution is not None:
@@ -2128,6 +2161,43 @@ class ClipExportRequest(BaseModel):
     start:float=Field(ge=0)
     end:float=Field(gt=0)
 
+class IndexScopeRevision(BaseModel, extra="forbid"):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class IndexScopeChange(IndexScopeRevision):
+    project_id: int = Field(gt=0, strict=True)
+    exclude_ai: bool = Field(strict=True)
+
+
+class IndexScopeBatch(BaseModel, extra="forbid"):
+    changes: list[IndexScopeChange] = Field(min_length=1, max_length=200)
+
+
+@app.get("/api/index/projects")
+def project_index_scope(principal: Auth, q: str = Query("", max_length=120), excluded_only: bool = False,
+                        offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+    _require_admin(principal)
+    return scope_page(state.database, q.strip(), excluded_only, offset, limit)
+
+
+@app.patch("/api/index/projects")
+def update_project_index_scope(payload: IndexScopeBatch, principal: Auth):
+    _require_admin(principal)
+    scope_change(state.database, payload.changes)
+    _audit(principal, "index.projects.update", "index", "projects",
+           {"projects": {str(c.project_id): c.exclude_ai for c in payload.changes}})
+    return {"updated": len(payload.changes)}
+
+
+@app.post("/api/index/projects/{project_id}/reset", status_code=202)
+def reset_project_media_index(project_id: int, payload: IndexScopeRevision, principal: Auth):
+    _require_admin(principal)
+    count = reset_project(state.database, state.search.multimodal, project_id, payload.revision)
+    _audit(principal, "index.project.reset", "project", str(project_id), {"files": count})
+    return {"files": count}
+
+
 @app.put('/api/index/multimodal/policy')
 def set_multimodal_policy(payload:MultimodalPolicyUpdate,principal:Auth):
     _require_admin(principal)
@@ -2149,6 +2219,8 @@ def retry_multimodal(principal:Auth):
 def retry_multimodal_file(file_id:int,principal:Auth):
     _require_admin(principal)
     file=_visible_file(file_id,principal)
+    if state.database.ai_excluded(file_id):
+        raise HTTPException(409, "该素材已从 AI 索引和搜索中排除")
     if file['kind'] not in {'image','video','audio'} and not supports_pages(file):
         raise HTTPException(400,'支持图片、视频、音频、PDF（1 GB）、设计源文件（256 MB）及 Office（64 MB）')
     if not state.search.multimodal.enabled:
@@ -2844,7 +2916,9 @@ def update_project_nas(project_id: int, payload: ProjectNASUpdate, principal: Au
     ):
         raise HTTPException(status_code=409, detail="请等当前目录扫描结束后再重新关联")
     try:
-        relocated = state.workspaces.update_nas_settings(project_id, directory, payload.all_members, payload.exclude_ai)
+        relocated = state.workspaces.update_nas_settings(
+            project_id, directory, payload.all_members, payload.exclude_ai, expected_exclude_ai=payload.expected_exclude_ai,
+        )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     _audit(principal, "project.nas.update", "project", str(project_id),
@@ -3069,7 +3143,7 @@ def list_project_assets(
     min_duration: Optional[float] = Query(default=None, ge=0, le=864000),
     max_duration: Optional[float] = Query(default=None, ge=0, le=864000),
     tag: Optional[list[Annotated[str, Field(max_length=40)]]] = Query(default=None, max_length=12),
-    sort: str = Query(default="updated", pattern=r"^(updated|name)$"),
+    sort: str = Query(default="updated", pattern=r"^(updated|name|rating|rating_asc)$"),
     smart_folder_id: Optional[int] = Query(default=None, gt=0),
 ) -> dict[str, Any]:
     _project_context(project_id, principal)
@@ -3096,6 +3170,9 @@ def list_project_assets(
 def create_project_smart_folder(project_id: int, payload: ProjectSmartFolderCreate, principal: Auth) -> dict[str, Any]:
     _project_context(project_id, principal, EDIT_ROLES)
     name = payload.name.strip()
+    if (payload.filters.min_rating is not None and payload.filters.max_rating is not None
+            and payload.filters.min_rating > payload.filters.max_rating):
+        raise HTTPException(400, "最低评级不能高于最高评级")
     rules = payload.filters.model_dump(exclude=set(ProjectFileFilters.model_fields), exclude_defaults=True, exclude_none=True)
     try:
         file_filters = ProjectFileFilters.model_validate(payload.filters.model_dump()).normalized()
@@ -3435,12 +3512,13 @@ def download_editing_proxy(version_id: int, payload: EditingProxyCreate, princip
 
 
 @app.post("/api/asset-versions/{version_id}/editing-proxy/sidecar")
-def publish_editing_proxy(version_id: int, payload: EditingProxyCreate, principal: Auth):
+def publish_editing_proxy(version_id: int, payload: EditingProxySidecar, principal: Auth):
     from app.services import editing_proxy
     _require_admin(principal)
     _editing_proxy_source(version_id, principal, edit=True)
     try:
-        result = editing_proxy.publish_sidecar(state.database, settings, version_id, payload.profile, principal.get("user_id"))
+        result = editing_proxy.publish_sidecar(state.database, settings, version_id, payload.profile,
+                                                principal.get("user_id"), payload.expected_revision)
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except (ValueError, OSError) as exc:
@@ -4224,8 +4302,14 @@ async def _create_share_link(project_id: int, payload: ShareCreate, principal: d
         origin = normalize_share_origin(payload.share_origin) if payload.share_origin else branding["share_origin"]
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.stamp_digest:
+        if not payload.file_watermark or payload.watermark_logo:
+            raise HTTPException(422, "独立图片仅用于文件水印，不能与品牌标识同时使用")
+        if payload.stamp_digest != stamp_digest(branding["stamp_image"]):
+            raise HTTPException(409, "工作台水印图已变化，请刷新后重新确认")
+        options["stamp_image"] = branding["stamp_image"]
     if payload.file_watermark:
-        if not payload.watermark_text.strip() and not payload.watermark_logo:
+        if not payload.watermark_text.strip() and not payload.watermark_logo and not payload.stamp_digest:
             raise HTTPException(status_code=400, detail="启用文件水印时请输入文字或选择品牌标识")
         options["file_watermark"] = True
         resolution = payload.watermark_resolution or branding["watermark_resolution"]
@@ -4381,6 +4465,26 @@ async def _share_request(request: Request, model):
         raise HTTPException(422, "请核对分享设置及必填项") from None
 
 
+@app.get("/api/shares/{share_id}/ratings")
+def get_share_ratings(share_id: int, principal: Auth, minimum: int = Query(0, ge=0, le=5),
+                      maximum: int = Query(5, ge=0, le=5), offset: int = Query(0, ge=0),
+                      limit: int = Query(20, ge=1, le=100), export: bool = False):
+    share = _managed_share(share_id, principal, require_active=False)
+    if minimum > maximum:
+        raise HTTPException(422, "最低评级不能高于最高评级")
+    result = state.workspaces.share_ratings(share["project_id"], share_id, minimum, maximum,
+                                           50000 if export else limit, 0 if export else offset)
+    if not export:
+        return result
+    if result["total"] > len(result["items"]):
+        raise HTTPException(413, "选片超过五万条，请按评级分别导出")
+    from app.services.review_reports import selection_workbook
+    return Response(selection_workbook(share["name"], result["items"]),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="selection-{share_id}.xlsx"',
+                             "Cache-Control": "no-store"})
+
+
 @app.get("/api/shares/{share_id}/settings")
 def read_share_settings(share_id: int, principal: Auth) -> dict[str, Any]:
     started = datetime.now(timezone.utc)
@@ -4421,11 +4525,12 @@ async def edit_share_settings(share_id: int, request: Request, principal: Auth, 
     result["authorized_expires_in_ms"] = share_expires_in_ms(share["expires_at"], started)
     result.update(watermark_reprocessing=False, cloud_reprocessing=False)
     if changing and result["active"]:
-        try:
-            await _submit_watermark_batch(share_id, principal)
-            result["watermark_reprocessing"] = True
-        except Exception:
-            result["watermark_task_failed"] = True
+        if result["file_watermark"]:
+            try:
+                await _submit_watermark_batch(share_id, principal)
+                result["watermark_reprocessing"] = True
+            except Exception:
+                result["watermark_task_failed"] = True
         if revision:
             background.add_task(state.tasks.share_cloud_cache.purge, share_id)
             try:
@@ -4947,8 +5052,64 @@ async def prepare_comment_video(ticket: str, retry: bool = False, audio_only: bo
     return {"status": "processing"}
 
 
+def _inspect_proxies(project_id, payload, uid, admin=False):
+    from app.services import proxy_bundle
+    try:
+        items = proxy_bundle.inspect_batch(state.database, settings, project_id, payload.version_ids,
+                                           payload.profile, uid, admin)
+    except PermissionError as exc:
+        raise HTTPException(403, "项目权限已变更") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if isinstance(payload, ProxyBundleRequest) and [r.get("revision") for r in items] != payload.revisions:
+        raise HTTPException(409, "剪辑代理已过期或尚未就绪，请重新检查")
+    return items
+
+
+@app.post("/api/projects/{project_id}/assets/proxies/inspect")
+def inspect_project_proxies(project_id: int, payload: ProxyInspection, principal: Auth):
+    _project_context(project_id, principal, EDIT_ROLES)
+    return {"items": _inspect_proxies(project_id, payload, principal.get("user_id"), _is_admin(principal))}
+
+
+@app.post("/api/projects/{project_id}/assets/proxies/download")
+def prepare_proxy_bundle(project_id: int, payload: ProxyBundleRequest, principal: Auth):
+    _project_context(project_id, principal, EDIT_ROLES)
+    uid = principal.get("user_id")
+    _inspect_proxies(project_id, payload, uid)
+    ticket = "bundle." + secrets.token_urlsafe(32)
+    with WORKSPACE_TICKETS_LOCK:
+        now = time.monotonic()
+        state.proxy_bundles = {k: v for k, v in state.proxy_bundles.items() if v[0] > now}
+        if len(state.proxy_bundles) >= 64:
+            raise HTTPException(429, "下载请求过多，请稍后重试")
+        state.proxy_bundles[ticket] = (now + 90, project_id, payload, uid)
+    _audit(principal, "project.proxy_bundle", "project", str(project_id),
+           {"count": len(payload.version_ids), "profile": payload.profile})
+    return {"url": "/api/workspace-media/" + ticket}
+
+
+def _stream_editing_bundle(ticket):
+    from fastapi.responses import StreamingResponse
+    from app.services import proxy_bundle
+    with WORKSPACE_TICKETS_LOCK:
+        entry = state.proxy_bundles.pop(ticket, None)
+    if not entry or entry[0] <= time.monotonic():
+        raise HTTPException(404, "下载链接已失效，请重新获取")
+    _, project_id, payload, uid = entry
+    _inspect_proxies(project_id, payload, uid)
+    revisions = dict(zip(payload.version_ids, payload.revisions, strict=True))
+    return StreamingResponse(proxy_bundle.stream(state.database, settings, project_id, revisions, payload.profile, uid),
+                             media_type="application/zip", headers={
+                                 "Content-Disposition": f'attachment; filename="editing-proxies-{payload.profile}.zip"',
+                                 "Cache-Control": "private, no-store",
+                             })
+
+
 @app.get("/api/workspace-media/{ticket}")
 def workspace_media(ticket: str, local: bool = False, comment_preview: bool = False, page: int = 1) -> Response:
+    if ticket.startswith("bundle."):
+        return _stream_editing_bundle(ticket)
     entry, share = _workspace_media_entry(ticket)
     path, mime_type, filename, _, download = entry[:5]
     object_key = entry[8] if len(entry) > 8 else ""

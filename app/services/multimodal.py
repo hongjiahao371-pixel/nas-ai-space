@@ -205,6 +205,23 @@ class MultimodalService:
             return 'low_swap'
         return ''
 
+    def reset_checkpoints(self, ids: list[int]) -> int:
+        # The caller holds maintenance_lock. Reset page progress too, unlike a retry.
+        with self._state() as db:
+            db.executemany("""UPDATE media_index SET status='pending',points=0,coverage='',error='',updated_at=0
+                              WHERE file_id=?""", ((fid,) for fid in ids))
+            db.executemany("DELETE FROM retry_state WHERE file_id=?", ((fid,) for fid in ids))
+            db.executemany("DELETE FROM media_warnings WHERE file_id=?", ((fid,) for fid in ids))
+        return len(ids)
+
+    def _check_project_scope(self, fid):
+        # The worker may have queued this file before a manager edited a project.
+        with sqlite3.connect(f"file:{self.settings.database_path}?mode=ro", uri=True) as source:
+            if source.execute("SELECT 1 FROM project_nas_settings WHERE exclude_ai=1 LIMIT 1").fetchone() and source.execute(
+                "SELECT 1 FROM excluded_project_files WHERE file_id=? LIMIT 1", (fid,)
+            ).fetchone():
+                raise InterruptedError("项目已从 AI 索引排除")
+
     def retry(self, file_ids: list[int] | None = None) -> int:
         with self._state() as db:
             ids = file_ids if file_ids is not None else [r[0] for r in db.execute("SELECT file_id FROM media_index WHERE status='error'")]
@@ -332,6 +349,10 @@ class MultimodalService:
     def source_path(self, file: dict) -> Path:
         return indexed_source_path(self.settings, file)
 
+    def _index_source_path(self, file: dict) -> Path:
+        self._check_project_scope(file["id"])
+        return self.source_path(file)
+
     @staticmethod
     def image_input(path: Path) -> dict:
         from app.services.extractors import _convert_image
@@ -453,6 +474,7 @@ class MultimodalService:
                     frame = Path(tmp) / "page.jpg"
                     frame.unlink(missing_ok=True)
                     render_page(pdf, page, frame)
+                    self._check_project_scope(fid)
                     vector = self.embed(self.image_input(frame))
                     label = f"文档 · 第 {page} 页"
                     payload = {"file_id": fid, "library_id": int(file["library_id"]), "kind": "document",
@@ -463,13 +485,13 @@ class MultimodalService:
                                     "vector": vector, "payload": payload})
             finally:
                 if pending:
-                    self.source_path(file)
+                    self._index_source_path(file)
                     self._http.put(url + "?wait=true", json={"points": pending}, timeout=60).raise_for_status()
                     done += len(pending)
                     checkpoint()
         if done < limit:
             return 0
-        self.source_path(file)
+        self._index_source_path(file)
         self._http.post(url + "/delete?wait=true", json={"filter": {
             "must": current[:1], "must_not": current[1:]}}, timeout=60).raise_for_status()
         with self._state() as db:
@@ -483,7 +505,7 @@ class MultimodalService:
         return done
 
     def _index_file(self, file: dict):
-        path = self.source_path(file)
+        path = self._index_source_path(file)
         signature = self.signature(file)
         if file["kind"] == "document":
             return self._document_batch(file, path, signature)
@@ -500,6 +522,7 @@ class MultimodalService:
                 if self.wait_reason():
                     raise InterruptedError('索引让出交互或维护窗口')
                 try:
+                    self._check_project_scope(file["id"])
                     vector = self.embed(content)
                 except (httpx.HTTPError, ValueError):
                     if file['kind'] != 'video' or label != '视频音轨':
@@ -517,7 +540,7 @@ class MultimodalService:
                                "vector": vector, "payload": payload})
         if not points:
             raise ValueError("未提取到可索引的素材内容")
-        self.source_path(file)  # A file that changed during inference must not be published.
+        self._index_source_path(file)  # A file that changed during inference must not be published.
         self.vectors._ensure_collection(DIMENSION)
         url = f"{self.settings.qdrant_url}/collections/{self.settings.multimodal_collection}/points"
         response = self._http.put(url + "?wait=true", json={"points": points}, timeout=60)
@@ -565,6 +588,7 @@ class MultimodalService:
                 with self._state() as db:
                     db.execute('DELETE FROM media_index WHERE file_id=?',(file_id,))
                     db.execute('DELETE FROM retry_state WHERE file_id=?',(file_id,))
+                    db.execute('DELETE FROM media_warnings WHERE file_id=?',(file_id,))
         if policy['library_id'] is not None:
             files=[f for f in files if int(f['library_id'])==int(policy['library_id'])]
         if policy['kind']:

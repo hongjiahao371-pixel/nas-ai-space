@@ -255,6 +255,11 @@ function closeModal(modal) {
   if (modal.id === 'imageSearchModal') clearVisualInput();
   if (modal.id === 'projectModal' || modal.id === 'projectNasModal') hideNasPicker();
   if (modal.id === 'projectModal') projectCreateSession++;
+  if (modal.id === 'indexProjectsModal') {
+    scopeView = null;
+    $('#indexScopeList').replaceChildren();
+    $('#indexScopeFilter').reset();
+  }
   if (modal.id === 'reviewPrintModal') {
     document.documentElement.classList.remove('printing-review');
     $('#reviewPrintSheet').replaceChildren();
@@ -1839,6 +1844,13 @@ function renderBrandPreview() {
   const showLogin = Boolean(logo || poster || name !== 'NAS AI Space');
   $('.login-brand', brandPreview).hidden = !showLogin;
   $('[data-brand-default]', brandPreview).hidden = showLogin;
+  const sample = $('.stamp-sample', brandForm);
+  const position = fields.stamp_position.value === 'auto' ? 'br' : fields.stamp_position.value;
+  const alignment = {t:'start', l:'start', c:'center', b:'end', r:'end'};
+  sample.style.placeItems = alignment[position[0]] + ' ' + alignment[position[1]];
+  $('span', sample).style.width = Math.max(12, Math.min(70, Number(fields.stamp_scale.value))) + '%';
+  $('b', sample).textContent = fields.stamp_text.value;
+  showBrandImage($('img', sample), brandDraft.images.stamp_image);
   const status = $('#brandPreviewStatus');
   const errors = Object.values(brandDraft.errors).filter(Boolean).join(' · ');
   status.textContent = errors || (brandDraft.pending.size ? '正在生成预览…' : '');
@@ -1847,8 +1859,8 @@ function renderBrandPreview() {
   $('button.primary', brandForm).disabled = brandDraft.saving || !status.hidden;
 }
 
-for (const key of ['name', 'color']) brandForm.elements[key].addEventListener('input', renderBrandPreview);
-for (const key of ['logo', 'poster']) {
+for (const key of ['name', 'color','stamp_text','stamp_position','stamp_scale']) brandForm.elements[key].addEventListener('input', renderBrandPreview);
+for (const key of ['logo', 'poster', 'stamp_image']) {
   const input = brandForm.elements[key];
   const remove = brandForm.elements[`remove_${key}`];
   remove.addEventListener('change', () => {
@@ -1898,10 +1910,11 @@ async function openWorkspaceBranding() {
     const brand = await api('/api/branding/workspace');
     const form = $('#workspaceBrandingForm');
     form.reset();
-    for (const key of ['name', 'color', 'share_origin', 'internal_watermark', 'watermark_resolution']) form.elements[key].value = brand[key];
+    for (const key of ['name', 'color', 'share_origin', 'internal_watermark', 'watermark_resolution', 'stamp_text', 'stamp_position']) form.elements[key].value = brand[key];
     updateBrandingAccessAddress();
-    brandDraft = {original: brand, images: {logo: brand.logo, poster: brand.poster}, pending: new Set(), errors: {}, uploads: {}};
-    for (const key of ['logo', 'poster']) form.elements[`remove_${key}`].disabled = !brand[key];
+    form.elements.stamp_scale.value = brand.stamp_scale ?? 55;
+    brandDraft = {original: brand, images: {stamp_image: brand.stamp_image, logo: brand.logo, poster: brand.poster}, pending: new Set(), errors: {}, uploads: {}};
+    for (const key of ['logo', 'poster', 'stamp_image']) form.elements[`remove_${key}`].disabled = !brand[key];
     renderBrandPreview();
     openModal($('#workspaceBrandingModal'));
     form.closest('.modal-card').scrollTop = 0;
@@ -1931,12 +1944,12 @@ $('#workspaceBrandingForm').addEventListener('submit', async event => {
   const button = $('button.primary', form);
   const draft = brandDraft;
   if (!draft || button.disabled) return;
-  const payload = {...draft.uploads};
-  for (const key of ['name', 'color', 'share_origin', 'internal_watermark', 'watermark_resolution']) payload[key] = fields[key].value.trim();
+  const payload = {...draft.uploads, stamp_scale: Number(fields.stamp_scale.value)};
+  for (const key of ['name', 'color', 'share_origin', 'internal_watermark', 'watermark_resolution', 'stamp_text', 'stamp_position']) payload[key] = fields[key].value.trim();
   draft.saving = true;
   button.disabled = true;
   try {
-    for (const key of ['logo', 'poster']) {
+    for (const key of ['logo', 'poster', 'stamp_image']) {
       if (fields[`remove_${key}`].checked) payload[key] = '';
     }
     state.branding = await api('/api/branding/workspace', {method: 'PUT', body: JSON.stringify(payload)});
@@ -3333,6 +3346,7 @@ projectNasForm.addEventListener('submit', async event => {
     })) return;
     const data = await api(`/api/projects/${project}/nas`, {method:'PUT', body:JSON.stringify({
       directory:fields.directory.value, all_members:fields.all_members.checked, exclude_ai:fields.exclude_ai.checked,
+      expected_exclude_ai:Boolean(state.projectDetails.nas.exclude_ai),
     })});
     closeModal($('#projectNasModal'));
     await loadProjectWorkspace(project);
@@ -3781,6 +3795,10 @@ function readProjectAssetFilters() {
     return null;
   }
   const values = Object.fromEntries(new FormData(form));
+  if (values.min_rating && values.max_rating && Number(values.min_rating) > Number(values.max_rating)) {
+    toast('最低评级不能高于最高评级', true);
+    return null;
+  }
   if (values.min_duration !== '' && values.max_duration !== '' && Number(values.min_duration) > Number(values.max_duration)) {
     toast('最短时长不能超过最长时长', true);
     return null;
@@ -4542,6 +4560,35 @@ const refreshDeliveryOrigin = window.NASAccessAddress.bind(verifyDeliveryForm);
 deliverySettingsForm.elements.watermark_position.replaceChildren(
   ...Array.from($('#shareForm [name=watermark_position]').options, option => option.cloneNode(true)));
 
+brandForm.elements.stamp_position.replaceChildren(
+  ...Array.from(deliverySettingsForm.elements.watermark_position.options, option => option.cloneNode(true)));
+deliverySettingsForm.elements.watermark_resolution.replaceChildren(
+  ...Array.from(brandForm.elements.watermark_resolution.options, option => option.cloneNode(true)));
+
+function hasStampTemplate() {
+  return Boolean(state.branding?.stamp_text || state.branding?.stamp_digest);
+}
+
+function applyStampTemplate(form) {
+  const brand = state.branding;
+  const fields = form.elements;
+  fields.watermark_text.value = brand.stamp_text || '';
+  fields.watermark_scale.value = brand.stamp_scale;
+  fields.watermark_position.value = brand.stamp_position;
+  fields.watermark_resolution.value = brand.watermark_resolution;
+  fields.file_watermark.checked = true;
+  if (form === deliverySettingsForm) {
+    fields.watermark_graphic.value = brand.stamp_digest ? 'workspace' : 'none';
+    updateDeliveryStamp();
+  } else {
+    fields.use_stamp_image.checked = Boolean(brand.stamp_digest);
+    fields.watermark_logo.checked = false;
+    updateShareOptions();
+  }
+}
+$('#deliveryApplyTemplate').onclick = () => applyStampTemplate(deliverySettingsForm);
+$('#shareApplyTemplate').onclick = () => applyStampTemplate($('#shareForm'));
+
 function resetVerifiedLink() {
   if (deliveryEdit) deliveryEdit.verifying = null;
   clearShareResult($('#deliveryVerified'));
@@ -4549,7 +4596,51 @@ function resetVerifiedLink() {
   $('button', verifyDeliveryForm).disabled = false;
 }
 
+function selectionUrl(edit) {
+  const [minimum, maximum] = $('#selectionRating').value.split('-');
+  return '/api/shares/' + edit.id + '/ratings?' + new URLSearchParams({minimum, maximum});
+}
+async function loadSelections(offset=0) {
+  const edit = deliveryEdit;
+  if (!edit?.item) return;
+  const request = edit.selectionRequest = Symbol();
+  const list = $('#selectionRows'), info = $('#selectionInfo');
+  list.replaceChildren();
+  info.textContent = '读取中…';
+  $('#exportSelections').disabled = $('#selectionPrev').disabled = $('#selectionNext').disabled = true;
+  try {
+    const result = await api(selectionUrl(edit) + '&limit=20&offset=' + offset);
+    if (deliveryEdit !== edit || request !== edit.selectionRequest) return;
+    edit.offset = offset;
+    list.innerHTML = result.items.map(row => '<div><span><b>' + esc(row.title) +
+      '</b><small>#' + row.id + ' · ' + esc(fmtTime(row.updated_at)) + '</small></span><span>' +
+      (row.rating ? row.rating + ' 星' : '已清除') + '<small>项目 ' +
+      (row.project_rating ? row.project_rating + ' 星' : '未评级') + '</small></span></div>').join('');
+    list.scrollTop = 0;
+    $('#selectionPrev').disabled = !offset;
+    $('#selectionNext').disabled = offset + result.items.length >= result.total;
+    $('#exportSelections').disabled = !result.total;
+    info.textContent = result.total ? (offset+1) + '–' + (offset+result.items.length) + ' / ' + result.total + ' 项' : '没有符合条件的评级';
+  } catch(error) {
+    if (deliveryEdit === edit && request === edit.selectionRequest) info.textContent = error.message;
+  }
+}
+$('#toggleSelections').onclick = () => {
+  const panel = $('#deliverySelections');
+  panel.hidden = !panel.hidden;
+  $('#toggleSelections').setAttribute('aria-expanded', String(!panel.hidden));
+  if (!panel.hidden) loadSelections();
+};
+$('#selectionRating').onchange = $('#refreshSelections').onclick = () => loadSelections();
+$('#selectionPrev').onclick = () => loadSelections(Math.max(0, deliveryEdit.offset - 20));
+$('#selectionNext').onclick = () => loadSelections(deliveryEdit.offset + 20);
+$('#exportSelections').onclick = () => downloadAuthenticated(selectionUrl(deliveryEdit) + '&export=true', '客户选片-' + deliveryEdit.id + '.xlsx');
+
 function resetDeliverySettings() {
+  $('#toggleSelections').hidden = $('#deliverySelections').hidden = true;
+  $('#toggleSelections').setAttribute('aria-expanded','false');
+  $('#selectionRows').replaceChildren();
+  $('#selectionRating').selectedIndex = 0;
   deliveryEdit?.stopExpiry?.();
   deliveryEdit = null;
   stopDeliveryProgress($('#settingsWatermarkProgress'));
@@ -4562,7 +4653,7 @@ function resetDeliverySettings() {
   $('#deliveryOriginWarning').hidden = true;
   deliverySettingsForm.reset();
   deliverySettingsForm.hidden = true;
-  $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+  $('button.primary', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
 }
 
 const deliveryFieldNames = {description: '描述', status: '流程状态', rating: '评级', tags: '项目标签', metadata: '文件信息'};
@@ -4640,15 +4731,28 @@ function renderDeliverySettings(item, deadline) {
   }
   $('#deliverySettingsStatus').textContent = item.watermark_task_failed || item.cloud_task_failed
     ? '设置已保存，有任务未能启动，请检查水印进度和云缓存。' : '';
+  $('#toggleSelections').hidden = false;
   deliverySettingsForm.hidden = false;
   renderDeliveryRights(item);
   for (const key of ['name', 'layout', 'sort', 'watermark_text', 'watermark_position']) {
     deliverySettingsForm.elements[key].value = item[key] || '';
   }
   const stamp = item.active && item.file_watermark;
-  $('#deliveryStampFields').hidden = !stamp;
-  $('#deliveryStampHint').textContent = (item.watermark_logo ? '沿用原标识。' : '需保留水印文字。') + '修改后将重新生成副本。';
-  deliverySettingsForm.elements.watermark_text.required = stamp && !item.watermark_logo;
+  const controls = deliverySettingsForm.elements;
+  $('#deliveryStampSwitch').hidden = !item.active;
+  controls.file_watermark.checked = stamp;
+  controls.watermark_scale.value = item.watermark_scale;
+  controls.watermark_resolution.value = item.watermark_resolution;
+  const graphic = controls.watermark_graphic;
+  graphic.replaceChildren(new Option('仅文字', 'none'));
+  if (item.has_brand_logo) graphic.add(new Option('链接品牌标识', 'brand'));
+  if (item.stamp_digest) graphic.add(new Option('保留已用水印图', 'keep'));
+  if (state.branding?.stamp_digest) graphic.add(new Option('当前工作台水印图', 'workspace'));
+  graphic.value = item.stamp_digest ? 'keep' : item.watermark_logo ? 'brand' : 'none';
+  $('#deliveryApplyTemplate').hidden = !hasStampTemplate();
+  $('#deliveryTemplateInfo').textContent = item.stamp_digest && item.stamp_digest !== state.branding?.stamp_digest
+    ? '链接保留旧水印图，套用模板可更新。' : '';
+  updateDeliveryStamp();
   if (stamp) showWatermarkProgress($('#settingsWatermarkProgress'), item.id);
   $('#removeDelivery').hidden = item.enabled;
   verifyDeliveryForm.elements.share_origin.value = state.branding?.share_origin || location.origin;
@@ -4662,6 +4766,20 @@ function renderDeliverySettings(item, deadline) {
   };
   edit.stopExpiry = watchShareExpiry(deadline, edit.expire);
 }
+
+function updateDeliveryStamp() {
+  const fields = deliverySettingsForm.elements;
+  const enabled = fields.file_watermark.checked;
+  $('#deliveryStampFields').hidden = !enabled;
+  for (const control of $$('input,select', $('#deliveryStampFields'))) control.disabled = !enabled;
+  fields.watermark_text.required = enabled && fields.watermark_graphic.value === 'none';
+  $('#deliveryStampHint').textContent = '保存样式会重新生成文件副本。原链接地址不变。';
+  $('#deliveryDownloadHint').textContent = enabled ? '访客只能取得带水印的素材副本。' :
+    (deliveryEdit?.item?.file_watermark ? '停止保护后会同时关闭下载，访客可看到未加印预览。' : '关闭下载后，直接播放的视频仍可能使用原文件。');
+  $('#deliveryDownloadLabel').textContent = enabled ? '允许下载带水印副本' : '允许下载原文件';
+}
+deliverySettingsForm.elements.file_watermark.onchange = updateDeliveryStamp;
+deliverySettingsForm.elements.watermark_graphic.onchange = updateDeliveryStamp;
 
 function deliveryEditError(error) {
   $('#deliverySettingsStatus').textContent = error.message;
@@ -4690,38 +4808,59 @@ deliverySettingsForm.onsubmit = async event => {
   if (!edit?.item || edit.busy) return;
   const item = edit.item, patch = {revision: item.revision};
   const keys = ['name', 'layout', 'sort'];
-  if (item.active && item.file_watermark) keys.push('watermark_text', 'watermark_position');
+  const controls = deliverySettingsForm.elements;
+  const removing = item.active && item.file_watermark && !controls.file_watermark.checked;
+  if (removing) {
+    patch.file_watermark = false;
+    patch.confirm_unprotected = true;
+  } else if (item.active && controls.file_watermark.checked) {
+    if (!item.file_watermark) patch.file_watermark = true;
+    keys.push('watermark_text', 'watermark_position', 'watermark_resolution');
+    if (Number(controls.watermark_scale.value) !== item.watermark_scale)
+      patch.watermark_scale = Number(controls.watermark_scale.value);
+    const choice = controls.watermark_graphic.value;
+    if (choice !== (item.stamp_digest ? 'keep' : item.watermark_logo ? 'brand' : 'none')) {
+      patch.watermark_graphic = choice;
+      if (choice === 'workspace') patch.stamp_digest = state.branding.stamp_digest;
+    }
+  }
   for (const key of keys) {
     const value = deliverySettingsForm.elements[key].value.trim();
     if (value !== item[key]) patch[key] = value;
   }
   const rightsChanges = deliveryRightsChanges(item, patch);
   if (Object.keys(patch).length === 1) return toast('设置没有变化');
+  if (removing && Object.keys(patch).length !== 3) return toast('请单独保存关闭文件水印的操作', true);
   if (rightsChanges.length && !await confirmDialog({
     title: '更新这条链接的访客权限？', confirmText: '确认更改',
     body: rightsChanges.join('，') + '。原链接继续有效，访客需刷新页面。已取得的内容无法收回。'
       + (item.cloud_quality ? '已签发的云端播放地址最多还能使用 5 分钟。' : ''),
   })) return;
   if (edit !== deliveryEdit) return;
-  if (('watermark_text' in patch || 'watermark_position' in patch) && !await confirmDialog({
+  if (removing && !await confirmDialog({
+    title: '允许查看未加水印的内容？', danger: true, confirmText: '停止保护并关闭下载',
+    body: '原链接将显示无水印预览，部分格式可能直接使用原件。系统会同时关闭下载。已取得的文件无法收回。'
+      + (item.cloud_quality ? '云缓存会重新生成。' : ''),
+  })) return;
+  if (!removing && Object.keys(patch).some(k => k.includes('watermark')) && !await confirmDialog({
     title: '重新生成文件水印？', confirmText: '保存并重新生成',
     body: '原链接继续使用。新副本就绪前，访客暂时无法预览对应文件。已下载的文件无法收回。'
       + (item.cloud_quality ? '云缓存也会重建，已签发的云端地址最多还能使用 5 分钟。' : ''),
   })) return;
   if (edit !== deliveryEdit) return;
-  edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
+  edit.busy = $('button.primary', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
   try {
     const sentAt = performance.now();
     const updated = await api('/api/shares/' + item.id + '/settings', {method: 'PATCH', body: JSON.stringify(patch)});
     if (deliveryEdit === edit) {
       renderDeliverySettings(updated, Math.min(edit.deadline, deliveryDeadline(updated, sentAt)));
-      toast(rightsChanges.length ? '权限已更新，请通知访客刷新原链接' : '已保存，原链接和访问权限不变');
+      toast(removing ? '文件水印与下载已关闭' : rightsChanges.length ? '权限已更新，请通知访客刷新原链接' : '已保存，原链接和访问权限不变');
     }
     await loadDeliveries();
   } catch (error) {
     if (deliveryEdit === edit) deliveryEditError(error);
   } finally {
-    if (deliveryEdit === edit) edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+    if (deliveryEdit === edit) edit.busy = $('button.primary', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
   }
 };
 
@@ -4731,7 +4870,7 @@ $('#removeDelivery').onclick = async () => {
     title: '永久删除已关闭的链接？', confirmText: '永久删除', danger: true,
     body: '删除「' + edit.item.name + '」后无法重新启用。项目素材和审阅意见将保留。',
   }) || deliveryEdit !== edit) return;
-  edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
+  edit.busy = $('button.primary', deliverySettingsForm).disabled = $('#removeDelivery').disabled = true;
   try {
     await api('/api/shares/' + edit.id, {method: 'DELETE', body: JSON.stringify({confirm: true, revision: edit.item.revision})});
     if (deliveryEdit === edit) closeModal($('#deliverySettingsModal'));
@@ -4740,7 +4879,7 @@ $('#removeDelivery').onclick = async () => {
   } catch (error) {
     if (deliveryEdit === edit) deliveryEditError(error);
   } finally {
-    if (deliveryEdit === edit) edit.busy = $('button', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
+    if (deliveryEdit === edit) edit.busy = $('button.primary', deliverySettingsForm).disabled = $('#removeDelivery').disabled = false;
   }
 };
 
@@ -6621,7 +6760,9 @@ function updateShareOptions() {
   const limited = fields.file_watermark.checked && resolution === '480p';
   fields.cloud_quality.querySelector('[value="720p"]').disabled = limited;
   if (limited && fields.cloud_quality.value === '720p') fields.cloud_quality.value = '480p';
-  fields.watermark_text.required = fields.file_watermark.checked && !fields.watermark_logo.checked;
+  fields.use_stamp_image.disabled = !fields.file_watermark.checked;
+  if (!fields.file_watermark.checked) fields.use_stamp_image.checked = false;
+  fields.watermark_text.required = fields.file_watermark.checked && !fields.watermark_logo.checked && !fields.use_stamp_image.checked;
   $('#shareDownloadLabel').textContent = fields.file_watermark.checked ? '允许下载带水印副本' : '允许下载原文件';
   $('#sharePlaybackHint').hidden = fields.file_watermark.checked || fields.can_download.checked;
 }
@@ -6687,6 +6828,9 @@ async function openShareCreator(assetId = '', scope = '') {
     updateShareAccessAddress();
     fields.brand_name.value = state.branding?.name || 'NAS AI Space';
     fields.brand_color.value = state.branding?.color || '#7c8cff';
+    $('#shareTemplatePanel').hidden = !hasStampTemplate();
+    $('#shareStampImage').hidden = !state.branding?.stamp_digest;
+    showBrandImage($('#shareStampImage img'), state.branding?.stamp_image);
     $('#useWorkspaceShareLogo').hidden = !state.branding?.logo;
     fields.version_mode.value = assetId ? 'locked' : 'current';
     $('#shareSelectedSummary').textContent = `已选 ${fmtCount(state.shareSelection.length)} 项素材`;
@@ -9628,6 +9772,84 @@ window.addEventListener('keydown', event => {
 });
 
 let proxySelection = null;
+function setupBatchDownload(panel, snapshot, items, profile) {
+  const cells = new Map();
+  const rows = panel.querySelectorAll('li');
+  items.forEach((item, i) => {
+    if (['queued', 'existing', 'ready'].includes(item.status)) cells.set(item.version_id, rows[i].lastElementChild);
+  });
+  if (!cells.size) return;
+  const alive = () => snapshot === proxySelection && state.currentProjectId === snapshot.project &&
+    $('#batchProxyModal').classList.contains('open');
+  const endpoint = `/api/projects/${snapshot.project}/assets/proxies`;
+  panel.insertAdjacentHTML('beforeend', `<p class="hint" id="batchProxyProgress"></p>
+    <div class="batch-download"><button class="secondary" id="checkBatchProxies">刷新进度</button>
+      <button class="primary" id="downloadBatchProxies" disabled>打包下载</button>
+      <button class="secondary" id="writeBatchProxies" hidden>写入原片旁</button></div>`);
+  const refresh = $('#checkBatchProxies'), download = $('#downloadBatchProxies');
+  const write = $('#writeBatchProxies'), progress = $('#batchProxyProgress');
+  let ready = [], writable = [];
+  function busy(value) {
+    refresh.disabled = write.disabled = value;
+    download.disabled = value || !ready.length;
+  }
+  refresh.onclick = async () => {
+    busy(true);
+    ready = []; writable = []; write.hidden = true;
+    progress.textContent = '正在核对版本和代理文件…';
+    download.textContent = '打包下载';
+    try {
+      const data = await api(endpoint + '/inspect', {method:'POST',
+        body:JSON.stringify({profile, version_ids:[...cells.keys()]})});
+      if (!alive()) return;
+      for (const item of data.items) {
+        cells.get(item.version_id).textContent = {ready:'已就绪', pending:'尚未就绪', unavailable:'不可用'}[item.status];
+      }
+      ready = data.items.filter(item => item.status === 'ready');
+      writable = ready.filter(item => item.writable);
+      progress.textContent = `已就绪 ${ready.length} / ${cells.size}，仅打包就绪的版本。按素材分目录，附匹配清单。`;
+      if (ready.length) download.textContent = `下载 ${ready.length} 项 · ${fmtBytes(ready.reduce((sum, item) => sum + item.size, 0))}`;
+      write.hidden = !writable.length;
+      write.textContent = `写入原片旁（${writable.length}）`;
+    } catch (error) {
+      progress.textContent = error.message;
+    } finally { busy(false); }
+  };
+  download.onclick = async () => {
+    busy(true);
+    try {
+      const result = await api(endpoint + '/download', {method:'POST', body:JSON.stringify({
+        profile, version_ids:ready.map(r => r.version_id), revisions:ready.map(r => r.revision),
+      })});
+      if (!alive()) return;
+      const link = document.createElement('a');
+      link.href = result.url; link.download = ''; link.click();
+    } catch (error) { progress.textContent = error.message; }
+    finally { busy(false); }
+  };
+  write.onclick = async () => {
+    busy(true);
+    try {
+      if (!await confirmDialog({title:'写入原片目录？', confirmText:'确认写入',
+        body:`将在 ${writable.length} 个可写原片旁的 .nasAIProxy 目录中保存 ${profile} 代理及清单，不覆盖冲突文件。关闭窗口将停止后续写入。`})) return;
+      let done = 0, failed = 0;
+      for (const item of writable) {
+        if (!alive()) return;
+        progress.textContent = `正在写入 ${done + failed + 1} / ${writable.length}`;
+        const cell = cells.get(item.version_id);
+        try {
+          const result = await api(`/api/asset-versions/${item.version_id}/editing-proxy/sidecar`,
+            {method:'POST', body:JSON.stringify({profile, expected_revision:item.revision})});
+          cell.textContent = '已写入 ' + result.relative_path;
+          done++;
+        } catch (error) { cell.textContent = error.message; failed++; }
+      }
+      progress.textContent = `写入成功 ${done} 项，失败 ${failed} 项`;
+    } finally { busy(false); }
+  };
+  refresh.click();
+}
+
 function explainBatchProxy() {
   const form = $('#batchProxyForm');
   const editing = form.elements.purpose.value === 'editing';
@@ -9635,7 +9857,7 @@ function explainBatchProxy() {
   low.disabled = low.hidden = editing;
   if (editing && form.elements.profile.value === '480p') form.elements.profile.value = '720p';
   $('#batchProxyHelp').textContent = editing
-    ? '剪辑文件占用空间较大。准备完成后，在各视频的「剪辑代理」中下载。原片目录保持不变。'
+    ? '准备完成后可打包下载。管理员还可将代理写到已开启维护权限的原片目录。'
     : '在任务中心查看进度。准备完成后，在素材库或项目审阅中直接选择对应画质。';
 }
 $('#batchProxyOpen').onclick = () => {
@@ -9674,6 +9896,7 @@ $('#batchProxyForm').onsubmit = async event => {
     panel.innerHTML = `<strong>${esc(summary)}</strong><p>任务中心可查看转码进度和失败原因。</p><ul>${data.items.map(item =>
       `<li><span>${esc(item.title)}</span><span>${esc(labels[item.status])}${item.task_id ? ' #' + Number(item.task_id) : ''}</span></li>`).join('')}</ul>`;
     panel.hidden = false;
+    if (options.purpose === 'editing') setupBatchDownload(panel, snapshot, data.items, options.profile);
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -10048,6 +10271,7 @@ $('#shareForm').addEventListener('submit', async event => {
         use_default_logo: form.elements.use_default_logo.checked,
         share_origin: data.get('share_origin')?.trim() || location.origin,
         watermark_text: data.get('watermark_text'),
+        stamp_digest: form.elements.use_stamp_image.checked ? state.branding.stamp_digest : '',
         watermark_logo: form.elements.watermark_logo.checked,
         watermark_position: data.get('watermark_position'),
         watermark_scale: Number(data.get('watermark_scale') || 55),
@@ -10117,7 +10341,12 @@ $('#shareForm [name=asset_id]').addEventListener('change', () => {
 $('#shareForm [name=file_watermark]').addEventListener('change', updateShareOptions);
 $('#shareForm [name=can_download]').addEventListener('change', updateShareOptions);
 $('#shareForm [name=watermark_resolution]').addEventListener('change', updateShareOptions);
-$('#shareForm [name=watermark_logo]').addEventListener('change', updateShareOptions);
+for (const key of ['watermark_logo', 'use_stamp_image']) {
+  $('#shareForm').elements[key].addEventListener('change', event => {
+    if (event.target.checked) $('#shareForm').elements[key === 'watermark_logo' ? 'use_stamp_image' : 'watermark_logo'].checked = false;
+    updateShareOptions();
+  });
+}
 for (const input of $$('#shareForm [name=visible_fields]')) input.addEventListener('change', updateShareOptions);
 
 $('#publicAssets').addEventListener('change', event => {
@@ -10356,6 +10585,8 @@ $('#publicAssets').addEventListener('submit', async event => {
   const values = Object.fromEntries(new FormData(form));
   if ('rating' in values) values.rating = Number(values.rating);
   const changes = changedAssetFields(asset, values);
+  // Saving an unchanged rating explicitly confirms a second client's identical selection.
+  if (!Object.keys(changes).length && 'rating' in values) changes.rating = values.rating;
   const token = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
   const endpoint = `/api/public/shares/${encodeURIComponent(token)}/assets/${form.dataset.publicEdit}`;
   const button = $('button', form);
@@ -10891,6 +11122,119 @@ if (state.publicMode) {
   setGreeting();
   boot();
 }
+
+let scopeView = null;
+const scopeForm = $('#indexScopeFilter'), scopePanel = $('#indexProjectsModal');
+const scopePageSize = 15;
+function scopeChecked(item) {
+  return scopeView.changes.get(item.id)?.exclude_ai ?? item.exclude_ai;
+}
+function markScope(item, checked) {
+  if (checked === item.exclude_ai) scopeView.changes.delete(item.id);
+  else scopeView.changes.set(item.id, {project_id:item.id, revision:item.revision, exclude_ai:checked});
+}
+function renderIndexScope() {
+  const {items, total, excluded, offset, changes, busy} = scopeView;
+  const count = changes.size, selected = items.filter(scopeChecked).length;
+  $('#indexScopeSummary').textContent = '已排除 ' + excluded + ' 个项目 · 找到 ' + total + ' 个';
+  $('#scopePrev').disabled = busy || !offset;
+  $('#scopeNext').disabled = busy || offset + items.length >= total;
+  $('#scopePage').textContent = (Math.floor(offset / scopePageSize) + 1) + ' / ' + Math.max(1, Math.ceil(total / scopePageSize));
+  $('#scopeSave').disabled = busy || !count || count > 200;
+  $('#scopeSave').textContent = count > 200 ? '每次最多更改 200 项' : count ? '保存 ' + count + ' 项更改' : '保存范围';
+  $('#scopeReload').disabled = busy;
+  $('button',scopeForm).disabled = busy;
+  const all = $('#scopeSelectPage');
+  all.checked = !!items.length && selected === items.length;
+  all.indeterminate = selected > 0 && selected < items.length;
+  all.disabled = busy || !items.length;
+  $('#indexScopeList').innerHTML = items.map((item,i) =>
+    '<div><label class="check-row"><input type="checkbox" data-exclude="' + i + '"' +
+    (scopeChecked(item) ? ' checked' : '') + (busy ? ' disabled' : '') + '><span>' + esc(item.name) +
+    '<small>#' + item.id + (item.bound ? ' · 含关联目录' : '') +
+    (changes.has(item.id) ? (scopeChecked(item) ? ' · 将排除' : ' · 将恢复') : item.exclude_ai ? ' · 已排除' : ' · 允许索引') +
+    '</small></span></label><button class="secondary" data-reindex="' + i + '"' +
+    (busy || count || item.exclude_ai ? ' disabled' : '') + '>重建索引</button></div>'
+  ).join('') || '<p class="hint">没有符合条件的项目</p>';
+}
+async function loadScopePage(offset=0) {
+  const view = scopeView;
+  if (!view || view.busy) return;
+  view.busy = true;
+  renderIndexScope();
+  try {
+    const params = new URLSearchParams({...view.filter, offset, limit:scopePageSize});
+    const data = await api('/api/index/projects?' + params);
+    if (view !== scopeView) return;
+    Object.assign(view, data, {offset});
+    $('#indexScopeList').scrollTop = 0;
+  } catch(error) {
+    if (view === scopeView) toast(error.message, true);
+  } finally {
+    view.busy = false;
+    if (view === scopeView) renderIndexScope();
+  }
+}
+$('#openIndexProjects').onclick = () => {
+  scopeView = {filter:{}, items:[], excluded:0, total:0, offset:0, changes:new Map()};
+  openModal(scopePanel);
+  loadScopePage();
+};
+scopeForm.onsubmit = event => {
+  event.preventDefault();
+  if (scopeView.busy) return;
+  scopeView.filter = {q:scopeForm.elements.q.value.trim(), excluded_only:scopeForm.elements.excluded_only.checked};
+  loadScopePage();
+};
+scopeForm.elements.excluded_only.onchange = () => scopeForm.requestSubmit();
+$('#scopePrev').onclick = () => loadScopePage(Math.max(0, scopeView.offset - scopePageSize));
+$('#scopeNext').onclick = () => loadScopePage(scopeView.offset + scopePageSize);
+$('#scopeReload').onclick = () => { scopeView.changes.clear(); loadScopePage(); };
+$('#scopeSelectPage').onchange = event => {
+  scopeView.items.forEach(item => markScope(item,event.target.checked));
+  renderIndexScope();
+};
+$('#indexScopeList').onchange = event => {
+  const i = event.target.dataset.exclude;
+  if (i == null) return;
+  markScope(scopeView.items[i],event.target.checked);
+  renderIndexScope();
+  $('#indexScopeList [data-exclude="' + i + '"]').focus({preventScroll:true});
+};
+async function applyScopeAction(item) {
+  const view = scopeView;
+  if (view.busy) return;
+  const changes = [...view.changes.values()], adding = changes.filter(c=>c.exclude_ai).length;
+  const agreed = await confirmDialog(item ? {
+    title:'重建项目语义索引？', body:'「' + item.name + '」的可用素材将重新分析，长文档从第一页开始。不会改动原件。', confirmText:'确认重建'
+  } : {
+    title:'更新 AI 索引范围？', body:'新增排除 ' + adding + ' 个项目，恢复 ' + (changes.length-adding) +
+      ' 个项目。此设置影响所有成员和共用的文件，不更改项目访问权限。已生成的描述或备份不会被抹除。', confirmText:'确认保存'
+  });
+  if (!agreed || scopeView !== view) return;
+  view.busy = true;
+  renderIndexScope();
+  try {
+    const result = item ? await api('/api/index/projects/' + item.id + '/reset', {method:'POST', body:JSON.stringify({revision:item.revision})})
+      : await api('/api/index/projects', {method:'PATCH',body:JSON.stringify({changes})});
+    if (scopeView !== view) return;
+    view.changes.clear();
+    toast(item ? (result.files ? result.files + ' 份素材将按索引策略处理' : '没有符合条件的素材') : '已更新 ' + result.updated + ' 个项目');
+    view.busy = false;
+    await loadScopePage(item ? view.offset : 0);
+    await loadIndexStatus();
+  } catch(error) {
+    if (scopeView === view) toast(error.message, true);
+  } finally {
+    view.busy = false;
+    if (view === scopeView) renderIndexScope();
+  }
+}
+$('#scopeSave').onclick = () => applyScopeAction();
+$('#indexScopeList').onclick = event => {
+  const button = event.target.closest('[data-reindex]');
+  if (button && !button.disabled) applyScopeAction(scopeView.items[button.dataset.reindex]);
+};
 
 function renderMultimodal(data,refresh=false) {
   const panel=$('#multimodalPanel');panel.hidden=!data?.enabled;if(!data?.enabled)return;

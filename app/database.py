@@ -629,6 +629,15 @@ CREATE TABLE IF NOT EXISTS share_links (
     last_access_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS share_ratings (
+    share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    rating INTEGER NOT NULL CHECK(rating BETWEEN 0 AND 5),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(share_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_share_ratings_asset ON share_ratings(asset_id);
+
 CREATE INDEX IF NOT EXISTS idx_share_links_project ON share_links(project_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS project_smart_folders (

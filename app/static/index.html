@@ -7,7 +7,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=141">
+  <link rel="stylesheet" href="/assets/styles.css?v=142">
 </head>
 <body>
   <div class="app-shell">
@@ -317,7 +317,7 @@
             <form id="projectAssetSearch" novalidate><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input type="search" name="q" aria-label="项目素材关键词" placeholder="搜索当前项目素材"><button type="submit">搜索</button></form>
             <select form="projectAssetSearch" name="status" id="projectStatusFilter" aria-label="素材状态"><option value="">全部状态</option></select>
             <select form="projectAssetSearch" name="kind" id="projectKindFilter" aria-label="素材类型"><option value="">全部类型</option><option value="image">图片</option><option value="video">视频</option><option value="audio">音频</option><option value="document">文档</option><option value="archive">压缩包</option><option value="other">其他</option></select>
-            <select form="projectAssetSearch" name="sort" id="projectSort" aria-label="排序方式"><option value="updated">最近更新</option><option value="name">按名称</option></select>
+            <select form="projectAssetSearch" name="sort" id="projectSort" aria-label="排序方式"><option value="updated">最近更新</option><option value="name">按名称</option><option value="rating">评级从高到低</option><option value="rating_asc">评级从低到高</option></select>
             <button type="button" class="secondary" id="toggleProjectAssetFilters" aria-expanded="false" aria-controls="projectAssetFilters">更多筛选</button>
             <button class="secondary" id="exportReviewFormats">导出审阅</button>
           </div>
@@ -331,6 +331,7 @@
             </div>
             <details class="project-filter-group" id="projectGeneralFilters" hidden><summary>其他素材条件</summary><div></div></details>
             <details class="project-filter-group" id="projectFileFilters"><summary>文件与审阅</summary><div>
+              <label>最高评级<select name="max_rating" form="projectAssetSearch"><option value="">不限</option><option value="0">仅未评级</option><option value="1">1 星及以下</option><option value="2">2 星及以下</option><option value="3">3 星及以下</option><option value="4">4 星及以下</option><option value="5">5 星及以下</option></select></label>
               <label>文件格式<input form="projectAssetSearch" name="file_extensions" maxlength="200" placeholder="如 mov, mp4"></label>
               <label>最小文件（MiB）<input form="projectAssetSearch" name="min_size_mib" type="number" min="0" max="4294967296" step="any" placeholder="不限"></label>
               <label>最大文件（MiB）<input form="projectAssetSearch" name="max_size_mib" type="number" min="0" max="4294967296" step="any" placeholder="不限"></label>
@@ -568,7 +569,7 @@
         </section>
 
         <section class="view" id="view-tasks">
-          <div class="section-heading simple-heading"><div><span class="eyebrow">处理管线</span><h1>任务中心</h1></div><span class="queue-status"><i></i>资源保护已启用</span></div>
+          <div class="section-heading simple-heading"><div><span class="eyebrow">处理管线</span><h1>任务中心</h1></div><button class="secondary admin-only" id="openIndexProjects">项目索引范围</button><span class="queue-status"><i></i>资源保护已启用</span></div>
           <article class="panel admin-only" id="multimodalPanel" hidden>
  <div class="panel-head"><div><span class="eyebrow">直接理解画面与声音</span><h2>素材语义索引</h2></div><span class="status-badge" id="multimodalBadge">读取中</span></div>
  <div class="index-control-summary" id="multimodalSummary"></div>
@@ -743,6 +744,29 @@
     </div>
   </div>
   <div class="modal" role="dialog" aria-modal="true" id="folderModal"><div class="modal-card compact-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">项目结构</span><h2>新建文件夹</h2><form id="folderForm"><label>文件夹名称<input name="name" required maxlength="120"></label><label>上级文件夹<select name="parent_id"><option value="">项目根目录</option></select></label><button class="primary">创建</button></form></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="indexProjectsModal" aria-labelledby="scopeTitle">
+    <div class="modal-card wide-modal">
+      <button class="modal-close" data-close aria-label="关闭">×</button>
+      <span class="eyebrow">素材语义索引</span>
+      <h2 id="scopeTitle">项目索引范围</h2>
+      <p class="hint">勾选要排除的项目。排除范围包括各版本和关联目录。多个项目共用同一文件时，只要一个项目排除，其他项目也不能用 AI 搜到它。普通文件名搜索不受影响。</p>
+      <form id="indexScopeFilter">
+        <input type="search" name="q" maxlength="120" placeholder="查找项目" aria-label="查找项目">
+        <label class="check-row"><input type="checkbox" name="excluded_only">仅看已排除</label>
+        <button class="secondary">查找</button>
+      </form>
+      <div class="scope-tools"><span class="hint" id="indexScopeSummary" role="status"></span>
+        <label class="check-row"><input type="checkbox" id="scopeSelectPage">排除本页</label>
+      </div>
+      <div id="indexScopeList"></div>
+      <p class="hint">重建只更新本项目的画面与声音索引，按当前处理策略执行。已排除的文件会跳过。</p>
+      <div class="scope-tools">
+        <button class="secondary" id="scopePrev">上一页</button><span id="scopePage"></span>
+        <button class="secondary" id="scopeNext">下一页</button>
+        <button class="secondary" id="scopeReload">重置选择</button><button class="primary" id="scopeSave" disabled>保存范围</button>
+      </div>
+    </div>
+  </div>
   <div class="modal" role="dialog" aria-modal="true" id="projectNasModal"><div class="modal-card wide-modal">
     <button class="modal-close" data-close aria-label="关闭">×</button><h2>项目与 NAS</h2>
     <form id="projectNasForm">
@@ -798,6 +822,19 @@
         <p id="brandPreviewStatus" role="status" hidden></p>
         <label>默认客户访问地址<input name="share_origin" type="url" maxlength="512" placeholder="https://review.example.com"></label>
         <div class="access-address-help"><p class="hint" data-access-hint role="status"></p><a data-access-check target="_blank" rel="noopener noreferrer">打开访问检查页 ↗</a><details><summary>如何让异地客户访问</summary><p>先在 NAS 或路由器配置可用的 HTTPS 域名，或让客户接入你的 VPN；再将能打开工作台的站点地址填在这里。保存地址不会自动配置网络。发出分享前，用客户所在网络打开检查页并核对品牌和版本。</p></details></div>
+        <fieldset class="stamp-panel">
+          <legend>文件水印模板</legend>
+          <p class="hint">在新建或管理客户链接时点「套用模板」。修改这里不会影响已发出的链接。</p>
+          <div class="form-grid">
+            <label>独立水印图<input type="file" accept="image/png" name="stamp_image"><small>静态 PNG，最大 200 × 200 像素、1 MB。不替换品牌标识。</small></label>
+            <label>默认文字<input name="stamp_text" maxlength="100" placeholder="如：仅供审阅"></label>
+            <label class="check-row"><input type="checkbox" name="remove_stamp_image">移除水印图</label>
+            <label>水印位置<select name="stamp_position"></select></label>
+            <label>宽度上限（%）<input name="stamp_scale" type="number" required min="12" max="70" value="55"></label>
+            <div class="stamp-sample" aria-label="水印位置示意"><span><img alt="" hidden><b></b></span></div>
+          </div>
+          <small>默认位置为视频右上角、其他文件右下角。示意图按图片位置展示。</small>
+        </fieldset>
         <label>默认带水印视频分辨率<select name="watermark_resolution"><option value="auto">兼容画质（长边最多 1280 像素）</option><option value="480p">480p</option><option value="720p">720p</option><option value="1080p">1080p</option></select><small>用于新建的客户链接。每条链接可单独选择。</small></label>
         <label>站内明水印<input name="internal_watermark" maxlength="100" placeholder="留空关闭"></label>
         <p class="hint">新链接默认使用工作台品牌。已有链接保留创建时的设置。</p>
@@ -855,6 +892,23 @@
       <div id="deliverySettingsSummary"></div>
       <p role="status" id="deliverySettingsStatus"></p>
       <button class="secondary" id="reloadDeliverySettings" hidden>重新读取设置</button>
+      <button type="button" class="secondary" id="toggleSelections" hidden aria-expanded="false" aria-controls="deliverySelections">客户选片结果</button>
+      <section id="deliverySelections" hidden>
+        <p class="hint">按素材显示这条链接最近一次提交的评级，同一链接的多人共用一份结果。项目评级可能已被团队或其他链接改动。旧版未记录来源的评分无法追溯。</p>
+        <div class="scope-tools">
+          <select id="selectionRating" aria-label="筛选客户评级">
+            <option value="0-5">全部记录</option><option value="4-5">4 星及以上</option>
+            <option value="5-5">5 星</option><option value="4-4">4 星</option><option value="3-3">3 星</option>
+            <option value="2-2">2 星</option><option value="1-1">1 星</option><option value="0-0">已清除评级</option>
+          </select>
+          <button class="secondary" id="refreshSelections">刷新</button>
+          <button class="secondary" id="exportSelections" disabled>导出 Excel</button>
+        </div>
+        <div id="selectionRows"></div>
+        <div class="scope-tools"><button class="secondary" id="selectionPrev">上一页</button>
+          <span id="selectionInfo" class="hint" role="status"></span>
+          <button class="secondary" id="selectionNext">下一页</button></div>
+      </section>
       <form id="deliverySettingsForm" hidden>
         <label>分享名称<input name="name" maxlength="120" required></label>
         <div class="form-grid">
@@ -871,10 +925,18 @@
           <p>可编辑字段会直接更新项目素材。所有持有链接的访客共用这些权限。</p>
           <p id="deliveryDownloadHint"></p>
         </fieldset>
+        <label id="deliveryStampSwitch" class="check-row" hidden><input name="file_watermark" type="checkbox">生成带水印的文件副本</label>
         <div id="deliveryStampFields" hidden>
+          <div class="stamp-tools"><button type="button" class="secondary" id="deliveryApplyTemplate">套用模板</button>
+            <span class="hint" id="deliveryTemplateInfo"></span></div>
           <div class="form-grid">
             <label>文件水印文字<input name="watermark_text" maxlength="100"></label>
             <label>水印位置<select name="watermark_position"></select></label>
+          </div>
+          <div class="form-grid">
+            <label>图案<select name="watermark_graphic"></select></label>
+            <label>宽度上限（%）<input name="watermark_scale" type="number" min="12" max="70" required></label>
+            <label>带印视频分辨率<select name="watermark_resolution"></select></label>
           </div>
           <p id="deliveryStampHint"></p>
         </div>
@@ -973,6 +1035,11 @@
         <label class="check-row" id="useWorkspaceShareLogo" hidden><input name="use_default_logo" type="checkbox" checked>未上传时使用工作台标识</label>
         <p class="muted">支持 PNG、JPEG、GIF 和 WebP，最大 1 MB，动图取首帧。</p>
       </fieldset>
+      <div id="shareTemplatePanel" hidden>
+        <div class="stamp-tools"><button class="secondary" type="button" id="shareApplyTemplate">套用模板</button>
+          <span class="hint">会启用文件水印并替换本次样式</span></div>
+        <label class="check-row" id="shareStampImage"><input type="checkbox" name="use_stamp_image">使用独立水印图<img alt="水印图预览" hidden></label>
+      </div>
       <label>水印文字<input name="watermark_text" maxlength="100" placeholder="机密 · 仅供审阅"></label>
       <label class="check-row"><input name="watermark_logo" type="checkbox">使用品牌标识作为水印</label>
       <div class="form-grid"><label>水印位置<select name="watermark_position">
@@ -1120,6 +1187,6 @@
   </div>
   <div class="modal" id="editingProxyModal" role="dialog" aria-modal="true" aria-labelledby="editingProxyTitle"><div class="modal-card"><header><h2 id="editingProxyTitle">剪辑代理</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><p>生成适合剪辑的 ProRes Proxy，保留并核对帧率、帧数、时间码和音频声道。原片保持不变。</p><label>分辨率<select id="editingProxyProfile"><option value="720p">720p · 较小体积</option><option value="1080p">1080p · 更清晰</option></select></label><div id="editingProxyStatus" role="status">正在检查…</div><div class="editing-proxy-actions"><button class="primary" id="generateEditingProxy">生成剪辑代理</button><button class="secondary" id="downloadEditingProxy" hidden>下载代理包</button><button class="secondary" id="publishEditingProxy" hidden>写入原片旁</button><button class="secondary" id="clearEditingProxy" hidden>清理此规格缓存</button></div><p class="muted">下载后解压到原片所在文件夹，再在剪辑软件中关联代理。直接写入原片旁需要管理员已配置可写维护挂载。ProRes 更易剪辑，体积可能大于原片。清理缓存不会删除原片或已经写到原片旁的代理。</p><details><summary>如何在剪辑软件中关联</summary><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
-  <script src="/assets/app.js?v=141"></script>
+  <script src="/assets/app.js?v=142"></script>
 </body>
 </html>

@@ -1,5 +1,6 @@
 """Edit an existing delivery without broadening its scope or recovering secrets."""
 import base64
+import io
 import json
 import tempfile
 import unittest
@@ -346,6 +347,142 @@ class ExistingShareSettingsTests(unittest.TestCase):
                          VALUES (?,?,?,'480p','fake',8,1)""", (key, self.cache.backend, self.version))
         for sid in shares:
             self.db.execute("INSERT INTO cloud_cache_links VALUES (?,?,'2099-01-01T00:00:00Z')", (sid, key))
+
+    def test_rating_receipts_are_scoped_paginated_and_export_safe(self):
+        import zipfile
+        url, sid, token = self.link(editable_fields=["rating"])
+        other, _, other_token = self.link(editable_fields=["rating"])
+        aid = self.asset["id"]
+        self.db.execute("UPDATE assets SET title='=1+2' WHERE id=?", (aid,))
+        def rate(t, key, rating):
+            result = self.client.patch(f"/api/public/shares/{t}/assets/{key}", json={"rating":rating})
+            self.assertEqual(result.status_code, 200, result.text)
+        rate(token, aid, 5)
+        rate(token, self.excluded["id"], 2)
+        rate(other_token, aid, 3)
+        page = self.client.get(url + "/ratings?limit=1").json()
+        self.assertEqual(page["total"], 2)
+        row, = page["items"]
+        self.assertEqual((row["rating"], row["project_rating"]), (5,3))
+        self.assertEqual(self.client.get(other + "/ratings").json()["items"][0]["rating"],3)
+        self.assertEqual(self.client.get(url + "/ratings?offset=1").json()["items"][0]["rating"],2)
+        self.assertEqual(self.client.get(url + "/ratings?minimum=5&maximum=3").status_code,422)
+        response = self.client.get(url + "/ratings?minimum=4&export=true")
+        self.assertEqual(response.status_code,200)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+            data = z.read('xl/worksheets/sheet1.xml')
+            self.assertEqual(data.count(b'<row '),2)
+            self.assertNotIn(b'<f>',data)
+            self.assertIn(b'=1+2',z.read('xl/sharedStrings.xml'))
+        rate(token, aid, 0)
+        self.assertEqual(self.client.get(url + "/ratings?maximum=0").json()["total"],1)
+        self.actor.update(role="member",user_id=self.member)
+        self.ws.set_member(self.project, self.member, "editor")
+        self.assertEqual(self.client.get(url + "/ratings").status_code,403)
+        self.assertEqual(self.client.get(url + "/ratings?export=true").status_code,403)
+        self.actor.update(role="owner",user_id=self.owner)
+        self.ws.set_share_enabled(sid,False)
+        self.assertEqual(self.client.get(url + "/ratings").json()["total"],2)
+        self.assertEqual(self.delete(url,self.read(url)["revision"]).status_code,200)
+        self.assertEqual(self.db.fetchall("SELECT * FROM share_ratings WHERE share_id=?", (sid,)),[])
+        self.assertEqual(self.client.get(other + "/ratings").json()["total"],1)
+
+    def test_rating_range_sort_and_smart_scope(self):
+        root = f"/api/projects/{self.project}"
+        self.db.execute("UPDATE assets SET rating=4 WHERE id=?", (self.asset["id"],))
+        def assets(q):
+            result = self.client.get(root + "/assets?" + q)
+            self.assertEqual(result.status_code,200,result.text[:120])
+            return [r["rating"] for r in result.json()["items"]]
+        self.assertEqual(assets("max_rating=0"),[0])
+        self.assertEqual(assets("min_rating=4&max_rating=4"),[4])
+        self.assertEqual(assets("sort=rating"),[4,0])
+        self.assertEqual(assets("sort=rating_asc"),[0,4])
+        self.assertEqual(self.client.get(root+"/assets?min_rating=3&max_rating=0").status_code,400)
+        smart = self.client.post(root+"/smart-folders",json={"name":"未评级","filters":{"max_rating":0}})
+        self.assertEqual(smart.status_code,201,smart.text[:200])
+        self.assertEqual(assets("smart_folder_id="+str(smart.json()["id"])),[0])
+
+    def test_workspace_stamp_image_validation_and_permissions(self):
+        endpoint = "/api/branding/workspace"
+        def encode(size, kind="PNG", alpha=255):
+            image = Image.new("RGBA", size, (200, 0, 0, alpha))
+            out = io.BytesIO()
+            image.save(out, kind)
+            return base64.b64encode(out.getvalue()).decode()
+        for value in ("bad", encode((201, 200)), encode((2, 2), "GIF"), encode((5, 5), alpha=0)):
+            self.assertEqual(self.client.put(endpoint, json={"stamp_image": value}).status_code, 400)
+        stamp = encode((200, 200))
+        self.actor.update(role="member", user_id=self.member)
+        self.assertEqual(self.client.put(endpoint, json={"stamp_image": stamp}).status_code, 403)
+        self.actor.update(role="owner", user_id=self.owner)
+        result = self.client.put(endpoint, json={"stamp_image": stamp, "stamp_text": " Sample ",
+                                                "stamp_position": "tl", "stamp_scale": 37})
+        self.assertEqual(result.status_code, 200, result.text[:100])
+        brand = result.json()
+        self.assertEqual((brand["stamp_text"], brand["stamp_position"], brand["stamp_scale"]), ("Sample", "tl", 37))
+        self.assertNotIn("stamp_image", self.client.get("/api/branding").json())
+        create = f"/api/projects/{self.project}/shares"
+        data = {"name": "Protected", "stamp_digest": brand["stamp_digest"], "file_watermark": True}
+        for changes in ({"file_watermark": False}, {"watermark_logo": True}):
+            self.assertEqual(self.client.post(create, json=data | changes).status_code, 422)
+        link = self.client.post(create, json=data)
+        self.assertEqual(link.status_code, 201, link.text[:120])
+        settings = f"/api/shares/{link.json()['id']}"
+        self.client.put(endpoint, json={"stamp_image": ""}).raise_for_status()
+        self.assertEqual(self.client.post(create, json=data).status_code, 409)
+        self.assertEqual(self.read(settings)["stamp_digest"], brand["stamp_digest"])
+        self.assertEqual(self.edit(settings, watermark_graphic="workspace", stamp_digest=brand["stamp_digest"]).status_code, 409)
+        self.assertEqual(self.edit(settings, watermark_graphic="none").status_code, 422)
+
+    def test_turn_on_stamp_rebuild_and_turn_off_with_permissions(self):
+        from app.services.watermark_delivery import plan_batch
+        from app.services.share_watermarks import prepare_share_watermark
+        url, sid, token = self.link(self.asset["id"])
+        guest = f"/api/public/shares/{token}"
+        def media():
+            return self.client.post(guest, json={}).json()["assets"][0]["versions"][0]
+        old = media()
+        out = io.BytesIO()
+        Image.new("RGB", (90, 90), "red").save(out, "PNG")
+        brand = self.client.put("/api/branding/workspace", json={
+            "stamp_image": base64.b64encode(out.getvalue()).decode()}).json()
+        for invalid in ({"watermark_scale": 11}, {"watermark_resolution": "4K"}, {"watermark_graphic": "brand"}):
+            self.assertEqual(self.edit(url, file_watermark=True, **invalid).status_code, 422)
+        result = self.edit(url, file_watermark=True, watermark_text="", watermark_position="tl",
+                           watermark_graphic="workspace", stamp_digest=brand["stamp_digest"],
+                           watermark_scale=15, watermark_resolution="480p")
+        self.assertTrue(result.json()["watermark_reprocessing"])
+        self.assertEqual(self.client.get(old["download_url"]).status_code, 403)
+        self.assertFalse(media()["media_url"])
+        def rendered():
+            jobs, _ = plan_batch(self.db, self.settings, {"share_id": sid})
+            prepare_share_watermark(self.db, self.settings, **jobs[0])
+            current = media()
+            raw = self.client.get(current["download_url"]).content
+            a = np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"))
+            y, x = np.where((a[:,:,0] > 180) & (a[:,:,1] < 140))
+            return current, x.mean(), len(y)
+        first, left, small = rendered()
+        self.assertLess(left, 80)
+        self.assertGreater(small, 100)
+        self.assertEqual(self.edit(url, watermark_position="br", watermark_scale=60).status_code, 200)
+        self.assertEqual(self.client.get(first["media_url"]).status_code, 403)
+        second, right, large = rendered()
+        self.assertGreater(right, 160)
+        self.assertGreater(large, small)
+        self.assertEqual(self.edit(url, file_watermark=False).status_code, 422)
+        self.assertEqual(self.edit(url, file_watermark=False, confirm_unprotected=True, sort="name").status_code, 422)
+        removed = self.edit(url, file_watermark=False, confirm_unprotected=True).json()
+        self.assertFalse(removed["file_watermark"] or removed["can_download"] or removed["watermark_reprocessing"])
+        self.assertEqual(self.client.get(second["download_url"]).status_code, 403)
+        self.assertFalse(media()["download_url"])
+
+    def test_stamp_resolution_cannot_undercut_cloud_quality(self):
+        url, _, _ = self.link(self.asset["id"], file_watermark=True, cloud_quality="720p", cloud_revision="q")
+        rev = self.read(url)["revision"]
+        self.assertEqual(self.edit(url, watermark_resolution="480p").status_code, 409)
+        self.assertEqual(self.read(url)["revision"], rev)
 
     def test_existing_ticket_revoked_and_new_watermarks_really_render(self):
         from app.services.watermark_delivery import plan_batch

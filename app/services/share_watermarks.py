@@ -126,7 +126,10 @@ def watermark_copy(database: Database, settings: Settings, share: dict, version:
         return None
     text = " ".join(share["watermark_text"].split())
     options = share["options"]
-    if logo is None:
+    if options.get("stamp_image"):
+        # Batch and cloud callers can supply a preloaded brand logo, including "".
+        logo = options["stamp_image"]
+    elif logo is None:
         logo = WorkspaceService(database).share_logo(share["id"]) if options.get("watermark_logo") else ""
     if not (text or logo) or not source.is_file():
         return None

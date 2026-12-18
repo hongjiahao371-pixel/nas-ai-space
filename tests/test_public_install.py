@@ -498,6 +498,47 @@ class WizardTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_model_inventory_and_install_wizard_reject_unavailable_paths(self):
+        cache = wizard_module.media_cache
+        for machine, arch in [('x86_64', 'amd64'), ('aarch64', 'arm64')]:
+            items = cache.assets(machine)
+            self.assertEqual(len(items), 3)
+            self.assertEqual(items[-1]['target'], f"runtime-{arch}-{items[-1]['sha256']}.tar.gz")
+            self.assertTrue(all(x['url'].endswith('/' + x['name']) for x in items))
+        with self.assertRaises(ValueError):
+            cache.assets('armv7l')
+        with self.assertRaises(ValueError):
+            self.wizard.model_import(str(self.root))
+        with self.assertRaises(ValueError):
+            self.wizard.model_import(str(self.library))
+        items = [dict(name="model", size=3)]
+        path = self.library / 'model'
+        path.write_bytes(b'xx')
+        with patch.object(cache, 'assets', return_value=items):
+            with self.assertRaises(ValueError):
+                self.wizard.model_import(str(self.library))
+            path.write_bytes(b'abc')
+            self.assertEqual(self.wizard.model_import(str(self.library)), ['import-models',str(self.library.resolve())])
+            path.unlink()
+            path.symlink_to(self.root / 'other')
+            with self.assertRaises(ValueError):
+                self.wizard.model_import(str(self.library))
+
+    def test_model_transfer_checks_every_digest_before_publishing_any_file(self):
+        cache = wizard_module.media_cache
+        items = [dict(name=name, target=name, size=3, sha256=hashlib.sha256(body).hexdigest())
+                 for name,body in [('model',b'abc'), ('projector',b'def'), ('runtime',b'ghi')]]
+        old = self.library / 'model'
+        old.write_bytes(b'old')
+        for bad in (b'abcdefgh', b'abcdefghX'):
+            with self.assertRaises(ValueError):
+                cache.receive(self.library, items, io.BytesIO(bad))
+            self.assertEqual(list(self.library.iterdir()), [old])
+            self.assertEqual(old.read_bytes(), b'old')
+        cache.receive(self.library, items, io.BytesIO(b'abcdefghi'))
+        self.assertEqual(old.read_bytes(), b'abc')
+        self.assertEqual((self.library / 'runtime').read_bytes(), b'ghi')
+
     def test_backup_capacity_reports_the_selected_filesystem_and_handles_missing_paths(self):
         space = self.wizard.backup_folders(str(self.library))['space']
         self.assertEqual(space['total'], shutil.disk_usage(self.library).total)

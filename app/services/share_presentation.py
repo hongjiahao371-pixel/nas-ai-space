@@ -19,6 +19,29 @@ def _inline_png(data: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
 
 
+def normalize_stamp_image(encoded: str) -> str:
+    """A stamp is independent of the logo on the login and customer pages."""
+    if not encoded:
+        return ""
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) > LOGO_LIMIT:
+            raise ValueError
+        with Image.open(io.BytesIO(raw)) as src:
+            if src.format != "PNG" or max(src.size) > 200 or getattr(src, "is_animated", False):
+                raise ValueError
+            image = ImageOps.exif_transpose(src).convert("RGBA")
+            if not image.getchannel("A").getbbox():
+                raise ValueError
+        clean = Image.new("RGBA", image.size)
+        clean.paste(image)
+        out = io.BytesIO()
+        clean.save(out, "PNG")
+        return _inline_png(out.getvalue())
+    except (binascii.Error, OSError, ValueError, EOFError, Image.DecompressionBombError) as exc:
+        raise ValueError("水印需为可见的静态 PNG，最大 200 × 200 像素、1 MB") from exc
+
+
 def normalize_share_logo(encoded: str, *, poster: bool = False) -> str:
     if not encoded:
         return ""

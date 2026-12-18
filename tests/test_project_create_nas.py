@@ -48,6 +48,56 @@ class CreateProjectNasTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json()
 
+    def test_project_keyword_exclusion_keeps_manual_text_and_literal_escapes(self):
+        project = self.create()["id"]
+        library = self.db.create_library("Test", str(self.root))
+        scan_library(self.db, library, lambda *_: None, lambda: False)
+        file = self.db.fetchone("SELECT * FROM files WHERE name='brief.txt'")
+        self.ws.create_asset(project, file, None, "稿件", self.admin)
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE files SET manual_caption='手写_100%', ai_caption='推理描述' WHERE id=?", (file["id"],))
+        def hits():
+            return [self.ws.list_assets(project, query=q)["total"]
+                    for q in ("brief.txt", "手写_100%", "手写a100%", "推理描述", "稿件")]
+        self.assertEqual(hits(), [1, 1, 0, 1, 1])
+        self.ws.update_nas_settings(project, None, False, True)
+        self.assertEqual(hits(), [1, 1, 0, 0, 1])
+        self.ws.update_nas_settings(project, None, False, False)
+        self.assertEqual(hits(), [1, 1, 0, 1, 1])
+
+    def test_central_scope_admin_paging_concurrency_and_permission_preservation(self):
+        a = self.create(directory=str(self.folder), all_members=True)
+        b = self.create(name="Other", exclude_ai=True)
+        url = "/api/index/projects"
+        def change(item, enabled):
+            return dict(project_id=item["id"], exclude_ai=enabled, revision=item["revision"])
+        before = self.ws.nas_settings(a["id"])
+        data = self.client.get(url + "?limit=1").json()
+        self.assertEqual((data["total"], data["excluded"]), (2, 1))
+        first = data["items"][0]
+        second = self.client.get(url + "?limit=1&offset=1").json()["items"][0]
+        self.assertEqual(second["id"], b["id"])
+        self.assertTrue(first["bound"])
+        self.assertEqual(self.client.get(url + "?excluded_only=true&q=oth").json()["items"], [second])
+        self.assertNotIn(str(self.folder), str(data))
+        changes = [change(first, True), change(second, False)]
+        self.actor.update(role="member", user_id=self.member)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.patch(url, json={"changes": changes}).status_code, 403)
+        self.assertEqual(self.client.post(url + f"/{a['id']}/reset", json={"revision":first["revision"]}).status_code, 403)
+        self.actor.update(role="admin", user_id=self.admin)
+        invalid = [changes[0], {**changes[1], "revision": "0"*64}]
+        self.assertEqual(self.client.patch(url, json={"changes": invalid}).status_code, 409)
+        self.assertEqual(before, self.ws.nas_settings(a["id"]))
+        self.assertEqual(self.client.patch(url, json={"changes": changes}).json(), {"updated":2})
+        self.assertEqual(self.ws.nas_settings(a["id"]), {**before, "exclude_ai":1})
+        self.assertEqual(self.client.patch(url, json={"changes": changes}).status_code, 409)
+        items = self.client.get("/api/projects").json()
+        self.assertEqual([p["id"] for p in items if p["exclude_ai"]], [a["id"]])
+        old_form = {"expected_exclude_ai": False, "exclude_ai":False, "directory":"", "all_members":False}
+        self.assertEqual(self.client.put(f"/api/projects/{a['id']}/nas", json=old_form).status_code, 409)
+        self.assertEqual(self.ws.nas_settings(a["id"]), {**before, "exclude_ai":1})
+
     def assert_no_project(self):
         for table in ("projects", "project_members", "project_statuses", "project_nas_settings", "audit_log", "tasks"):
             self.assertEqual(self.db.fetchall(f"SELECT * FROM {table}"), [], table)
