@@ -184,9 +184,15 @@ def verify(client, base, chromium, output):
         with guest_editor.expect_response(lambda r: r.request.method == "PATCH") as guest_write:
             guest_form.locator("button").click()
         assert guest_write.value.ok
-        assert set(guest_write.value.request.post_data_json) == {"description", "access_code"}
+        patch = guest_write.value.request.post_data_json
+        assert set(patch) == {"description", "access_code", "reviewer_key", "reviewer_name"}
+        assert patch["description"] == "客户确认文案" and not patch["reviewer_name"]
+        assert len(bytes.fromhex(patch["reviewer_key"])) == 32
+        # A description edit does not cast a vote or overwrite the team's rating.
+        assert api("GET", f"/api/assets/{target}")["rating"] == 5
+        assert api("GET", f"/api/shares/{editable['id']}/ratings")["total"] == 0
         expect(guest_editor.locator("#publicAssets")).to_contain_text("调色待确认")
-        expect(guest_editor.locator("#publicAssets")).to_contain_text("评级：5 / 5")
+        expect(guest_editor.locator("#publicAssets")).to_contain_text("评级：0 / 5")
         guest_editor.close()
         expect(card.locator("input[type=checkbox]")).to_be_checked()
         expect(page.locator("#workflowSummary .workflow-row").filter(has_text="调色待确认")).to_contain_text("1")
