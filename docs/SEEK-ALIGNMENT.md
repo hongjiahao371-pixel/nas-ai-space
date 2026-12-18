@@ -1,6 +1,6 @@
 # Seek 功能对照
 
-本表最近一次补充核对为 2026-12-18。正式 NAS 已部署[主线 75e61c2](PROGRESS.md)，内含网页采集扩展 0.8.2。表中的候选测试记录描述部署前的验证环境。各项已测格式、设备和账号范围见下表及版本验收记录。
+本表最近一次补充核对为 2026-12-18。正式 NAS 已部署[v1.15.1](ACCEPTANCE-v1.15.1.md)，内含网页采集扩展 0.8.4。表中的候选测试记录描述部署前的验证环境。各项已测格式、设备和账号范围见下表及版本验收记录。
 
 来源：[Seek 概览](https://fnnas.com/seek)、[文件管理](https://fnnas.com/seek/features/file-management)、[审阅](https://fnnas.com/seek/features/review)、[交付](https://fnnas.com/seek/features/delivery)、[格式清单](https://help.fnnas.com/articles/v1/seek/seek-format)、[代理与剪辑工具](https://help.fnnas.com/articles/v1/seek/seek-proxy)。
 
@@ -8,9 +8,9 @@
 |---|---|---|
 | 文档画面搜索与逐页审阅 | 支持局部参考图、限定项目、按文件分组、断点续跑。素材库和项目可跳页、切回完整排版、按页搜索 | PDF 1 GB、前 10,000 页，设计源文件 256 MB、500 页，三种 Office 格式 64 MB。[验收与使用](ACCEPTANCE-document-pages.md) |
 | 项目批量生成代理 | 可多选当前视频版本，准备三档播放代理或两档 ProRes 剪辑代理 | NAS 隔离环境五档通过，另验 25 fps 与 29.97 丢帧下载。[逐项验收](ACCEPTANCE-design-search-batch.md) |
-| [多分辨率代理预览](https://help.fnnas.com/articles/v1/seek/seek-proxy) | 素材库可预生成播放代理，项目和素材库可切换画质。同源自动任务复用已有副本 | [12 月 17 日候选验收](ACCEPTANCE-playback-quality.md)，两个浏览器实测，未部署 |
-| 2026-12-15 第二批候选 | 尼康 Z 8 NEV 原片解码、云缓存超时切回直连、扩展 0.8.4 文件入库和剪辑标记核对 | [12 月 15 日补测](ACCEPTANCE-seek-nikon-delivery.md)，未部署 |
-| 2026-12-15 候选功能 | DXF 透视图纸、三维动画、专业视频代理登记、裁剪图查找、截断 PNG 部分索引、云缓存内容比对、扩展 0.8.3 | [逐项实测与边界](ACCEPTANCE-seek-preview-retrieval.md)，未部署 |
+| [多分辨率代理预览](https://help.fnnas.com/articles/v1/seek/seek-proxy) | 素材库可预生成播放代理，项目和素材库可切换画质。同源自动任务复用已有副本 | [12 月 17 日候选验收](ACCEPTANCE-playback-quality.md)，两个浏览器实测，已随 v1.15.1 部署 |
+| 2026-12-15 第二批候选 | 尼康 Z 8 NEV 原片解码、云缓存超时切回直连、扩展 0.8.4 文件入库和剪辑标记核对 | [12 月 15 日补测](ACCEPTANCE-seek-nikon-delivery.md)，v1.15.1 已部署，NEV 解码器需另装 |
+| 2026-12-15 候选功能 | DXF 透视图纸、三维动画、专业视频代理登记、裁剪图查找、截断 PNG 部分索引、云缓存内容比对、扩展 0.8.3 | [逐项实测与边界](ACCEPTANCE-seek-preview-retrieval.md)，已随 v1.15.1 部署 |
 | [访客字段权限](https://help.fnnas.com/articles/v1/seek/seek-share) | 原链接可修改评论、下载和五个字段的权限。描述、评级、状态可授权编辑 | 两个浏览器实测收回权限、重新开放和旧表单拦截。关闭下载仍可播放。[记录](ACCEPTANCE-visitor-permissions.md) |
 | 项目审阅原片关联 | 导出 Premiere XML 或 FCPXML 时可在本机匹配不同子目录中的同名原片 | Chromium、Firefox 逐条回读通过。桌面剪辑软件导入仍待验证。[使用与验收](ACCEPTANCE-editor-relink.md) |
 | [版本与交付](https://help.fnnas.com/articles/v1/seek/seek-add-version) | 仅当前版的链接换版后重查旧预览、下载和附件。到期响应不重新显示内容，永久删除回收本地水印副本 | 已覆盖指定版与历史授权、跨版本意见、迟到的请求及在途任务。[记录](ACCEPTANCE-project-workflow.md#换版和延迟响应复测) |
