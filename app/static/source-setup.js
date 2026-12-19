@@ -4,10 +4,10 @@ function createSourceSetup() {
   const status = $('#sourceStatus'), ai = $('#sourceAiModal'), aiForm = $('#sourceAiForm');
   const sources = () => state.libraries.filter(x => !x.is_system);
   const active = row => ['pending','running'].includes(row.last_discovery?.status);
-  const problem = row => !active(row) && (
+  const system = row => row.is_system;
+  const problem = row => !system(row) && !active(row) && (
     row.last_discovery?.incomplete || ['failed','cancelled'].includes(row.last_discovery?.status) ||
     (!row.last_scan_at && !row.last_discovery && !Number(row.file_count)));
-  const system = row => row.is_system;
   const dismissKey = () => 'nasAiOnboardingDismissed:'+state.user?.id;
   const folderIcon = '<svg class="source-folder" viewBox="0 0 48 48" aria-hidden="true"><path fill="#91b6ff" d="M4 12a4 4 0 0 1 4-4h12l5 5h15a4 4 0 0 1 4 4v20H4z"/><rect x="3" y="16" width="42" height="24" rx="4" fill="#417bf2"/></svg>';
   const action = (key, text, cls='text-button') =>

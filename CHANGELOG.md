@@ -3,6 +3,12 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.18.1] - 2026-12-20
+
+- Disable Add to Project while file details load and retain the selected file when creating a project.
+- Show an empty upload area without prompting users to scan it.
+- Test slow file requests and synchronize browser checks with mobile navigation and session expiry.
+
 ## [1.18.0] - 2026-12-19
 
 - Confirm the installation folder or choose subfolders, recover failed scans and keep existing records when a directory becomes inaccessible.

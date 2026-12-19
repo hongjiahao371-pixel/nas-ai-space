@@ -85,6 +85,9 @@ def verify(client, base, root, chrome, output):
                 return response.json(), response.request.post_data_json
 
         login(token)
+        uploads = page.locator("#libraryCards .library-card").filter(has_text="上传空间")
+        expect(uploads).to_contain_text("暂无文件")
+        expect(uploads).not_to_contain_text("扫描")
         page.locator(f'#libraryLibTree [data-rail-lib="{lid}"]').click()
         page.locator("#libraryKind").select_option("image")
         expect(page.locator("#librarySource")).to_have_value(str(lid))
@@ -192,8 +195,22 @@ def verify(client, base, root, chrome, output):
         fid = next(item["id"] for item in api("GET", f"/api/files?library_id={lid}")["items"]
                    if item["name"] == "策划.txt")
         page.goto(base + f"/#library?file={fid}")
-        page.reload()
-        page.locator("#addFileToProject").click()
+        file_name = page.locator("#fileName")
+        attach = page.locator("#addFileToProject")
+        expect(file_name).to_have_text("策划.txt")
+        expect(attach).to_be_enabled()
+        # Hold the details request across reload to test a genuinely pending viewer.
+        pending = []
+        detail_url = base + f"/api/files/{fid}"
+        page.route(detail_url, pending.append, times=1)
+        with page.expect_request(detail_url):
+            page.reload()
+        expect(file_name).to_have_text("正在载入")
+        expect(attach).to_be_disabled()
+        pending.pop().continue_()
+        expect(file_name).to_have_text("策划.txt")
+        expect(attach).to_be_enabled()
+        attach.click()
         expect(name).to_have_value("策划")
         expect(page.locator("#projectFirstFile")).to_contain_text("策划.txt")
         expect(page.locator("#projectCreateNas")).to_be_hidden()

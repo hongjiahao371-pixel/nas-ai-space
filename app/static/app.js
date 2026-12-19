@@ -324,6 +324,7 @@ function closeModal(modal) {
     fileViewerRequest += 1;
     videoMomentRequest += 1;
     state.currentFile = null;
+    $('#addFileToProject').disabled = true;
     state.currentFileUrl = '';
     $('#filePreview').innerHTML = '';
   }
@@ -2811,6 +2812,7 @@ async function openFileViewer(fileId, matchTime = null, page = null) {
   const request = ++fileViewerRequest;
   videoMomentRequest += 1;
   const modal = $('#fileModal');
+  $('#addFileToProject').disabled = true;
   openModal(modal);
   state.currentFile = null;
   state.currentFileUrl = '';
@@ -2832,6 +2834,7 @@ async function openFileViewer(fileId, matchTime = null, page = null) {
     ]);
     if (request !== fileViewerRequest || !modal.classList.contains('open')) return;
     state.currentFile = details;
+    $('#addFileToProject').disabled = false;
     $('#searchFileFrame').hidden = details.kind !== 'video';
     state.currentFileUrl = ticket.url;
     $('#fileKind').textContent = details.kind === 'image' ? '照片详情' : details.kind === 'video' ? '视频详情' : '文件详情';

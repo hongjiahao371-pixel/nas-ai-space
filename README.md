@@ -2,9 +2,9 @@
 
 部署在 NAS 上的本地多模态 AI 生产力平台。它把文档、图片、音视频和项目资料变成可检索知识、可执行任务与可交付成果；前端、后端、任务调度、索引、向量库和模型服务均在 NAS 内运行，默认不把文件发送到公网。
 
-**v1.18.0** 支持[首次选择文件夹、自动扫描与快速建项目](docs/ACCEPTANCE-first-use.md)、[波形、版本对比与自动导出](docs/ACCEPTANCE-review-comparison.md)和[历史版本云缓存、相机审阅配对、剪辑代理关联与离线推理](docs/ACCEPTANCE-cloud-camera-editors.md)。可拉取[应用及媒体镜像](docs/RELEASE-NOTES-v1.18.0.md)，或使用下方安装向导。
+**v1.18.1** 支持[首次选择文件夹、自动扫描与快速建项目](docs/ACCEPTANCE-first-use.md)、[波形、版本对比与自动导出](docs/ACCEPTANCE-review-comparison.md)和[历史版本云缓存、相机审阅配对、剪辑代理关联与离线推理](docs/ACCEPTANCE-cloud-camera-editors.md)。可拉取[应用及媒体镜像](docs/RELEASE-NOTES-v1.18.1.md)，或使用下方安装向导。
 
-v1.18.0 镜像内置网页采集扩展 0.8.5。批量采集时，可给每项素材追加标签、编辑和复制提示词，并从上传记录打开素材或所在文件夹。Pinterest 和移动版微博采集会核对当前作品。来源阻止直传时，可选取已保存的对应文件入库。[下载扩展与安装说明](docs/GETTING-STARTED.md#安装网页采集扩展)
+v1.18.1 镜像内置网页采集扩展 0.8.5。批量采集时，可给每项素材追加标签、编辑和复制提示词，并从上传记录打开素材或所在文件夹。Pinterest 和移动版微博采集会核对当前作品。来源阻止直传时，可选取已保存的对应文件入库。[下载扩展与安装说明](docs/GETTING-STARTED.md#安装网页采集扩展)
 
 升级服务后，请从项目的「网页采集」重新下载扩展，并在浏览器中重新加载。
 
@@ -72,7 +72,7 @@ bash install-ai-space.sh
 也可下载 [正式发布包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases)，解压后运行：
 
 ```bash
-VERSION=v1.18.0
+VERSION=v1.18.1
 cd "nas-ai-space-${VERSION}"
 scripts/nas-ai wizard
 ```
