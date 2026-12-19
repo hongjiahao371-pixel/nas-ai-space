@@ -104,6 +104,29 @@ class CreateProjectNasTests(unittest.TestCase):
         self.watcher.refresh.assert_not_called()
         self.submit.assert_not_called()
 
+    def test_automatic_export_is_explicit_scoped_and_revocable(self):
+        from app import main
+
+        policy = {"sidecar": True, "editing": "720p"}
+        directory = str(self.folder)
+        self.create(409, ingest=policy)
+        self.create(409, directory=directory, ingest={"sidecar": True})
+        self.create(422, directory=directory, ingest={**policy, "sidecar": "true"})
+        with patch.object(main, "settings", replace(main.settings, mutation_roots=())):
+            self.create(409, directory=directory, ingest=policy)
+        self.assert_no_project()
+        writable = replace(main.settings, mutation_roots=((self.root, self.root),))
+        with patch.object(main, "settings", writable):
+            self.actor.update(role="member", user_id=self.member)
+            self.create(403, directory=directory, ingest=policy)
+            self.actor.update(role="admin", user_id=self.admin)
+            pid = self.create(directory=directory, ingest=policy)["id"]
+            self.assertTrue(self.ws.ingest_policy(pid)["sidecar"])
+            self.db.initialize()
+            self.assertTrue(self.ws.ingest_policy(pid)["sidecar"])
+            self.ws.update_nas_settings(pid, None, False, False)
+            self.assertNotIn("sidecar", self.ws.ingest_policy(pid))
+
     def test_auto_intake_requires_admin_and_valid_binding(self):
         policy = {"auto_sync": True, "playback":"480p", "editing":"720p"}
         self.create(409, ingest=policy)

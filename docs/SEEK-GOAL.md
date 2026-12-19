@@ -6,6 +6,8 @@
 
 ## 本次交付
 
+2026-12-19 [审阅与自动导出候选](ACCEPTANCE-review-comparison.md)已在本机和 NAS 隔离容器验证。正式服务保留 v1.17.0。
+
 2026-12-19 已完成 [v1.17.0 发布验收](ACCEPTANCE-v1.17.0.md)。[六项工作流](ACCEPTANCE-seek-workflows.md)涵盖入库、试看、选片、安装及交付。
 
 2026-12-18 已完成 [v1.16.0 发布验收](ACCEPTANCE-v1.16.0.md)。此前的候选记录保留原测试条件。

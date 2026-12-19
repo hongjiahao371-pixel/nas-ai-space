@@ -36,7 +36,10 @@ async def dispatch(tasks):
     if sum(len(db.active_tasks(t)) for t in ("editing_proxy", "library_media_proxy")) >= 6:
         return
     rows = db.fetchall("""SELECT q.version_id,i.playback,i.editing,v.file_id,v.archived_at,
-            a.cover_version_id,p.status FROM ingest_proxy_queue q JOIN project_ingest i ON i.project_id=q.project_id
+            a.cover_version_id,p.status,
+            EXISTS(SELECT 1 FROM project_proxy_exports e WHERE e.project_id=i.project_id
+                   AND e.profile=i.editing AND q.version_id>e.after_version) AS sidecar
+            FROM ingest_proxy_queue q JOIN project_ingest i ON i.project_id=q.project_id
             JOIN projects p ON p.id=i.project_id JOIN asset_versions v ON v.id=q.version_id
             JOIN assets a ON a.id=v.asset_id AND a.project_id=i.project_id ORDER BY q.version_id LIMIT 2""")
     for row in rows:
@@ -55,7 +58,8 @@ async def dispatch(tasks):
                     except (OSError, ValueError, PermissionError):
                         revision = "offline"
                     await tasks.submit_unique("editing_proxy", {
-                        "version_id": vid, "revision": revision, "profile": row["editing"]}, priority=3)
+                        "version_id": vid, "revision": revision, "profile": row["editing"],
+                        **({"auto_export": True} if row["sidecar"] else {})}, priority=3)
         db.execute("DELETE FROM ingest_proxy_queue WHERE version_id=?", (vid,))
 
 

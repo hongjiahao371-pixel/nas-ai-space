@@ -40,8 +40,8 @@ from app.services.backup_store import BackupStore
 from app.services.backup_schedule import BackupSchedule
 from app.services.recovery import create_database_backup, database_points
 from app.services.document_preview import document_preview, supports_document_preview
-from app.services.design_search import PAGE_LIMIT, document_pdf, page_count, page_thumbnail, supports_pages
-from app.services.document_preview import LAYOUT_EXTENSIONS
+from app.services.design_search import PAGE_LIMIT, document_pdf, page_count, page_thumbnail, render_page, supports_pages
+from app.services.document_preview import LAYOUT_EXTENSIONS, MAX_PDF_BYTES
 from app.services.office_preview import office_pdf_path
 from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, DESIGN_EXTENSIONS, create_thumbnail
 from app.services.hardware import detect_hardware, memory_runtime, runtime_metrics
@@ -63,7 +63,7 @@ from app.services.multimodal import MultimodalService
 from app.services.video_moments import VideoMoments
 from app.services.integration_keys import create_key, public_keys, resolve_key, allowed_request
 from app.services.watcher import LibraryWatcher
-from app.services import live_preview
+from app.services import audio_waveform, live_preview
 from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
 from app.services.scanner import indexed_source_path, RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
@@ -251,9 +251,21 @@ class ProjectFields(BaseModel):
 
 
 class IngestPolicy(BaseModel, extra="forbid"):
+    sidecar: bool = Field(default=False, strict=True)
     auto_sync: bool = False
     playback: Literal["", "480p", "720p", "1080p"] = ""
     editing: Literal["", "720p", "1080p"] = ""
+
+
+def _validate_auto_export(policy: IngestPolicy | None, directory: Path | None):
+    if policy and policy.sidecar:
+        if not directory or not policy.editing:
+            raise HTTPException(409, "自动写入需要关联 NAS 目录并选择 ProRes 档位")
+        from app.services.editing_proxy import check_export_directory
+        try:
+            check_export_directory(settings, directory)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, "此关联目录没有可写维护挂载，请关闭自动写入或配置挂载") from exc
 
 
 class ProjectCreate(ProjectFields):
@@ -2861,6 +2873,7 @@ def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="无法读取项目目录，请重新选择") from exc
         if not os.access(directory, os.R_OK | os.X_OK):
             raise HTTPException(status_code=403, detail="无法读取这个文件夹，请检查 NAS 目录权限")
+    _validate_auto_export(payload.ingest, directory)
     try:
         project = state.workspaces.create_project(
             payload.name,
@@ -2929,6 +2942,7 @@ def update_project_nas(project_id: int, payload: ProjectNASUpdate, principal: Au
         for task in state.database.active_tasks(name)
     ):
         raise HTTPException(status_code=409, detail="请等当前目录扫描结束后再重新关联")
+    _validate_auto_export(payload.ingest, directory)
     try:
         relocated = state.workspaces.update_nas_settings(
             project_id, directory, payload.all_members, payload.exclude_ai, expected_exclude_ai=payload.expected_exclude_ai,
@@ -5273,6 +5287,53 @@ def _stream_editing_bundle(ticket):
                              })
 
 
+_guest_page_slots = threading.BoundedSemaphore(2)
+
+
+@app.get("/api/workspace-media/{ticket}/pages")
+def guest_pdf_page(ticket: str, page: int | None = Query(None, ge=1, le=PAGE_LIMIT)):
+    # Only decode the PDF already issued to this viewer. A protected archive
+    # must always use its pre-stamped JPEGs, never a source document.
+    entry, share = _workspace_media_entry(ticket)
+    if (not share or entry[4] or entry[1] != "application/pdf" or not entry[7]
+            or share["options"].get("file_watermark") or not share["can_view_versions"]):
+        raise HTTPException(404, "此预览没有可对比的页面")
+    path = Path(entry[0])
+    if not _guest_page_slots.acquire(timeout=2):
+        raise HTTPException(429, "文档正在生成，请稍后再试")
+    headers = {"Cache-Control": "private, no-store"}
+    try:
+        stat = path.stat()
+        if path.is_symlink() or not path.is_file() or stat.st_size > MAX_PDF_BYTES:
+            raise ValueError("unavailable")
+        if page is None:
+            result = JSONResponse({"available": min(PAGE_LIMIT, page_count(path))}, headers=headers)
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                frame = Path(tmp) / "preview.jpg"
+                render_page(path, page, frame)
+                result = Response(frame.read_bytes(), media_type="image/jpeg", headers=headers)
+        updated = path.stat()
+        if (stat.st_ino, stat.st_size, stat.st_mtime_ns) != (updated.st_ino, updated.st_size, updated.st_mtime_ns):
+            raise ValueError("changed")
+        _workspace_media_entry(ticket)
+        return result
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(409, "该页无法读取，请检查原件或重新打开分享") from exc
+    finally:
+        _guest_page_slots.release()
+
+
+@app.get("/api/workspace-media/{ticket}/waveform")
+def workspace_waveform(ticket: str):
+    entry, _ = _workspace_media_entry(ticket)
+    if entry[4] or not entry[1].startswith("audio/"):
+        raise HTTPException(404, "此预览没有音频波形")
+    levels = audio_waveform.peaks(Path(entry[0]))
+    _workspace_media_entry(ticket)  # Link permissions can change during decoding.
+    return JSONResponse({"peaks": levels}, headers={"Cache-Control": "private, no-store"})
+
+
 @app.get("/api/workspace-media/{ticket}")
 def workspace_media(ticket: str, local: bool = False, comment_preview: bool = False, page: int = 1) -> Response:
     if ticket.startswith("bundle."):
@@ -6442,8 +6503,7 @@ async def live_video(ticket: str):
     return await live_preview.stream(path)
 
 
-@app.get("/api/media/{ticket}")
-def ticketed_media(ticket: str) -> FileResponse:
+def _ticketed_file(ticket: str):
     with MEDIA_TICKETS_LOCK:
         entry = state.media_tickets.get(ticket)
         if not entry or entry[1] <= time.monotonic():
@@ -6454,6 +6514,22 @@ def ticketed_media(ticket: str) -> FileResponse:
     row = state.database.get_file(entry[0])
     if not row or not Path(row["path"]).is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
+    return row
+
+
+@app.get("/api/media/{ticket}/waveform")
+def media_waveform(ticket: str):
+    row = _ticketed_file(ticket)
+    if row["kind"] != "audio":
+        raise HTTPException(404, "此素材没有音频波形")
+    levels = audio_waveform.peaks(Path(row["path"]))
+    _ticketed_file(ticket)
+    return JSONResponse({"peaks": levels}, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/media/{ticket}")
+def ticketed_media(ticket: str) -> FileResponse:
+    row = _ticketed_file(ticket)
     disposition = "attachment" if _is_active_content(row["mime_type"]) else "inline"
     return FileResponse(
         row["path"],

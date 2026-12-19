@@ -636,6 +636,12 @@ CREATE TABLE IF NOT EXISTS project_ingest (
     editing TEXT NOT NULL DEFAULT '',
     next_sync INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS project_proxy_exports (
+    project_id INTEGER PRIMARY KEY REFERENCES project_ingest(project_id) ON DELETE CASCADE,
+    directory TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    after_version INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ingest_proxy_queue (
     version_id INTEGER PRIMARY KEY REFERENCES asset_versions(id) ON DELETE CASCADE,
     project_id INTEGER NOT NULL REFERENCES project_ingest(project_id) ON DELETE CASCADE

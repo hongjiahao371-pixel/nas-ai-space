@@ -232,11 +232,17 @@ class WorkspaceService:
         )
 
     def ingest_policy(self, project_id):
-        return self.database.fetchone("SELECT auto_sync,playback,editing FROM project_ingest WHERE project_id=?",
+        policy = self.database.fetchone("SELECT auto_sync,playback,editing FROM project_ingest WHERE project_id=?",
                                       (project_id,)) or {"auto_sync": 0, "playback": "", "editing": ""}
+
+        if self.database.fetchone("SELECT 1 FROM project_proxy_exports WHERE project_id=?", (project_id,)):
+            policy["sidecar"] = True
+        return policy
 
     @staticmethod
     def _save_ingest(conn, project_id, policy, directory):
+        conn.execute("DELETE FROM project_proxy_exports WHERE project_id=? AND directory<>?",
+                     (project_id, str(directory or "")))
         if policy is None:
             if not directory:
                 conn.execute("UPDATE project_ingest SET auto_sync=0 WHERE project_id=?", (project_id,))
@@ -246,6 +252,16 @@ class WorkspaceService:
         conn.execute("""INSERT INTO project_ingest(project_id,auto_sync,playback,editing) VALUES(?,?,?,?)
             ON CONFLICT(project_id) DO UPDATE SET auto_sync=excluded.auto_sync,playback=excluded.playback,
             editing=excluded.editing,next_sync=0""", (project_id, policy.auto_sync, policy.playback, policy.editing))
+        if policy.sidecar:
+            if not directory or not policy.editing:
+                raise ValueError("请选择可写目录和剪辑档位")
+            # Do not retroactively export versions queued before explicit opt-in.
+            conn.execute("""INSERT INTO project_proxy_exports(project_id,directory,profile,after_version)
+                VALUES(?,?,?,(SELECT coalesce(max(id),0) FROM asset_versions))
+                ON CONFLICT(project_id) DO UPDATE SET profile=excluded.profile,after_version=excluded.after_version
+                WHERE profile<>excluded.profile""", (project_id, str(directory), policy.editing))
+        else:
+            conn.execute("DELETE FROM project_proxy_exports WHERE project_id=?", (project_id,))
         if not policy.playback and not policy.editing:
             conn.execute("DELETE FROM ingest_proxy_queue WHERE project_id=?", (project_id,))
 

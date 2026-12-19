@@ -2886,7 +2886,7 @@ async function openFileViewer(fileId, matchTime = null, page = null) {
       $('#videoMomentQuery').value = state.searchQuery || '';
       loadVideoMoments(fileId, $('#videoMomentQuery').value);
     } else if (details.kind === 'audio') {
-      $('#filePreview').innerHTML = `<div class="audio-preview">${icon('audio')}<audio controls preload="metadata" src="${esc(ticket.preview_url || ticket.url)}"></audio></div>`;
+      $('#filePreview').innerHTML = audioPlayer(ticket.preview_url || ticket.url);
       seekReviewTime($('#filePreview audio'), matchTime);
     } else if (details.mime_type === 'application/pdf') {
       $('#filePreview').innerHTML = `<iframe src="${esc(ticket.url + fragment)}" title="${esc(details.name)}"></iframe>`;
@@ -3254,9 +3254,24 @@ async function loadProjectWorkspace(projectId, quiet = false) {
   }
 }
 
+async function confirmProxyExport(fields, previous) {
+  if (!fields.sidecar.checked) return true;
+  if (!fields.directory.value || !fields.editing.value) {
+    toast('自动写入需要先关联 NAS 目录并选择 ProRes 档位', true);
+    return false;
+  }
+  if (previous?.ingest?.sidecar && previous.directory === fields.directory.value &&
+      previous.ingest.editing === fields.editing.value) return true;
+  return confirmDialog({
+    title: '自动写入剪辑代理？',
+    body: '新入库视频会在关联目录内的原片旁创建 .nasAIProxy 文件夹。ProRes 副本可能比原片更大。原片和同名冲突文件不会被替换。',
+    confirmText:'开启自动写入',
+  });
+}
+
 function ingestOptions(fields) {
   return {auto_sync: Boolean(fields.directory.value && fields.auto_sync.checked),
-    editing: fields.editing.value, playback:fields.playback.value};
+    editing: fields.editing.value, playback:fields.playback.value, ...(fields.sidecar.checked ? {sidecar:true} : {})};
 }
 const projectNasForm = $('#projectNasForm');
 let projectNasPicker = {path:'', parent:'', next_offset:null};
@@ -3309,6 +3324,7 @@ $('#projectNasButton').addEventListener('click', () => {
   const data = state.projectDetails.nas;
   projectNasForm.dataset.project = state.currentProjectId;
   projectNasForm.elements.auto_sync.checked = Boolean(data.ingest?.auto_sync);
+  projectNasForm.elements.sidecar.checked = Boolean(data.ingest?.sidecar);
   projectNasForm.elements.playback.value = data.ingest?.playback || '';
   projectNasForm.elements.editing.value = data.ingest?.editing || '';
   projectNasForm.elements.directory.value = data.directory || '';
@@ -3356,6 +3372,8 @@ projectNasForm.addEventListener('submit', async event => {
     if (!fields.all_members.checked && state.projectDetails.nas.all_members && !await confirmDialog({
       title: '收回全员查看权限？', body: teamAccessWarning, confirmText: '收回权限',
     })) return;
+    if (!await confirmProxyExport(fields, state.projectDetails.nas)) return;
+    if (project !== state.currentProjectId || !$('#projectNasModal').classList.contains('open')) return;
     const data = await api(`/api/projects/${project}/nas`, {method:'PUT', body:JSON.stringify({
       directory:fields.directory.value, all_members:fields.all_members.checked, exclude_ai:fields.exclude_ai.checked,
       ingest:ingestOptions(fields), expected_exclude_ai:Boolean(state.projectDetails.nas.exclude_ai),
@@ -5908,7 +5926,7 @@ function updateReviewActions(version) {
   lookButton.disabled = version.look_status === 'processing';
   lookButton.textContent = version.look_status === 'processing' ? 'LUT 生成中'
     : version.look_status === 'error' ? '重试 LUT 预览' : 'LUT 预览';
-  $('#compareVersions').hidden = (state.currentAsset?.versions?.length || 0) < 2;
+  $('#compareVersions').hidden = !comparisonGroup(version) || !state.currentAsset?.versions.some(v => v.id !== version.id && comparisonGroup(v) === comparisonGroup(version));
   $('#compareVersions').textContent = state.versionCompare ? '退出对比' : '版本对比';
 }
 
@@ -5939,68 +5957,61 @@ async function refreshEditingProxy(sequence = ++editingProxySequence) {
 }
 $('#editingProxyProfile').addEventListener('change',()=>refreshEditingProxy());
 
+function comparisonGroup(version) {
+  if (!version) return '';
+  if (version.kind === 'document' && /\.(pdf|docx|pptx|xlsx|cdr|indd|idml)$/i.test(version.file_name)) return 'pages';
+  return ['image','video','audio'].includes(version.kind) ? version.kind : '';
+}
+
 async function toggleVersionCompare() {
   if (!state.currentAsset || !state.currentVersionId) return;
   if (state.versionCompare) return loadReviewVersion(state.currentVersionId);
   const current = state.currentAsset.versions.find(item => Number(item.id) === Number(state.currentVersionId));
-  const other = state.currentAsset.versions.find(item => item.id !== current?.id && item.kind === current.kind);
-  if (!current || !other || !['image', 'video'].includes(current.kind)) return toast('请选择两个图片版本或两个视频版本进行对比', true);
+  const other = state.currentAsset.versions.find(item => item.id !== current?.id && comparisonGroup(item) === comparisonGroup(current));
+  if (!comparisonGroup(current) || !other) return toast('需要两个可预览的同类版本', true);
   await renderVersionComparison(other.id, current.id);
 }
 
 let versionCompareRequest = 0;
 let reviewVersionRequest = 0;
 async function renderVersionComparison(leftId, rightId) {
-  if (leftId === rightId) return toast('请选择两个不同的版本', true);
   const request = ++versionCompareRequest;
   const asset = state.currentAsset;
   const current = asset?.versions.find(item => item.id === rightId);
   const other = asset?.versions.find(item => item.id === leftId);
-  if (!current || !other) return;
+  const group = comparisonGroup(current);
+  if (!current || !other || !group || comparisonGroup(other) !== group || leftId === rightId) return;
   reviewVersionRequest += 1;
   $('#reviewPlayback').hidden = true;
   state.versionCompare = true;
   disposeReviewViewer();
-  $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
-  $('#reviewCanvas').innerHTML = '<div class="viewer-loading">正在准备版本对比…</div>';
+  const host = $('#reviewCanvas');
+  $$('video, audio', host).forEach(media => media.pause());
+  host.innerHTML = '<div class="viewer-loading">正在准备版本对比…</div>';
   $('#reviewFilmstrip').innerHTML = eipPreviewNote([current.file_name, other.file_name].find(name => /\.eip$/i.test(name || '')));
   $('#compareVersions').textContent = '退出对比';
+  const active = () => request === versionCompareRequest && state.versionCompare && state.currentAsset === asset && $('#assetReviewModal').classList.contains('open');
+  const prepare = async version => {
+    const endpoint = '/api/asset-versions/' + version.id;
+    if (group === 'pages') {
+      const meta = await api(endpoint + '/pages');
+      return {...version, kind: group, available: meta.available};
+    }
+    const ticket = await api(endpoint + '/ticket?variant=best&auto_prepare=true', {method:'POST'});
+    if (ticket.preview_status) throw Error('版本预览尚未就绪，请等待代理准备完成后重试');
+    return {...version, url:ticket.url};
+  };
   try {
-    const [left, right] = await Promise.all([
-      api(`/api/asset-versions/${other.id}/ticket?variant=best&auto_prepare=true`, {method:'POST'}),
-      api(`/api/asset-versions/${current.id}/ticket?variant=best&auto_prepare=true`, {method:'POST'}),
-    ]);
-    if (request !== versionCompareRequest || !state.versionCompare || state.currentAsset !== asset || !$('#assetReviewModal').classList.contains('open')) return;
-    const choices = selected => asset.versions.filter(item => item.kind === current.kind).map(item =>
-      `<option value="${item.id}" ${item.id === selected ? 'selected' : ''}>V${item.version_number} · ${esc(item.label || item.file_name)}</option>`).join('');
-    const pickers = `<div class="compare-pickers"><label>左侧版本<select data-compare-left>${choices(leftId)}</select></label><label>右侧版本<select data-compare-right>${choices(rightId)}</select></label></div>`;
-    if (left.preview_status || right.preview_status) {
-      $('#reviewCanvas').innerHTML = '<div class="empty-state"><b>版本预览尚未就绪</b><p>请退出对比，等待代理准备完成后重试。</p></div>';
-      return;
-    }
-    if (current.kind === 'image') {
-      $('#reviewCanvas').innerHTML = `${pickers}<div class="version-compare overlay-compare"><img src="${esc(left.url)}" alt="左侧版本"><div class="compare-overlay"><img src="${esc(right.url)}" alt="右侧版本"></div><input class="compare-slider" type="range" min="0" max="100" value="50" aria-label="版本对比范围"></div>`;
-      $('.compare-slider').addEventListener('input', event => {
-        $('.compare-overlay').style.clipPath = `inset(0 ${100 - Number(event.target.value)}% 0 0)`;
-      });
-    } else {
-      $('#reviewCanvas').innerHTML = `${pickers}<div class="version-compare side-compare"><video controls preload="auto" data-frame-rate="${Number(other.frame_rate) || 25}" src="${esc(left.url)}"></video><video controls preload="auto" data-frame-rate="${Number(current.frame_rate) || 25}" src="${esc(right.url)}"></video></div><p class="compare-sync-status" role="status">正在载入两个版本…</p>`;
-      const {bindVideoComparison} = await import('/assets/video-compare.js?v=1');
-      if (request !== versionCompareRequest || !state.versionCompare || state.currentAsset !== asset) return;
-      const players = $$('#reviewCanvas video');
-      reviewViewerDispose = bindVideoComparison(players[0], players[1], $('.compare-sync-status'));
-      players.forEach(media => media.addEventListener('timeupdate', updateReviewTimecode));
-    }
-    for (const select of $$('#reviewCanvas .compare-pickers select')) select.addEventListener('change', () => {
-      const l = Number($('[data-compare-left]').value), r = Number($('[data-compare-right]').value);
-      if (l === r) { select.value = select.hasAttribute('data-compare-left') ? leftId : rightId; return toast('请选择两个不同的版本', true); }
-      renderVersionComparison(l, r);
+    const [left,right,tools] = await Promise.all([prepare(other),prepare(current),import('/assets/video-compare.js?v=2')]);
+    if (!active()) return;
+    reviewViewerDispose = tools.mountComparison(host, asset.versions.filter(v=>comparisonGroup(v) === group), left, right, {
+      audio:audioPlayer, change:renderVersionComparison, onTime:updateReviewTimecode,
+      pageImage:(v,n) => authenticatedBlobUrl('/api/asset-versions/'+v.id+'/pages?page='+n),
     });
   } catch (error) {
-    if (request !== versionCompareRequest || state.currentAsset !== asset) return;
-    state.versionCompare = false;
-    toast(error.message, true);
-    await loadReviewVersion(state.currentVersionId);
+    if (!active()) return;
+    host.innerHTML = `<div class="empty-state"><p>${esc(error.message)}</p><button type="button" class="secondary">重试对比</button></div>`;
+    $('button',host).onclick = () => renderVersionComparison(leftId,rightId);
   }
 }
 
@@ -6095,7 +6106,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     } else if (version.kind === 'video') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<video controls preload="metadata" src="${esc(ticket.url)}"></video>`);
     } else if (version.kind === 'audio') {
-      $('#reviewCanvas').insertAdjacentHTML('afterbegin', `<audio controls src="${esc(ticket.url)}"></audio>`);
+      $('#reviewCanvas').insertAdjacentHTML('afterbegin', audioPlayer(ticket.url));
     } else if (version.mime_type === 'application/pdf') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', layoutPreviewMarkup(ticket.url, version.file_name));
     } else {
@@ -6127,7 +6138,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     }
     const artifacts = [];
     if (version.filmstrip_path) artifacts.push('filmstrip');
-    if (version.waveform_path) artifacts.push('waveform');
+    if (version.kind !== 'audio' && version.waveform_path) artifacts.push('waveform');
     let artifactUrl = '';
     for (const variant of artifacts) {
       try {
@@ -7215,6 +7226,10 @@ function layoutPreviewMarkup(url, name) {
   return notes[extension]?`<div class="design-layout-preview"><p role="note">${esc(notes[extension])}</p>${frame}</div>`:frame;
 }
 
+function audioPlayer(url) {
+  return `<div class="audio-preview"><audio-waveform></audio-waveform><audio controls preload="metadata" src="${esc(url)}"></audio></div>`;
+}
+
 function publicStage(version) {
   if (version?.preview_status === 'processing') return '<div class="empty-state"><b>正在准备预览</b><button class="secondary" type="button" data-refresh-watermark data-auto-preview>刷新预览</button></div>';
   if (version?.preview_status === 'error') return '<div class="empty-state"><b>预览生成失败，请联系项目负责人</b></div>';
@@ -7236,7 +7251,7 @@ function publicStage(version) {
     const cloud = version.cloud_quality && version.qualities?.[version.cloud_quality];
     return `<video controls playsinline preload="metadata" src="${esc(cloud || version.media_url)}"${cloud ? ' data-cloud-playback' : ''}></video>`;
   }
-  if (version.kind === 'audio') return `<audio controls preload="metadata" src="${esc(version.media_url)}"></audio>`;
+  if (version.kind === 'audio') return audioPlayer(version.media_url);
   if (version.mime_type === 'application/pdf') return layoutPreviewMarkup(version.media_url, version.file_name);
   return `<a class="secondary" href="${esc(version.media_url)}" target="_blank" rel="noopener">打开 ${esc(version.file_name)}</a>`;
 }
@@ -7509,8 +7524,81 @@ function publicVersionDescription(asset, version) {
   return `<p>${esc(asset.description || version?.caption || '')}</p>${eipPreviewNote(version?.file_name)}`;
 }
 
-function publicVersionButtons(asset, current) {
-  return asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}" aria-pressed="${version.id === current?.id}">V${version.version_number} · ${esc(version.label || version.file_name)}${asset.versions.length > 1 && version.id === asset.current_version_id ? ' · 当前' : ''}</button>`).join('');
+function guestCompareGroup(version) {
+  if (!version?.media_url || version.preview_status || (version.watermark_status && version.watermark_status !== 'ready')) return '';
+  if (version.preview_format === 'pdf_pages') return 'pages';
+  if (version.mime_type === 'application/pdf') return 'pdf';
+  return ['image','audio','video'].includes(version.kind) ? version.kind : '';
+}
+
+function guestCompareChoices(asset, current, share = state.publicShareData?.share) {
+  const group = guestCompareGroup(current);
+  if (!group || !share?.can_view_versions || share.version_locked) return [];
+  return asset.versions.filter(v => guestCompareGroup(v) === group);
+}
+
+let endGuestComparison = null;
+async function compareGuestVersions(card) {
+  const data = state.publicShareData;
+  const asset = data?.assets.find(a => a.id === Number(card.dataset.publicAsset));
+  if (!asset) return;
+  const current = publicDisplayVersion(asset);
+  const versions = guestCompareChoices(asset, current);
+  if (versions.length < 2) return;
+  const tools = await import('/assets/video-compare.js?v=2');
+  if (!card.isConnected || state.publicShareData !== data || !data.assets.includes(asset) || publicDisplayVersion(asset) !== current) return;
+  endGuestComparison?.();
+  $$('audio,video', $('#publicAssets')).forEach(el => el.pause());
+  const dialog = document.createElement('dialog');
+  dialog.className = 'guest-comparison';
+  dialog.setAttribute('aria-label','版本对比');
+  dialog.innerHTML = '<header><b>版本对比</b><button type="button" class="secondary">退出对比</button></header><div class="guest-compare-host"></div>';
+  document.body.append(dialog);
+  let dispose;
+  const close = () => {
+    if (endGuestComparison !== close) return;
+    endGuestComparison = null;
+    dispose?.();
+    dialog.close();
+    dialog.remove();
+  };
+  endGuestComparison = close;
+  dialog.onclose = close;
+  $('button',dialog).onclick = close;
+  const host = $('.guest-compare-host',dialog);
+  const pick = async id => {
+    const version = versions.find(v => v.id === id);
+    const kind = guestCompareGroup(version);
+    if (kind !== 'pdf') return {...version, url:version.media_url, kind, available:version.page_count};
+    const url = version.media_url + '/pages';
+    const response = await fetch(url, {cache:'no-store'});
+    if (!response.ok) throw Error('暂时无法读取文档，请刷新分享后重试');
+    return {...version, url, kind:'pages', available:(await response.json()).available};
+  };
+  let serial = 0;
+  const show = async (l,r) => {
+    const request = ++serial;
+    dispose?.();
+    dispose = null;
+    host.textContent = '正在准备版本对比…';
+    try {
+      const [left,right] = await Promise.all([pick(l), pick(r)]);
+      if (request !== serial || endGuestComparison !== close) return;
+      dispose = tools.mountComparison(host, versions, left, right, {
+        audio:audioPlayer, change:show, watermark:publicWatermark(data.share),
+        pageImage:(v,n) => v.url + '?page=' + n,
+      });
+    } catch {
+      if (request === serial && endGuestComparison === close) host.textContent = '暂时无法读取版本，请刷新分享后重试';
+    }
+  };
+  show(versions.find(v=>v.id !== current.id).id, current.id);
+  dialog.showModal();
+}
+
+function publicVersionButtons(asset, current, share) {
+  const compare = guestCompareChoices(asset,current,share).length >= 2 ? '<button type="button" data-guest-compare>版本对比</button>' : '';
+  return compare + asset.versions.map(version => `<button data-public-version="${version.id}" data-public-asset-id="${asset.id}" aria-pressed="${version.id === current?.id}">V${version.version_number} · ${esc(version.label || version.file_name)}${asset.versions.length > 1 && version.id === asset.current_version_id ? ' · 当前' : ''}</button>`).join('');
 }
 
 function publicStageContent(version, share) {
@@ -7530,6 +7618,9 @@ function updatePublicVersion(card, asset, version, share) {
   $('.public-frame-controls', card)?.remove();
   stage.innerHTML = publicStageContent(version, share);
   $('.public-comment-list', card).innerHTML = publicComments(asset, version.id, share);
+  const row = $('.public-version-row', card);
+  $('[data-guest-compare]', row)?.remove();
+  if (guestCompareChoices(asset,version).length >= 2) row.insertAdjacentHTML('afterbegin','<button type="button" data-guest-compare>版本对比</button>');
   for (const button of $$('[data-public-version]', card)) {
     button.setAttribute('aria-pressed', String(Number(button.dataset.publicVersion) === Number(version.id)));
   }
@@ -7561,7 +7652,7 @@ async function refreshPublicWatermark(button) {
     if (index < 0) return;
     state.publicShareData.assets[index] = asset;
     const version = publicDisplayVersion(asset);
-    for (const button of $$('[data-public-version]', card)) button.remove();
+    for (const button of $$('[data-public-version],[data-guest-compare]', card)) button.remove();
     $('.public-download', card).insertAdjacentHTML('beforebegin', publicVersionButtons(asset, version));
     if (version) updatePublicVersion(card, asset, version, data.share);
   } catch (error) { toast(error.message, true); }
@@ -7569,6 +7660,7 @@ async function refreshPublicWatermark(button) {
 }
 
 function renderPublicShare(data, append = false) {
+  if (!append) endGuestComparison?.();
   if(!append&&publicModelDispose){publicModelDispose();publicModelDispose=null;}
   const brand = $('#publicBrand');
   brand.textContent = data.share.brand_name || 'NAS AI Space';
@@ -7586,7 +7678,7 @@ function renderPublicShare(data, append = false) {
     if (current) state.publicVersionIds[asset.id] = Number(current.id);
     return `<article class="public-asset" data-public-asset="${asset.id}">
       <div class="public-asset-stage">${publicStageContent(current, data.share)}</div>
-      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><div class="public-version-description">${publicVersionDescription(asset, current)}</div><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${publicVersionButtons(asset, current)}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? publicCommentForm(asset.id, current) : ''}</div></div>
+      <div class="public-asset-info"><div><h2>${esc(asset.title)}</h2><div class="public-version-description">${publicVersionDescription(asset, current)}</div><div class="public-visible-fields">${publicAssetFields(asset, current)}</div><div class="public-version-row">${data.share.version_locked ? '<span class="locked-release">指定交付版</span>' : ''}${publicVersionButtons(asset, current, data.share)}<span class="public-download">${publicDownload(current, data.share)}</span><span class="public-quality-slot">${publicQuality(current)}</span></div>${publicAssetEditor(asset, data.share)}</div><div><div class="public-comment-list">${publicComments(asset, current?.id, data.share)}</div>${data.share.can_comment ? publicCommentForm(asset.id, current) : ''}</div></div>
     </article>`;
   }).join('');
   const container = $('#publicAssets');
@@ -7687,6 +7779,7 @@ async function guestRequest(url, {json, ...options}) {
 }
 
 function clearGuestView(message = '') {
+  endGuestComparison?.();
   // Invalidate in-flight page loads before detaching media and guest drafts.
   publicShareRevision++;
   publicShareRefreshing = false;
@@ -9119,6 +9212,9 @@ document.addEventListener('click', async event => {
     }
     return;
   }
+  if (event.target.closest('[data-guest-compare]')) {
+    return compareGuestVersions(event.target.closest('[data-public-asset]')).catch(err=>toast(err.message,true));
+  }
   const publicVersion = event.target.closest('[data-public-version]');
   if (publicVersion && state.publicShareData) {
     const assetData = state.publicShareData.assets.find(item => Number(item.id) === Number(publicVersion.dataset.publicAssetId));
@@ -9762,6 +9858,7 @@ $('#projectForm').addEventListener('submit', async event => {
     if (!$('#projectNasPicker').hidden) return toast('请先使用当前目录或取消选择', true);
     values.all_members = fields.all_members.checked;
     values.exclude_ai = fields.exclude_ai.checked;
+    if (!await confirmProxyExport(fields) || session !== projectCreateSession) return;
     const policy = ingestOptions(fields);
     if (policy.auto_sync || policy.playback || policy.editing) values.ingest = policy;
     if (fields.directory.value) values.directory = fields.directory.value;

@@ -227,6 +227,55 @@ def _generate(database, settings, version_id, profile, expected_revision, user_i
     return {"version_id": version_id, "profile": profile, "frames": actual["frames"]}
 
 
+def check_export_directory(settings, folder):
+    if not folder.is_dir() or folder.resolve() != folder:
+        raise ValueError("关联目录已改变")
+    for logical, physical in settings.mutation_roots:
+        if folder.is_relative_to(logical):
+            mapped = physical / folder.relative_to(logical)
+            if (mapped.resolve() == mapped and mapped.is_dir() and os.path.samefile(folder, mapped)
+                    and os.access(mapped, os.W_OK | os.X_OK)):
+                return mapped
+    raise PermissionError("没有可写维护挂载")
+
+
+def publish_automatic(database, settings, payload, cancelled):
+    """Publish only new current versions inside the still-authorized project binding."""
+    vid, profile = int(payload["version_id"]), payload["profile"]
+    with _CACHE_LOCK:
+        if cancelled():
+            raise InterruptedError("已取消自动写入")
+        policy = database.fetchone(
+            """SELECT e.directory,n.library_id FROM project_proxy_exports e
+               JOIN project_nas_settings n ON n.project_id=e.project_id AND n.directory=e.directory
+               JOIN projects p ON p.id=e.project_id AND p.status='active'
+               JOIN libraries l ON l.id=n.library_id AND l.enabled=1
+               JOIN assets a ON a.project_id=e.project_id
+               JOIN asset_versions v ON v.asset_id=a.id AND a.cover_version_id=v.id
+               WHERE v.id=? AND v.id>e.after_version AND e.profile=? AND v.archived_at IS NULL""",
+            (vid, profile))
+        if not policy:
+            return None
+        _, file, source = source_context(database, settings, vid)
+        folder = Path(policy["directory"])
+        if file["library_id"] != policy["library_id"] or not source.is_relative_to(folder):
+            return None
+        mapped = check_export_directory(settings, folder)
+        parent = sidecar_parent(settings, source)
+        if not parent.is_relative_to(mapped) or source.resolve() != source:
+            raise ValueError("原片已不在授权目录")
+        rev = payload["revision"]
+        if revision(source) != rev:
+            raise ValueError("原片已变化，未写入")
+        needed = (directory(settings, vid, profile, rev) / "proxy.mov").stat().st_size
+        if shutil.disk_usage(parent).free < needed + MIN_FREE_BYTES:
+            raise OSError("原片目录剩余空间不足，剪辑代理已保留在缓存中")
+        result = _publish_sidecar(database, settings, vid, profile, None, rev)
+        database.audit("asset.editing_proxy.auto_export", "system", target_type="asset_version",
+                       target_id=str(vid), detail=result)
+        return result
+
+
 def sidecar_parent(settings, source):
     source = source.resolve()
     if source.is_relative_to(settings.upload_root.resolve()):

@@ -173,7 +173,8 @@ class TaskManager:
         if task_type == "generate_proxy":
             return task_type, payload.get("version_id")
         if task_type == "editing_proxy":
-            return task_type, payload.get("version_id"), payload.get("profile"), payload.get("revision")
+            return (task_type, payload.get("version_id"), payload.get("profile"), payload.get("revision"),
+                    bool(payload.get("auto_export")))
         if task_type == "share_cloud_cache":
             return task_type, payload.get("share_id"), payload.get("revision", ""), payload.get("repair_version")
         if task_type == "project_colors":
@@ -350,6 +351,17 @@ class TaskManager:
                         lambda: self.database.is_task_cancelled(task_id),
                     )
                     message = "剪辑代理已生成并完成媒体属性校验"
+                    if task["payload"].get("auto_export"):
+                        from app.services.editing_proxy import publish_automatic
+                        published = await asyncio.to_thread(
+                            publish_automatic, self.database, self.settings, task["payload"],
+                            lambda: self.database.is_task_cancelled(task_id),
+                        )
+                        if published:
+                            result["sidecar"] = published
+                            message = "剪辑代理已校验并写入原片旁的 .nasAIProxy"
+                        else:
+                            message = "剪辑代理已缓存，此版本不在自动写入范围内"
                 elif task["type"] == "comment_video_preview":
                     payload = task["payload"]
                     await asyncio.to_thread(
