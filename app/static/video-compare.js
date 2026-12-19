@@ -49,6 +49,57 @@ export function bindVideoComparison(left, right, status) {
   return () => { disposed = true; controller.abort(); cancelAnimationFrame(frame); stop(); };
 }
 
+// Each share ticket stays tied to the same version, quality and watermark.
+// Never substitute the original file or the other side's ticket.
+function watchCloudSide(video, peer, label, quality) {
+  const url = new URL(video.src);
+  if (url.origin !== location.origin || !url.pathname.startsWith('/api/workspace-media/')) return;
+  url.searchParams.set('local','true');
+  const route = document.createElement('small');
+  route.className = 'compare-route';
+  route.textContent = quality + ' · 云缓存';
+  route.setAttribute('role','status');
+  label.append(route);
+  const controller = new AbortController();
+  let timer;
+  const clear = () => { clearTimeout(timer); timer = null; };
+  const fallback = event => {
+    if (controller.signal.aborted || !video.isConnected) return;
+    event?.stopImmediatePropagation();
+    clear();
+    controller.abort();
+    const position = Math.max(video.currentTime,peer.currentTime);
+    const playing = !video.paused || !peer.paused;
+    const rate = video.playbackRate;
+    video.pause();
+    peer.pause();
+    route.textContent = quality + ' · 已切换 NAS 直连';
+    video.onloadedmetadata = () => {
+      video.onloadedmetadata = null;
+      if (!video.isConnected) return;
+      video.playbackRate = rate;
+      if (position) video.currentTime = Math.min(position,video.duration);
+      if (playing) video.play().catch(()=>{});
+    };
+    video.src = url.href;
+  };
+  const watch = () => {
+    if (timer || video.ended) return;
+    const before = video.currentTime;
+    timer = setTimeout(() => {
+      timer = null;
+      if (video.readyState < 2 || (!video.paused && video.readyState < 3 &&
+          Math.abs(before - video.currentTime)<.05)) fallback();
+    },10000);
+  };
+  const on = (name, fn) => video.addEventListener(name,fn,{capture:true,signal:controller.signal});
+  on('error',fallback);
+  for (const name of ['waiting','stalled','seeking','loadstart']) on(name,watch);
+  for (const name of ['playing','canplay','seeked','ended']) on(name,clear);
+  watch();
+  return () => { clear(); controller.abort(); video.onloadedmetadata = null; };
+}
+
 // Pan as a fraction of each image's visible overflow. Letterboxing stays centered.
 function bindZoom(stage, sides, select) {
   let x = 0, y = 0, drag;
@@ -201,6 +252,7 @@ export function mountComparison(host, versions, left, right, {change, audio, wat
   const zoom = tools.querySelector('[aria-label="同步缩放"]');
   const stopZoom = zoom && bindZoom(stage,sides,zoom);
   let stop, serial = 0;
+  const routes = [];
   const temporary = new Set();
   function release() {
     temporary.forEach(url => URL.revokeObjectURL(url));
@@ -243,6 +295,8 @@ export function mountComparison(host, versions, left, right, {change, audio, wat
   }
   if (timed) {
     const [a,b] = stage.querySelectorAll('video,audio');
+    if (left.cloud) routes.push(watchCloudSide(a,b,picks[0].parentNode,left.cloud));
+    if (right.cloud) routes.push(watchCloudSide(b,a,picks[1].parentNode,right.cloud));
     stop = bindVideoComparison(a,b,status);
     const play = tools.querySelector('[data-sync-play]'), sound = tools.querySelector('[data-switch-audio]'), range = tools.querySelector('input');
     let speaker = b;
@@ -284,6 +338,7 @@ export function mountComparison(host, versions, left, right, {change, audio, wat
     compact.removeEventListener('change',describeSides);
     ++serial;
     release();
+    routes.forEach(cleanup => cleanup?.());
     stopZoom?.();
     stop?.();
     for (const media of stage.querySelectorAll('video,audio')) {

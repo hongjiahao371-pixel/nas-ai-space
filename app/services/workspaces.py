@@ -907,15 +907,15 @@ class WorkspaceService:
 
     def version(self, version_id: int) -> dict[str, Any] | None:
         version = self.database.fetchone(
-            """SELECT av.*, f.library_id, f.relative_path, f.status AS index_status, f.metadata_json,
+            """SELECT av.*, cp.fps AS paired_fps, cp.frames AS paired_frames, substr(cp.proxy_path,-28,24) AS pair_key, f.library_id, f.relative_path, f.status AS index_status, f.metadata_json,
                COALESCE(NULLIF(f.manual_caption, ''), f.ai_caption, '') AS caption
-               FROM asset_versions av LEFT JOIN files f ON f.id = av.file_id WHERE av.id = ?""",
+               FROM asset_versions av LEFT JOIN files f ON f.id = av.file_id LEFT JOIN camera_review_pairs cp ON cp.version_id=av.id AND cp.proxy_path=av.proxy_path WHERE av.id = ?""",
             (version_id,),
         )
         if not version:
             return None
         metadata = self._loads(version.pop("metadata_json", "{}"), {})
-        version["frame_rate"] = float(metadata.get("frame_rate") or 0) or None
+        version["frame_rate"] = float(metadata.get("frame_rate") or version.get("paired_fps") or 0) or None
         return version
 
     def update_version(self, version_id: int, changes: dict[str, Any]) -> None:
@@ -1218,17 +1218,17 @@ class WorkspaceService:
         if not asset:
             return None
         versions = self.database.fetchall(
-            """SELECT av.*, f.library_id, f.relative_path, f.status AS index_status,
+            """SELECT av.*, cp.fps AS paired_fps, cp.frames AS paired_frames, substr(cp.proxy_path,-28,24) AS pair_key, f.library_id, f.relative_path, f.status AS index_status,
                f.metadata_json,
                COALESCE(NULLIF(f.manual_caption, ''), f.ai_caption, '') AS caption
-               FROM asset_versions av LEFT JOIN files f ON f.id = av.file_id
+               FROM asset_versions av LEFT JOIN files f ON f.id = av.file_id LEFT JOIN camera_review_pairs cp ON cp.version_id=av.id AND cp.proxy_path=av.proxy_path
                WHERE av.asset_id = ? AND av.archived_at IS NULL
                ORDER BY COALESCE(av.sort_order, av.version_number) DESC, av.version_number DESC""",
             (asset_id,),
         )
         for version in versions:
             metadata = self._loads(version.pop("metadata_json", "{}"), {})
-            version["frame_rate"] = float(metadata.get("frame_rate") or 0) or None
+            version["frame_rate"] = float(metadata.get("frame_rate") or version.get("paired_fps") or 0) or None
         comments = self.database.fetchall(
             """SELECT rc.*, u.display_name, u.username FROM review_comments rc
                LEFT JOIN users u ON u.id = rc.user_id WHERE rc.asset_id = ?

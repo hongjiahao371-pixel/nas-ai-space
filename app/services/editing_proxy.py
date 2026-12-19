@@ -14,6 +14,7 @@ import zipfile
 from fractions import Fraction
 from pathlib import Path
 
+from app.static.editor_link import sample_digest
 from app.services.multimodal import MultimodalService
 from app.services.mov_display import IDENTITY, display_matrix, scaled_matrix, set_proxy_matrix
 from app.services.workspaces import EDIT_ROLES, WorkspaceService
@@ -198,7 +199,10 @@ def _generate(database, settings, version_id, profile, expected_revision, user_i
         manifest = {"schema": 1, "version_id": version_id, "profile": profile, "codec": "prores_proxy",
                     "source_name": source.name, "source_revision": rev, "source_bytes": source.stat().st_size,
                     "proxy_relative_path": relative.as_posix(), "original": original, "proxy": actual,
-                    "proxy_bytes": target.stat().st_size}
+                    "proxy_bytes": target.stat().st_size,
+                    "source_sample": sample_digest(source), "proxy_sample": sample_digest(target)}
+        if cancelled() or revision(source) != rev:
+            raise InterruptedError("原片已变化或任务已取消")
         (work / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
         instructions = ("NAS AI Space 剪辑代理\n\n将本 ZIP 解压到原片所在文件夹，显示隐藏文件夹后打开 "
                         + relative.parent.as_posix() + "。原片不会被替换。\n\n"

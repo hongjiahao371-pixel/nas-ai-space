@@ -502,7 +502,11 @@ def _generate_proxy_locked(
     # Explicit requests still regenerate. An automatic request can reuse another
     # worker's finished proxy, or repair one missing rendition without replacing it.
     cached = Path(version["proxy_path"] or "")
-    if source_revision is not None and usable_proxy(cached) and cached.resolve().parent == target.resolve():
+    paired = cached.name.startswith("camera-") and database.fetchone(
+        "SELECT 1 FROM camera_review_pairs WHERE version_id=? AND proxy_path=?", (version_id,str(cached)))
+    if (source_revision is not None or paired) and usable_proxy(cached) and cached.resolve().parent == target.resolve():
+        if paired:
+            database.execute("UPDATE asset_versions SET proxy_status='ready', proxy_error=''" + _CURRENT_VERSION, scope)
         if ensure_quality and not usable_proxy(low_bitrate_path(cached, ensure_quality)):
             progress(.45, f"正在补齐 {ensure_quality} 视频代理")
             generate_low_bitrate_variants(cached, cancelled, qualities=(ensure_quality,))

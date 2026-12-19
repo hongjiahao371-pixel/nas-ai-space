@@ -18,7 +18,10 @@ function permission(url) {
 function sourcePage(value) {
   try {
     const url = webUrl(value);
-    url.search = '';
+    const ids = url.searchParams.getAll('id');
+    const product = ['item.taobao.com','detail.tmall.com'].includes(url.hostname) &&
+      url.pathname==='/item.htm' && ids.length===1 && /^\d{1,30}$/.test(ids[0]);
+    url.search = product ? '?id='+ids[0] : '';
     url.hash = '';
     return url.href;
   } catch { return ''; }

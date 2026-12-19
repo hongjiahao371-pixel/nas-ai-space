@@ -127,7 +127,20 @@ function socialPermalink(value) {
     return 'https://x.com/' + (status[1] || 'i/web') + '/status/' + status[2];
   const pin = /^\/pin\/(?:[^/]+-)?(\d{1,25})\/?$/.exec(url.pathname);
   if (pin && host === 'pinterest.com') return 'https://www.pinterest.com/pin/' + pin[1] + '/';
-  throw new Error('请使用 X 帖子或 Pinterest 单个 Pin 的完整链接');
+  const rules = [
+    ['douyin.com', /^\/(?:video|note)\/\d+\/?$/],
+    ['xiaohongshu.com', /^\/(?:explore|discovery\/item)\/[a-f0-9]+\/?$/i],
+    ['instagram.com', /^\/(?:p|reel|tv)\/[\w-]+\/?$/],
+    ['weibo.com', /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)\/?$/],
+    ['m.weibo.cn', /^\/(?:detail|status|\d+)\/[A-Za-z0-9]+\/?$/],
+    ['bilibili.com', /^\/video\/(?:BV[\da-zA-Z]+|av\d+)\/?$/],
+    ['item.jd.com', /^\/\d+\.html$/],
+  ];
+  if (rules.some(([domain, path]) => domain === host && path.test(url.pathname))) return url.origin + url.pathname;
+  if (['item.taobao.com','detail.tmall.com'].includes(url.hostname) && url.pathname === '/item.htm' &&
+      url.searchParams.getAll('id').length === 1 && /^\d+$/.test(url.searchParams.get('id')))
+    return url.origin + url.pathname + '?id=' + url.searchParams.get('id');
+  throw new Error('请填写支持平台的单个作品或商品详情页完整链接');
 }
 
 const offlineForm = $('#socialImport');
@@ -302,7 +315,7 @@ async function collect(tab,merge=false) {
     if(!merge||result.discardPrevious||pageMaterials?.url!==result.url) {
       pageMaterials=result;selected.clear();lastSelected=null;$('#promptOption').hidden=true;renderCandidates();
     }
-    if ($('#destination').value==='nas' && ['X','Pinterest'].includes(result.site)) {
+    if ($('#destination').value==='nas' && result.site) {
       const field = offlineForm.elements.permalink;
       if (!field.value && !offlineForm.elements.files.files.length) {
         try { field.value = socialPermalink(tab.url); } catch {}

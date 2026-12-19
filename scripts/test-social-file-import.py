@@ -205,6 +205,14 @@ with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib
                 [
                     ("https://x.com/test/status/123?x=private", "X"),
                     ("https://www.pinterest.com/pin/12345/#private", "Pinterest"),
+                    ("https://www.xiaohongshu.com/explore/abc123?xsec_token=private", "小红书"),
+                    ("https://www.douyin.com/video/123?share=private", "抖音"),
+                    ("https://m.weibo.cn/detail/123#private", "微博"),
+                    ("https://www.instagram.com/p/ABC-123/?igsh=private", "Instagram"),
+                    ("https://www.bilibili.com/video/BV123abc/?private", "哔哩哔哩"),
+                    ("https://item.jd.com/123.html?ref=private", "京东"),
+                    ("https://item.taobao.com/item.htm?id=123&track=private", "淘宝"),
+                    ("https://detail.tmall.com/item.htm?spm=private&id=123", "天猫"),
                 ]
             ):
                 put("[name=author]", "QA")
@@ -230,6 +238,8 @@ with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib
                     assert "双浏览器" in item["tags"] and detail["folder_id"] == folder
                     desc = detail["description"]
                     assert url.split("?")[0].split("#")[0] in desc and "private" not in desc and "QA" in desc
+                    if site in ("天猫","淘宝"):
+                        assert "item.htm?id=123" in desc, desc
                     ticket = req(
                         "POST", f"/api/asset-versions/{detail['cover_version_id']}/ticket?variant=original"
                     )

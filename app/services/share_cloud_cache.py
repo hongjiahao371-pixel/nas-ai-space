@@ -226,30 +226,41 @@ class ShareCloudCache:
             raise ValueError("核对期间交付内容已更新，请刷新后重试")
         return result
 
+    def video_scope(self, share):
+        """Bound the snapshot by both assets and video versions, without loading comments."""
+        page = self.workspaces.list_assets(
+            share["project_id"], **self.workspaces.share_asset_filters(share), limit=MAX_ASSETS + 1,
+        )
+        if page["total"] > MAX_ASSETS:
+            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材，请缩小分享范围")
+        pinned = share["options"].get("version_id")
+        history = bool(share["can_view_versions"] and pinned is None)
+        selected = {item["id"]: pinned or item["version_id"] for item in page["items"]}
+        if not selected:
+            return page, []
+        field = "av.asset_id" if history else "av.id"
+        rows = self.database.fetchall(
+            f"""SELECT av.id, av.asset_id, av.file_id, av.kind, av.version_number, av.proxy_path,
+                       f.path, f.status, f.size, f.mtime_ns
+                FROM asset_versions av LEFT JOIN files f ON f.id=av.file_id
+                WHERE {field} IN ({','.join('?' for _ in selected)}) AND av.archived_at IS NULL AND av.kind='video'
+                ORDER BY av.asset_id, av.version_number DESC LIMIT ?""",
+            [*(selected if history else selected.values()), MAX_ASSETS + 1],
+        )
+        videos = [v for v in rows if history or selected.get(v["asset_id"]) == v["id"]]
+        if len(videos) > MAX_ASSETS:
+            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 个视频版本，请缩小范围或仅分享当前版")
+        return page, videos
+
     def _delivery_videos(self, share_id: int):
         if not self.configured:
             raise ValueError("管理员尚未配置对象存储")
         share = self._share(share_id)
         options = share["options"]
         quality = options.get("cloud_quality")
-        if quality not in LOW_BITRATE_PROFILES or share["can_view_versions"]:
+        if quality not in LOW_BITRATE_PROFILES:
             raise ValueError("此链接未启用有效的视频云缓存")
-        page = self.workspaces.list_assets(
-            share["project_id"], **self.workspaces.share_asset_filters(share), limit=MAX_ASSETS + 1,
-        )
-        if page["total"] > MAX_ASSETS:
-            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材，请缩小分享范围")
-        # The cache supports only the current or a single pinned version.
-        # Avoid loading full histories, comment bodies, or media metadata.
-        selected = {item["id"]: options.get("version_id") or item["version_id"] for item in page["items"]}
-        rows = self.database.fetchall(
-            f"""SELECT av.id, av.asset_id, av.file_id, av.kind, av.version_number, av.proxy_path,
-                       f.path, f.status, f.size, f.mtime_ns
-                FROM asset_versions av LEFT JOIN files f ON f.id=av.file_id
-                WHERE av.id IN ({','.join('?' for _ in selected)}) AND av.archived_at IS NULL AND av.kind='video'""",
-            list(selected.values()),
-        ) if selected else []
-        videos = [v for v in rows if selected.get(v["asset_id"]) == v["id"]]
+        page, videos = self.video_scope(share)
         logo = self.workspaces.share_logo(share_id) if options.get("watermark_logo") else ""
         cached = [self._cached_version(share, v, quality, logo) for v in videos]
         return options, quality, page, videos, cached
@@ -336,128 +347,117 @@ class ShareCloudCache:
         share = self._share(share_id, expected_revision)
         revision = str(share["options"].get("cloud_revision") or "")
         quality = share["options"].get("cloud_quality")
-        if quality not in LOW_BITRATE_PROFILES or share["can_view_versions"]:
+        if quality not in LOW_BITRATE_PROFILES:
             raise ValueError("此分享没有选择云缓存画质")
-        assets = self.workspaces.list_assets(
-            share["project_id"], **self.workspaces.share_asset_filters(share), limit=MAX_ASSETS + 1,
-        )
-        if assets["total"] > MAX_ASSETS:
-            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材")
+        _, videos = self.video_scope(share)
+        if repair_version is not None:
+            videos = [v for v in videos if v["id"] == repair_version]
+            if not videos:
+                raise ValueError("该版本已不在交付范围内")
         expiry = datetime.now(timezone.utc) + timedelta(days=self.settings.share_cache_days)
         share_deadline = share_expiry_utc(share["expires_at"])
         if share_deadline is not None:
             expiry = min(expiry, share_deadline)
-        if repair_version is not None:
-            # A one-video repair must leave every unrelated delivery reference intact.
-            assets["items"] = [
-                item for item in assets["items"]
-                if (share["options"].get("version_id") or item["version_id"]) == repair_version
-            ]
-            if not assets["items"]:
-                raise ValueError("该版本已不在交付范围内")
         uploaded = missing = covered = total_size = 0
         privacy_checked = False
         references: set[str] = set()
-        for index, item in enumerate(assets["items"]):
+        for index, target in enumerate(videos):
             if cancelled():
                 raise InterruptedError
             self._share(share_id, revision)
-            asset = self.workspaces.asset_detail(item["id"])
-            if asset is None or not self.workspaces.share_allows_asset(share, item["id"]):
+            asset = self.workspaces.asset_detail(target["asset_id"])
+            if asset is None or not self.workspaces.share_allows_asset(share, target["asset_id"]):
                 continue
-            versions = shared_versions(asset, share)
-            for version in versions:
-                if cancelled():
-                    raise InterruptedError
-                if version["kind"] != "video" or (repair_version is not None and version["id"] != repair_version):
-                    continue
-                file = self.database.get_file(version["file_id"]) if version.get("file_id") else None
-                if not file or file["status"] == "missing":
-                    missing += 1
-                    continue
-                try:
-                    count = len(assets["items"])
-                    path, recipe = self._rendition(
-                        share, version, file, quality,
-                        lambda pct, message: progress((index + pct * .85) / count, f"{index+1}/{count} · {message}"),
-                        cancelled,
+            version = next((v for v in shared_versions(asset, share) if v["id"] == target["id"]), None)
+            if not version or version["kind"] != "video" or version["file_id"] != target["file_id"]:
+                continue
+            file = self.database.get_file(version["file_id"]) if version.get("file_id") else None
+            if not file or file["status"] == "missing":
+                missing += 1
+                continue
+            try:
+                count = len(videos)
+                path, recipe = self._rendition(
+                    share, version, file, quality,
+                    lambda pct, message: progress((index + pct * .85) / count, f"{index+1}/{count} · {message}"),
+                    cancelled,
+                )
+                if not usable_proxy(path):
+                    raise ValueError("未生成可播放的代理")
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, IndexError):
+                logger.warning("无法生成云缓存视频，分享 %s，版本 %s", share_id, version["id"])
+                missing += 1
+                continue
+            if cancelled():
+                raise InterruptedError
+            if not self._still_shared(share_id, revision, version, file):
+                missing += 1
+                continue
+            size, fingerprint = self._fingerprint(path)
+            if not 0 < size <= MAX_OBJECT_BYTES or total_size + size > MAX_SHARE_BYTES:
+                raise ValueError("云缓存达到单文件 512 MB 或单分享 4 GB 限制")
+            total_size += size
+            with self._lock:
+                self._share(share_id, revision)
+                if repair_version is not None:
+                    used = self.database.fetchone(
+                        """SELECT coalesce(sum(o.size), 0) AS bytes FROM cloud_cache_links l
+                           JOIN cloud_cache_objects o USING(object_key)
+                           WHERE l.share_id=? AND o.backend=? AND o.version_id<>? AND o.ready=1
+                             AND julianday(l.expires_at)>julianday('now')""",
+                        (share_id, self.backend, repair_version),
                     )
-                    if not usable_proxy(path):
-                        raise ValueError("未生成可播放的代理")
-                except InterruptedError:
-                    raise
-                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, IndexError):
-                    logger.warning("无法生成云缓存视频，分享 %s，版本 %s", share_id, version["id"])
-                    missing += 1
-                    continue
-                if cancelled():
-                    raise InterruptedError
-                if not self._still_shared(share_id, revision, version, file):
-                    missing += 1
-                    continue
-                size, fingerprint = self._fingerprint(path)
-                if not 0 < size <= MAX_OBJECT_BYTES or total_size + size > MAX_SHARE_BYTES:
-                    raise ValueError("云缓存达到单文件 512 MB 或单分享 4 GB 限制")
-                total_size += size
-                with self._lock:
-                    self._share(share_id, revision)
-                    if repair_version is not None:
-                        used = self.database.fetchone(
-                            """SELECT coalesce(sum(o.size), 0) AS bytes FROM cloud_cache_links l
-                               JOIN cloud_cache_objects o USING(object_key)
-                               WHERE l.share_id=? AND o.backend=? AND o.version_id<>? AND o.ready=1
-                                 AND julianday(l.expires_at)>julianday('now')""",
-                            (share_id, self.backend, repair_version),
-                        )
-                        if used["bytes"] + size > MAX_SHARE_BYTES:
-                            raise ValueError("云缓存达到单分享 4 GB 限制")
-                    object_row = self.database.fetchone(
-                        """SELECT object_key, ready FROM cloud_cache_objects
-                           WHERE backend = ? AND version_id = ? AND quality = ? AND fingerprint = ?""",
-                        (self.backend, version["id"], quality, recipe or fingerprint),
-                    )
-                    if object_row and object_row["ready"] == -1:
-                        raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
-                    if repair_version is not None or not object_row or object_row["ready"] != 1:
-                        if not privacy_checked:
-                            self._check_bucket()
-                            privacy_checked = True
-                        if cancelled():
-                            raise InterruptedError
-                        if not self._still_shared(share_id, revision, version, file):
-                            missing += 1
-                            continue
-                        object_key = self._upload(version["id"], quality, path, recipe or fingerprint, size, fingerprint)
-                        uploaded += 1
-                    else:
-                        object_key = object_row["object_key"]
+                    if used["bytes"] + size > MAX_SHARE_BYTES:
+                        raise ValueError("云缓存达到单分享 4 GB 限制")
+                object_row = self.database.fetchone(
+                    """SELECT object_key, ready FROM cloud_cache_objects
+                       WHERE backend = ? AND version_id = ? AND quality = ? AND fingerprint = ?""",
+                    (self.backend, version["id"], quality, recipe or fingerprint),
+                )
+                if object_row and object_row["ready"] == -1:
+                    raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
+                if repair_version is not None or not object_row or object_row["ready"] != 1:
+                    if not privacy_checked:
+                        self._check_bucket()
+                        privacy_checked = True
                     if cancelled():
                         raise InterruptedError
                     if not self._still_shared(share_id, revision, version, file):
                         missing += 1
                         continue
-                    with self.database.transaction() as connection:
-                        self._check_link_revision(connection, share_id, revision, quality)
-                        if repair_version is not None:
-                            connection.execute(
-                                """DELETE FROM cloud_cache_links WHERE share_id=? AND object_key<>?
-                                   AND object_key IN (SELECT object_key FROM cloud_cache_objects
-                                                      WHERE backend=? AND version_id=?)""",
-                                (share_id, object_key, self.backend, repair_version),
-                            )
-                        if not connection.execute(
-                            "SELECT 1 FROM cloud_cache_objects WHERE object_key=? AND ready=1", (object_key,),
-                        ).fetchone():
-                            raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
+                    object_key = self._upload(version["id"], quality, path, recipe or fingerprint, size, fingerprint)
+                    uploaded += 1
+                else:
+                    object_key = object_row["object_key"]
+                if cancelled():
+                    raise InterruptedError
+                if not self._still_shared(share_id, revision, version, file):
+                    missing += 1
+                    continue
+                with self.database.transaction() as connection:
+                    self._check_link_revision(connection, share_id, revision, quality)
+                    if repair_version is not None:
                         connection.execute(
-                            """INSERT INTO cloud_cache_links(share_id, object_key, expires_at) VALUES (?, ?, ?)
-                               ON CONFLICT(share_id, object_key) DO UPDATE SET expires_at=excluded.expires_at""",
-                            (share_id, object_key, expiry.isoformat()),
+                            """DELETE FROM cloud_cache_links WHERE share_id=? AND object_key<>?
+                               AND object_key IN (SELECT object_key FROM cloud_cache_objects
+                                                  WHERE backend=? AND version_id=?)""",
+                            (share_id, object_key, self.backend, repair_version),
                         )
-                        connection.execute("UPDATE cloud_cache_objects SET idle_at=NULL WHERE object_key=?", (object_key,))
-                    references.add(object_key)
-                    covered += 1
-            progress((index + 1) / len(assets["items"]), f"已检查 {index + 1} 项，云缓存已就绪 {covered} 个视频")
+                    if not connection.execute(
+                        "SELECT 1 FROM cloud_cache_objects WHERE object_key=? AND ready=1", (object_key,),
+                    ).fetchone():
+                        raise RuntimeError("旧云缓存正在清理，请完成后再刷新")
+                    connection.execute(
+                        """INSERT INTO cloud_cache_links(share_id, object_key, expires_at) VALUES (?, ?, ?)
+                           ON CONFLICT(share_id, object_key) DO UPDATE SET expires_at=excluded.expires_at""",
+                        (share_id, object_key, expiry.isoformat()),
+                    )
+                    connection.execute("UPDATE cloud_cache_objects SET idle_at=NULL WHERE object_key=?", (object_key,))
+                references.add(object_key)
+                covered += 1
+            progress((index + 1) / len(videos), f"已检查 {index + 1} 项，云缓存已就绪 {covered} 个视频")
         if not covered:
             if missing:
                 raise ValueError("视频暂时无法缓存，请检查原件、可用空间和分享范围后刷新缓存")

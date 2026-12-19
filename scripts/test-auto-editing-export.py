@@ -80,6 +80,55 @@ def verify(c, base, library, page, out):
     assert any(s['codec_type']=='audio' for s in streams)
     assert hashlib.sha256(video.read_bytes()).digest()==digest
     print('PASS admin consent, original retained, automatic ProRes MOV, 50 frames and audio, sidecar manifest',flush=True)
+    # Use the actual downloaded helper with the automatically published ProRes files.
+    import sys
+    import xml.etree.ElementTree as ET
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from app.services.review_interchange import _fcpxml
+    asset_id = api("GET", root+"/assets")["items"][0]["id"]
+    page.goto(base+f"/#project?project={project}&asset={asset_id}")
+    page.locator("#openEditingProxy").click()
+    modal = page.locator("#editingProxyModal")
+    modal.locator("summary").click()
+    with page.expect_download() as item:
+        modal.locator("a[download]").click()
+    tool = library.parent/"editor_link.py"
+    item.value.save_as(tool)
+    assert tool.read_bytes() == Path("app/static/editor_link.py").read_bytes()
+    modal.locator(".modal-card").screenshot(path=out/"link.png")
+    modal.locator("[data-close]").click()
+    page.locator("#closeAssetReview").click()
+    xml = _fcpxml([dict(kind="video", title="剪辑", file_name=video.name, duration=2,
+                        frame_rate=25, time_start=.2, author="QA", body="保留此处")],"00:00:00:00",False)
+    review = tool.with_name("review.fcpxml")
+    review.write_bytes(xml.replace(b"file://localhost/clip.mov",video.as_uri().encode()))
+    linked = tool.with_name("linked.fcpxml")
+    jsx = tool.with_name("attach.jsx")
+    subprocess.run([sys.executable,tool,"--fcpxml",review,"-o",linked,video],check=True)
+    root_xml = ET.parse(linked)
+    assert root_xml.find(".//media-rep[@kind='original-media']").get("src") == video.as_uri()
+    assert root_xml.find(".//media-rep[@kind='proxy-media']").get("src") == mov.as_uri()
+    assert root_xml.find(".//marker").attrib==ET.parse(review).find(".//marker").attrib
+    subprocess.run([sys.executable,tool,"--premiere","-o",jsx,video],check=True)
+    sandbox = page.context.browser.new_page()
+    try:
+        for confirmed in (False,True):
+            result = sandbox.evaluate("""({jsx,src,dst,size,bytes,confirmed})=>{
+              const calls=[], messages=[];
+              function File(p){this.exists=true;this.fsName=p;this.length=p===src?size:bytes;}
+              function clip(path,used=false) {return {getMediaPath:()=>path,hasProxy:()=>used,
+                canProxy:()=>true,attachProxy:(file,mode)=>{calls.push([file,mode]);used=true;return 0;}};}
+              const children=[clip(src,true),clip('/another/clip.mov'),clip(src)];children.numItems=3;
+              const app={project:{rootItem:{children}}};
+              const ProjectItemType={BIN:2},confirm=()=>confirmed,alert=m=>messages.push(m);
+              eval(jsx);return {calls,messages};
+            }""",dict(jsx=jsx.read_text(),src=str(video),dst=str(mov),size=video.stat().st_size,
+                       bytes=mov.stat().st_size,confirmed=confirmed))
+            assert result["calls"]==([[str(mov),0]] if confirmed else []),result
+    finally:
+        sandbox.close()
+    assert hashlib.sha256(video.read_bytes()).digest()==digest
+    print("PASS UI download, FCPXML original + proxy + marker, Premiere JSX mocked API cancel, skip, attach")
     page.locator('#projectNasButton').click()
     expect(option).to_be_checked()
     option.uncheck()

@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, Header, HTTPException, Query, Request
@@ -3467,6 +3467,56 @@ def reorder_versions(asset_id: int, payload: AssetVersionOrder, principal: Auth)
     return {"ok": True}
 
 
+@app.delete("/api/asset-versions/{version_id}/camera-review")
+def detach_camera_review(version_id: int, principal: Auth, key: str = Query(pattern=r"^[0-9a-f]{24}$")):
+    from app.services import camera_review
+
+    def authorize():
+        return _version_context(version_id, principal, MANAGE_ROLES)[0]
+
+    result = camera_review.detach(state.database, settings, authorize, key)
+    _audit(principal, "asset.camera_review.detach", "asset_version", str(version_id), result)
+    return result
+
+
+@app.post("/api/asset-versions/{version_id}/camera-review", status_code=201)
+async def attach_camera_review(version_id: int, request: Request, principal: Auth,
+                               fps: str = Query(pattern=r"^[0-9]{1,6}(?:[/.][0-9]{1,6})?$"),
+                               frames: int = Query(ge=1, le=3456000)):
+    from app.services import camera_review
+
+    def authorize():
+        return _version_context(version_id, principal, MANAGE_ROLES)[0]
+
+    version = authorize()
+    target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id)
+    limit = min(settings.max_upload_bytes, camera_review.MAX_BYTES)
+    try:
+        expected = camera_review.context(state.database, settings, version)
+        target.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target, prefix=".pair-") as tmp:
+            incoming = Path(tmp) / "incoming.mov"
+            total = 0
+            with incoming.open("xb") as output:
+                async for part in request.stream():
+                    total += len(part)
+                    if total > limit:
+                        raise HTTPException(413, "代理过大，请压缩为较小的审阅视频")
+                    if shutil.disk_usage(target).free < len(part) + 256*1024*1024:
+                        raise HTTPException(507, "缓存空间不足")
+                    output.write(part)
+            if not total:
+                raise HTTPException(400, "请提供完整的 MOV 或 MP4")
+            result = await asyncio.to_thread(camera_review.attach, state.database, settings, authorize,
+                                             expected, incoming, fps, frames)
+    except (ZeroDivisionError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
+        raise HTTPException(409, "原片或代理校验失败，请核对帧率、帧数、时长和版本") from exc
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, "无法生成审阅代理，请检查原片、视频编码及剩余空间") from exc
+    _audit(principal, "asset.camera_review.attach", "asset_version", str(version_id), result)
+    return result
+
+
 @app.post("/api/asset-versions/{version_id}/proxy", status_code=202)
 async def create_asset_proxy(version_id: int, principal: Auth) -> dict[str, Any]:
     version, _, _ = _version_context(version_id, principal, EDIT_ROLES)
@@ -3665,6 +3715,9 @@ def _ready_playback_path(file, source_revision, version, quality):
     candidates = [library_proxy_path(settings, file, source_revision)]
     if version and version.get("proxy_status") == "ready":
         proxy = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version["id"]) / "proxy.mp4"
+        paired = Path(version.get("proxy_path") or "")
+        if paired.name.startswith("camera-") and paired.parent == proxy.parent and paired.suffix == ".mp4":
+            proxy = paired
         if str(proxy) == version.get("proxy_path") and usable_proxy(proxy):
             candidates.insert(0, proxy)
     for base in candidates:
@@ -4258,7 +4311,10 @@ def _validate_share_cache_config(share: dict[str, Any], quality: str) -> None:
     if not state.tasks.share_cloud_cache.configured:
         raise HTTPException(status_code=409, detail="管理员尚未配置对象存储")
     if share["can_view_versions"]:
-        raise HTTPException(status_code=400, detail="云缓存请选择当前或指定的交付版本")
+        try:
+            state.tasks.share_cloud_cache.video_scope(share)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     total = state.workspaces.list_assets(
         share["project_id"], **state.workspaces.share_asset_filters(share), limit=1,
     )["total"]
@@ -7229,6 +7285,8 @@ def _capture_image_format(path: Path) -> tuple[str, str]:
 
 
 SOCIAL_CAPTURE_SITES = {
+    "m.weibo.cn": "微博", "bilibili.com": "哔哩哔哩", "item.jd.com": "京东",
+    "item.taobao.com": "淘宝", "detail.tmall.com": "天猫",
     "douyin.com": "抖音", "xiaohongshu.com": "小红书", "pinterest.com": "Pinterest",
     "weibo.com": "微博", "x.com": "X", "twitter.com": "X", "instagram.com": "Instagram",
 }
@@ -7340,6 +7398,10 @@ async def _capture_project_media(request: Request, kind: Literal["image", "video
         host = str(parsed.hostname or "").lower()
         if parsed.scheme in {"http", "https"} and host and parsed.username is None:
             source = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+            if host in {"item.taobao.com","detail.tmall.com"} and parsed.path == "/item.htm":
+                ids = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=128).get("id", [])
+                if len(ids) == 1 and re.fullmatch("[0-9]{1,30}", ids[0]):
+                    source += "?id=" + ids[0]
             site = next((label for name, label in SOCIAL_CAPTURE_SITES.items()
                          if host == name or host.endswith("." + name)), "")
         else:

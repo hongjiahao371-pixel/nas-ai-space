@@ -5913,7 +5913,11 @@ function updateReviewActions(version) {
   for (const selector of ['#toggleAnchor', '#toggleDraw', '#clearDrawing']) $(selector).hidden = !canAnnotate;
   const proxyButton = $('#requestProxy');
   const proxyEligible = canEdit && ['video', 'audio'].includes(version.kind);
-  proxyButton.hidden = !proxyEligible;
+  proxyButton.hidden = !proxyEligible || Boolean(version.paired_frames);
+  const pair = $('#pairCamera');
+  pair.hidden = !['owner','manager'].includes(state.currentAsset?.access_role) || version.kind !== 'video' ||
+    !/\.(r3d|xocn|mxf|crm|nev)$/i.test(version.file_name) || (version.proxy_status === 'ready' && !version.paired_frames);
+  pair.textContent = version.paired_frames ? '已配对 '+version.paired_frames+' 帧 · 解除' : '配对审阅视频';
   proxyButton.disabled = version.proxy_status === 'processing';
   proxyButton.textContent = version.proxy_status === 'processing'
     ? '代理生成中'
@@ -5929,6 +5933,58 @@ function updateReviewActions(version) {
   $('#compareVersions').hidden = !comparisonGroup(version) || !state.currentAsset?.versions.some(v => v.id !== version.id && comparisonGroup(v) === comparisonGroup(version));
   $('#compareVersions').textContent = state.versionCompare ? '退出对比' : '版本对比';
 }
+
+const cameraForm = $('#cameraPairForm');
+$('#pairCamera').onclick = async () => {
+  const version = state.currentAsset?.versions.find(item => item.id === state.currentVersionId);
+  if (!version) return;
+  if (version.paired_frames) {
+    const assetId = state.currentAsset.id;
+    if (!await confirmDialog({title:'解除 V'+version.version_number+' 的审阅配对？', danger:true,
+      body:'将删除这份审阅代理及其省流版本，保留原片和评论。已分享的链接可能暂时无法播放。已发出的短期云地址可能仍可用至过期。',
+      confirmText:'确认解除配对'})) return;
+    try {
+      const result = await api('/api/asset-versions/'+version.id+'/camera-review?key='+encodeURIComponent(version.pair_key), {method:'DELETE'});
+      if (state.currentAsset?.id === assetId && state.currentVersionId === version.id && $('#assetReviewModal').classList.contains('open'))
+        await openAssetReview(assetId,null,{version:version.id});
+      toast(result.cache_cleanup_pending ? '已解除配对，部分缓存未能删除' : '已解除审阅配对');
+    } catch(error) { toast(error.message); }
+    return;
+  }
+  cameraForm.reset();
+  cameraForm.dataset.version = version.id;
+  $('#cameraPairVersion').textContent = 'V'+version.version_number+' · '+version.file_name;
+  $('#cameraPairNote').textContent = '';
+  openModal($('#cameraPairModal'));
+};
+cameraForm.onsubmit = async event => {
+  event.preventDefault();
+  const id = Number(cameraForm.dataset.version), assetId = state.currentAsset?.id;
+  const note = $('#cameraPairNote'), submit = $('button[type=submit]',cameraForm);
+  if (id !== state.currentVersionId || submit.disabled) return;
+  const movie = cameraForm.elements.movie.files[0];
+  if (!movie?.size || movie.size > 512*1024*1024 || !/\.(mov|mp4)$/i.test(movie.name)) {
+    note.textContent = '请选择 512 MB 以内的 MOV 或 MP4';
+    return;
+  }
+  let fps = cameraForm.elements.fps.value.trim();
+  fps = ({'23.976':'24000/1001','29.97':'30000/1001','59.94':'60000/1001'})[fps] || fps;
+  const params = new URLSearchParams({fps,frames:cameraForm.elements.frames.value});
+  submit.disabled = true;
+  note.textContent = '正在校验并生成代理。关闭窗口不会取消已提交的任务。';
+  try {
+    await api('/api/asset-versions/'+id+'/camera-review?'+params, {
+      method:'POST',headers:{'Content-Type':'application/octet-stream'},body:movie,
+    });
+    if (Number(cameraForm.dataset.version) !== id) return;
+    closeModal($('#cameraPairModal'));
+    if (state.currentVersionId === id && state.currentAsset?.id === assetId && $('#assetReviewModal').classList.contains('open'))
+      await openAssetReview(assetId,null,{version:id});
+    toast('审阅视频已配对');
+  } catch(error) {
+    if (Number(cameraForm.dataset.version) === id) note.textContent = error.message;
+  } finally { submit.disabled = false; }
+};
 
 let editingProxyVersion = null;
 let editingProxySequence = 0;
@@ -6002,7 +6058,7 @@ async function renderVersionComparison(leftId, rightId) {
     return {...version, url:ticket.url};
   };
   try {
-    const [left,right,tools] = await Promise.all([prepare(other),prepare(current),import('/assets/video-compare.js?v=2')]);
+    const [left,right,tools] = await Promise.all([prepare(other),prepare(current),import('/assets/video-compare.js?v=3')]);
     if (!active()) return;
     reviewViewerDispose = tools.mountComparison(host, asset.versions.filter(v=>comparisonGroup(v) === group), left, right, {
       audio:audioPlayer, change:renderVersionComparison, onTime:updateReviewTimecode,
@@ -6033,6 +6089,8 @@ async function loadReviewVersion(versionId, seekTime = null) {
   $$('#reviewCanvas video, #reviewCanvas audio').forEach(media => media.pause());
   if (versionChanged || !version.look_path) state.lookPreviewEnabled = false;
   updateReviewActions(version);
+  const pairAction = $('#pairCamera');
+  pairAction.disabled = !version.paired_frames;
   renderLookToggle(version);
   lookWatchRequest++;
   if (version.look_status === 'processing') watchReviewLook(asset, version.id);
@@ -6058,12 +6116,16 @@ async function loadReviewVersion(versionId, seekTime = null) {
     const variant = state.lookPreviewEnabled && version.look_path ? 'look' : 'best';
     const ticket = await api(`/api/asset-versions/${version.id}/ticket?variant=${variant}&include_document_preview=true&auto_prepare=true`, { method: 'POST' });
     if (!current()) return;
+    if (ticket.preview_status !== 'processing') {
+      pairAction.disabled = false;
+      if (ticket.variant === 'proxy' && !version.paired_frames) pairAction.hidden = true;
+    }
     if (ticket.preview_status === 'processing') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>正在准备预览</b><p>完成后将自动显示，可在任务中心查看进度。</p></div>');
       liveOption($('#reviewCanvas'), ticket, () => { if (current()) loadReviewVersion(version.id, seekTime); });
       watchAutomaticPreview(asset, Number(version.id), seekTime, current).catch(error => {
         if (current()) toast(error.message, true);
-      });
+      }).finally(() => { if (current()) pairAction.disabled = false; });
     } else if (ticket.preview_status === 'error') {
       $('#reviewCanvas').insertAdjacentHTML('afterbegin', '<div class="empty-state"><b>预览生成失败</b><p>请到任务中心查看原因并重试。</p></div>');
     } else if (ticket.page_preview) {
@@ -6151,6 +6213,7 @@ async function loadReviewVersion(versionId, seekTime = null) {
     $('#reviewFilmstrip').innerHTML = eipPreviewNote(version.file_name) + (artifactUrl ? `<img src="${esc(artifactUrl)}" alt="媒体概览">` : '');
   } catch (error) {
     if (!current()) return;
+    pairAction.disabled = false;
     disposeReviewViewer();
     $('#reviewCanvas').innerHTML = `<div class="empty-state"><b>素材暂时无法预览</b><p>${esc(error.message)}</p></div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>`;
   }
@@ -6931,7 +6994,7 @@ function updateShareOptions() {
   locked.disabled = fields.scope.value !== 'asset';
   if (locked.disabled && fields.version_mode.value === 'locked') fields.version_mode.value = 'current';
   $('#shareVersionPicker').hidden = fields.version_mode.value !== 'locked';
-  const eligibleForCloud = state.projectDetails?.cloud_video_cache && fields.version_mode.value !== 'all';
+  const eligibleForCloud = state.projectDetails?.cloud_video_cache;
   $('#shareCloudSettings').hidden = !eligibleForCloud;
   fields.cloud_quality.disabled = !eligibleForCloud;
   if (!eligibleForCloud) fields.cloud_quality.value = '';
@@ -7545,7 +7608,7 @@ async function compareGuestVersions(card) {
   const current = publicDisplayVersion(asset);
   const versions = guestCompareChoices(asset, current);
   if (versions.length < 2) return;
-  const tools = await import('/assets/video-compare.js?v=2');
+  const tools = await import('/assets/video-compare.js?v=3');
   if (!card.isConnected || state.publicShareData !== data || !data.assets.includes(asset) || publicDisplayVersion(asset) !== current) return;
   endGuestComparison?.();
   $$('audio,video', $('#publicAssets')).forEach(el => el.pause());
@@ -7569,6 +7632,9 @@ async function compareGuestVersions(card) {
   const pick = async id => {
     const version = versions.find(v => v.id === id);
     const kind = guestCompareGroup(version);
+    if (kind === 'video' && version.cloud_quality && version.qualities?.[version.cloud_quality]) {
+      return {...version, kind, url:version.qualities[version.cloud_quality], cloud:version.cloud_quality};
+    }
     if (kind !== 'pdf') return {...version, url:version.media_url, kind, available:version.page_count};
     const url = version.media_url + '/pages';
     const response = await fetch(url, {cache:'no-store'});

@@ -212,9 +212,75 @@ def verify(work, client, base, store, endpoint, browser):
     page.locator("#dialogConfirm").click()
     expect(rows).to_have_count(0)
     assert not store.list_objects_v2(Bucket="review").get("Contents")
+    page.locator("#cloudInventoryModal [data-close]").first.click()
+    page.set_viewport_size({"width":1240,"height":820})
     version = asset["cover_version_id"]
     original = post(f"/api/asset-versions/{version}/ticket?variant=original")
     assert client.get(original["url"]).content == (work / "blue.mp4").read_bytes()
+
+    page.goto(base + f"/#project?project={project}")
+    page.locator("#projectShareButton").click()
+    form.locator("[name=version_mode]").select_option("all")
+    form.locator("[name=cloud_quality]").select_option("480p")
+    form.locator("[name=name]").fill("Review history")
+    with page.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/shares")) as created:
+        form.locator("button.primary").click()
+    history = created.value.json()
+    assert history.get("can_view_versions"), list(history)
+    expect(panel).to_contain_text("480p · 2 / 2", timeout=60000)
+    path = f"/api/shares/{history['id']}/cloud-cache"
+    videos = client.get(path+"?verify=true").json()["videos"]
+    assert len(videos)==2 and all(v["state"]=="verified" for v in videos)
+    assert post(path+f"/versions/{version}/verify")["result"] == "identical"
+    post(path+f"/versions/{version}")
+    for _ in range(100):
+        report = client.get(path+"?verify=true").json()
+        if not report["active"] and report["ready"]==2:
+            break
+        time.sleep(.25)
+    assert report["ready"]==2 and not report["active"]
+    for failure in ("none","denied","timeout"):
+        guest = browser.new_page(viewport={"width":390,"height":844})
+        responses = []
+        guest.on("response",lambda r: responses.append(r.status) if r.url.startswith(endpoint+"/") else None)
+        guest.goto(base+history["url"])
+        button = guest.locator("[data-guest-compare]")
+        expect(button).to_be_visible()
+        pending = []
+        # Only the historical clip fails. The current one must keep its cloud route.
+        if failure != "none":
+            current = guest.locator(".public-asset video").first.evaluate("v=>v.src")
+            def intercept_side(route):
+                if route.request.url==current or "local=true" in route.request.url or route.request.resource_type!="media":
+                    route.continue_()
+                elif failure=="timeout":
+                    pending.append(route)
+                else:
+                    route.fulfill(status=403,body="denied")
+            guest.route(base+"/api/workspace-media/**",intercept_side)
+        button.click()
+        box = guest.locator(".guest-comparison")
+        expect(box.locator(".compare-route")).to_have_count(2)
+        expect(box.locator(".compare-route").last).to_contain_text("云缓存")
+        if failure!="none":
+            expect(box.locator(".compare-route").first).to_contain_text("NAS 直连",timeout=16000)
+        guest.wait_for_function("""()=>[...document.querySelectorAll('.guest-comparison video')].every(
+            v=>v.readyState>=2&&v.videoHeight===480)""",timeout=18000)
+        players = box.locator("video")
+        assert players.evaluate_all("nodes=>nodes.map(v=>v.src.includes('local=true'))")==[failure!="none",False]
+        if failure=="none":
+            assert responses.count(206)>=2, responses
+        box.get_by_label("同步定位").fill("0.55")
+        box.locator("[data-sync-play]").click()
+        guest.wait_for_function("""()=>[...document.querySelectorAll('.guest-comparison video')]
+            .every(v=>v.currentTime>.75)""")
+        if os.environ.get("QA_CLOUD_SCREENSHOT"):
+            box.screenshot(path=os.environ["QA_CLOUD_SCREENSHOT"]+"."+failure+".png")
+        issued = players.first.evaluate("v=>v.src")
+        guest.close()
+        print("PASS history + dual playback", failure,flush=True)
+    client.put(f"/api/shares/{history['id']}/enabled?enabled=false").raise_for_status()
+    assert client.get(issued).status_code == 403
 
 
 if __name__ == "__main__":

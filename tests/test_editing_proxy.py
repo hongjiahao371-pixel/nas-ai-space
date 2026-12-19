@@ -151,3 +151,44 @@ class EditingProxyTests(unittest.TestCase):
                     self.generate(cancelled=lambda:cancelled[0])
             self.db.execute('UPDATE users SET enabled=1 WHERE id=?', (self.owner,))
             self.assertIsNone(proxy.ready(self.db,self.cfg,self.version,'720p',self.owner))
+
+    def test_editor_tool_matches_escaped_paths_and_rejects_changed_proxies(self):
+        from app.static.editor_link import find_proxy, fcpxml
+        self.generate()
+        proxy.publish_sidecar(self.db, self.cfg, self.version, "720p", self.owner)
+        moved = self.root / "剪辑 + #1"
+        self.library.rename(moved)
+        src = moved / self.source.name
+        source, movie = find_proxy(src, "720p")
+        self.assertEqual(source, src.resolve())
+        xml = self.root / 'input.fcpxml'
+        xml.write_text(f'<fcpxml><resources><asset><media-rep kind="original-media" src="{source.as_uri()}"/>'
+                       '</asset></resources></fcpxml>')
+        result = fcpxml(xml, {source: movie})
+        self.assertIn(movie.as_uri(), result)
+        xml.write_text(result)
+        with self.assertRaises(ValueError):
+            fcpxml(xml, {source: movie})
+        movie.write_bytes(b'wrong')
+        with self.assertRaises(ValueError):
+            find_proxy(source, "720p")
+        movie.write_bytes(b'proxy')
+        src.write_bytes(b'mismatch')
+        with self.assertRaises(ValueError):
+            find_proxy(source, "720p")
+
+    def test_editor_tool_rejects_ambiguous_and_symlink_proxies(self):
+        from app.static.editor_link import find_proxy
+        self.generate()
+        proxy.publish_sidecar(self.db, self.cfg, self.version, "720p", self.owner)
+        source, movie = find_proxy(self.source, "720p")
+        stale = movie.parent.parent / "11111111"
+        stale.mkdir()
+        with self.assertRaises(ValueError):
+            find_proxy(source, "720p")
+        stale.rmdir()
+        copy = self.root / "proxy-copy"
+        movie.rename(copy)
+        movie.symlink_to(copy)
+        with self.assertRaises(ValueError):
+            find_proxy(source, "720p")

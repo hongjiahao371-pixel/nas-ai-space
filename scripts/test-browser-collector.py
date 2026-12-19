@@ -58,6 +58,37 @@ for host, path, body in [
 ]:
     cases.append((host + '_existing_adapter', 'http://' + host + path, body, ['site.jpg']))
 
+work = '<img width="120" height="90" alt="photo" class="woo-picture" src="http://media.test/work.jpg">'
+not_ours = work.replace('work.jpg','other.jpg')
+for site, url, root in [
+    ('redbook','http://www.xiaohongshu.com/explore/abc123?token=private','<main><div class="slider">{}</div></main>'),
+    ('instagram','http://www.instagram.com/reel/Test_1/?utm=private','<article>{}</article>'),
+    ('weibo','http://weibo.com/123/abc?share=private','<article>{}</article>'),
+    ('jd','http://item.jd.com/123.html?track=private','<section id="preview">{}</section>'),
+    ('taobao','http://item.taobao.com/item.htm?id=123&track=private','<section class="PicGallery">{}</section>'),
+    ('tmall','http://detail.tmall.com/item.htm?track=private&id=123','<section class="picGallery">{}</section>'),
+]:
+    cases.append((site+'_only_work',url,metadata+root.format(work+'<aside>'+not_ours+'</aside>')+not_ours,['work.jpg']))
+    cases.append((site+'_login',url,root.format(work)+'<input type="password">','unavailable'))
+    cases.append((site+'_ambiguous',url,'<link rel="canonical" href="https://other.test/">'+root.format(work),'unavailable'))
+    cases.append((site+'_no_page_fallback',url,metadata+not_ours,'unavailable'))
+cover = "a"*40+".jpg@1200w_630h"
+bili_meta = '<meta property="og:url" content="https://www.bilibili.com/video/BVabc123/"><meta property="og:image" content="https://i0.hdslb.com/bfs/archive/'+cover+'">'
+bili_player = '<div id="bilibili-player"><video src="blob:http://media.test/video"></video></div>'
+cases.extend([
+    ('choose_insta_by_shortcode','http://www.instagram.com/p/A1/', '<article data-shortcode="B2">'+not_ours+'</article><article data-shortcode="A1">'+work+'</article>', ['work.jpg']),
+    ('choose_note_by_id','http://www.xiaohongshu.com/explore/abc','<div id="noteContainer" data-note-id="123"><section class="slider">'+work+'</section></div>', 'unavailable'),
+    ('bili_video','http://www.bilibili.com/video/BVabc123/', '<div id="bilibili-player"><video src="http://media.test/own.mp4" poster="http://media.test/thumbnail.jpg"></video></div>'+metadata,['thumbnail.jpg','own.mp4']),
+    ('bili_cover','http://www.bilibili.com/video/BVabc123/',bili_meta+bili_player,[cover]),
+    ('bili_wrong_cover','http://www.bilibili.com/video/BVabc123/',bili_meta.replace("BVabc123","BV234")+bili_player,'unavailable'),
+    ('bili_untrusted_cover','http://www.bilibili.com/video/BVabc123/',bili_meta.replace("i0.hdslb.com","i0.hdslb.com.example.org")+bili_player,'unavailable'),
+    ('bili_cover_without_video','http://www.bilibili.com/video/BVabc123/',bili_meta+'<div id="bilibili-player"></div>','unavailable'),
+    ('jd_frequent','http://pc-frequent-pro.pf.jd.com/',not_ours,'unavailable'),
+    ('taobao_login','http://login.taobao.com/',not_ours,'unavailable'),
+    ('bili_no_stream','http://www.bilibili.com/video/BVabc123/', '<div id="bilibili-player"><video src="blob:http://media.test/video"></video></div>'+metadata,'unavailable'),
+    ('reject_duplicate_id','http://item.taobao.com/item.htm?id=123&id=987','<section class="PicGallery">'+work+'</section>','invalid'),
+])
+
 player = '<div data-e2e="player-container"><video src="http://media.test/target.mp4"></video></div>'
 detail = '<div data-e2e="video-detail">' + player + '</div>'
 other_video = '<video src="http://media.test/other.mp4"></video>'
@@ -173,7 +204,7 @@ load_test_images = """for (const im of document.querySelectorAll('img[data-qa-wi
 state = {'html': ''}
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        raw = state['html'].encode() if '/status/' in self.path or any('/' + p in self.path for p in ['NASA', 'gallery', 'video/', 'detail/', '999/', 'explore/', 'pin/', '123/', 'p/']) else b''
+        raw = state['html'].encode() if '/status/' in self.path or any('/' + p in self.path for p in ['123.html','item.htm','reel/','NASA', 'gallery', 'video/', 'detail/', '999/', 'explore/', 'pin/', '123/', 'p/']) else b''
         self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
     def do_CONNECT(self):
         self.send_error(403)

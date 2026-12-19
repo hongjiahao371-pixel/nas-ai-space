@@ -1,13 +1,19 @@
 globalThis.NASCollector = (() => {
 function readPageMaterials() {
+  const interstitial = {
+    'pc-frequent-pro.pf.jd.com':'京东', 'passport.jd.com':'京东',
+    'login.taobao.com':'淘宝', 'login.tmall.com':'天猫', 'passport.bilibili.com':'哔哩哔哩',
+  }[location.hostname];
+  if (interstitial) return {url:location.href,site:interstitial,items:[],unavailable:true,discardPrevious:true,
+    reason:'当前是登录或访问限制页，已停止采集。请在正常作品详情页重试。'};
   const platforms = [
     { hosts: ['douyin.com'], name: '抖音', path: /^\/(?:video|note)\/\d+\/?$/, root: '[data-e2e="video-detail"], [data-e2e="video-player"], [data-e2e="feed-active-video"], main', images: 'img' },
-    { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
+    { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+\/?$/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
     { hosts: ['pinterest.com'], name: 'Pinterest', path: /^\/pin\/(?:[^/]+-)?(\d+)\/?$/, root: '[data-test-id="pin-closeup"]', images: '[data-test-id="pin-closeup-image"] img, img[data-test-id="pin-closeup-image"]' },
     { hosts: ['m.weibo.cn'], name: '微博', path: /^\/(?:(?:detail|status)|\d+)\/([A-Za-z0-9]+)\/?$/, root: '.lite-page-wrap .main > .f-weibo' },
-    { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)(?:\/|$)/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
+    { hosts: ['weibo.com'], name: '微博', path: /^\/(?:(?:\d+\/)?detail\/\d+|\d+\/[A-Za-z0-9]+)\/?$/, root: 'article, main', images: '[class*="picture"] img, img[class*="woo-picture"]' },
     { hosts: ['x.com', 'twitter.com'], name: 'X', path: /^\/(?:[\w]+|i\/web)\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/, root: 'article[data-testid="tweet"]', images: '[data-testid="tweetPhoto"] img' },
-    { hosts: ['instagram.com'], name: 'Instagram', path: /^\/(p|reel|tv)\/[\w-]+/, root: 'main article, article', images: 'img[srcset], img[alt]' },
+    { hosts: ['instagram.com'], name: 'Instagram', path: /^\/(p|reel|tv)\/[\w-]+\/?$/, root: 'main article, article', images: 'img[srcset], img[alt]' },
   ];
   const platform = platforms.find(item => item.hosts.some(host => location.hostname === host || location.hostname.endsWith('.' + host)));
   if (platform && !platform.path.test(location.pathname)) return { site: platform.name, invalid: true };
@@ -56,6 +62,94 @@ function readPageMaterials() {
       if (identity(node.currentSrc || node.src) === key) best = node;
     }
     return best.currentSrc || best.src;
+  }
+  // Scope collection to the displayed work. Do not borrow metadata from
+  // the previous route, a recommendation, or a sign-in interstitial.
+  const shops = {
+    'item.jd.com':['京东','#preview, #spec-n1, #spec-list, .preview-wrap'],
+    'item.taobao.com':['淘宝','[class*="PicGallery"], [class*="picGallery"], #J_UlThumb, #J_ImgBooth'],
+    'detail.tmall.com':['天猫','[class*="PicGallery"], [class*="picGallery"], #J_UlThumb, #J_ImgBooth'],
+  };
+  const shop = Object.hasOwn(shops,location.hostname) && shops[location.hostname];
+  const bili = /^(?:www\.)?bilibili\.com$/.test(location.hostname) && location.pathname.startsWith('/video/');
+  const scoped = ['小红书','Instagram','微博'].includes(platform?.name) && location.hostname !== 'm.weibo.cn';
+  if (shop || bili || scoped) {
+    const site = shop ? shop[0] : bili ? '哔哩哔哩' : platform.name;
+    const idOf = url => {
+      if (!['http:','https:'].includes(url.protocol) || url.username || url.password ||
+          url.hostname.replace(/^www\./,'') !== location.hostname.replace(/^www\./,'')) return '';
+      if (shop && site !== '京东') {
+        const ids = url.searchParams.getAll('id');
+        return url.pathname === '/item.htm' && ids.length === 1 && /^\d+$/.test(ids[0]) ? ids[0] : '';
+      }
+      if (shop) return /^\/(\d+)\.html$/.exec(url.pathname)?.[1] || '';
+      if (bili) return /^\/video\/(BV[\da-zA-Z]+|av\d+)\/?$/.exec(url.pathname)?.[1] || '';
+      if (!platform.path.test(url.pathname)) return '';
+      return url.pathname.split('/').filter(Boolean).pop();
+    };
+    const id = idOf(new URL(location.href));
+    if (!id) return {site,invalid:true};
+    const sourceUrl = location.origin + location.pathname + (shop && site!=='京东' ? '?id='+id : '');
+    const unavailable = () => ({url:location.href,site,items:[],unavailable:true,discardPrevious:true,
+      reason:'当前作品尚未显示可保存的素材。请核对详情页后重新扫描，或选择已获授权的本机文件。'});
+    if ([...document.querySelectorAll('input[type=password],[role=dialog] [class*="login"]')].some(visible)) return unavailable();
+    for (const meta of document.querySelectorAll('link[rel~=canonical][href],meta[property="og:url"][content]')) {
+      try { if (idOf(new URL(meta.href || meta.content,location.href)) !== id) return unavailable(); }
+      catch { return unavailable(); }
+    }
+    const excluded = 'aside,nav,footer,header,blockquote,[hidden],[inert],[aria-hidden=true],[class*="avatar" i],[class*="recommend" i],[class*="comment" i],[class*="repost" i],[class*="related" i]';
+    const rootSelector = shop ? shop[1] : bili ? '#bilibili-player, #bplayer, .bpx-player-container' : platform.root;
+    let roots = [...document.querySelectorAll(rootSelector)].filter(n=>!n.closest(excluded));
+    if (shop || bili) roots = roots.filter(n=>!roots.some(other=>other!==n && other.contains(n)));
+    else {
+      const article = roots.filter(n=>!n.matches('main'));
+      if (article.length) roots = article.filter(n=>!article.some(parent=>parent!==n && parent.contains(n)));
+      const key = node => node.dataset.noteId || node.dataset.shortcode || node.dataset.mid ||
+        [...node.querySelectorAll('a[href]')].filter(a=>a.querySelector('time') && !a.closest(excluded))
+          .map(a=>idOf(new URL(a.href,location.href))).find(Boolean) || '';
+      if (roots.some(key)) roots = roots.filter(n=>key(n)===id);
+    }
+    if (!roots.length || (!shop && roots.length!==1)) return unavailable();
+    const owns = (node,root) => {
+      if (!visible(node) || node.closest(excluded)) return false;
+      if (node.closest('article') && node.closest('article')!==root && root.contains(node.closest('article'))) return false;
+      const link = node.closest('a[href]');
+      if (link) {
+        try { if (idOf(new URL(link.href,location.href))!==id) return false; }
+        catch { return false; }
+      }
+      return true;
+    };
+    for (const root of roots) {
+      const images = shop ? (root.matches('img') ? [root] : root.querySelectorAll('img')) :
+        bili ? root.querySelectorAll('.bpx-player-video-poster img') : root.querySelectorAll(platform.images);
+      for (const img of images) {
+        if (!owns(img,root) || (img.naturalWidth && img.naturalWidth<48)) continue;
+        addCandidate(img.currentSrc || img.src,img.alt || document.title,'image');
+      }
+      for (const video of root.querySelectorAll('video')) {
+        if (!owns(video,root)) continue;
+        addCandidate(video.poster,document.title+' · 封面','image');
+        addCandidate(video.currentSrc || video.src || video.querySelector('source[type="video/mp4"]')?.src,document.title,'video',video.poster);
+      }
+    }
+    // Bilibili often uses blob playback. Only expose the declared cover when both
+    // the work identity and the player are present. Never derive a stream URL.
+    if (bili && !candidates.size && document.querySelector('meta[property="og:url"][content]') &&
+        roots.some(root => [...root.querySelectorAll("video")].some(video => owns(video,root)))) {
+      const covers = document.querySelectorAll('meta[property="og:image"][content]');
+      if (covers.length === 1) {
+        try {
+          const cover = new URL(covers[0].content, location.href);
+          if (cover.protocol==='https:' && !cover.port && /^i[0-9]+\.hdslb\.com$/.test(cover.hostname) &&
+              /^\/bfs\/archive\/[a-f0-9]{32,64}\.(?:jpg|jpeg|png|webp)(?:@[a-z0-9_.,-]+)?$/i.test(cover.pathname))
+            addCandidate(cover.href, document.title+' · 封面','image');
+        } catch {}
+      }
+    }
+    if (!candidates.size) return unavailable();
+    const author = roots[0].querySelector('[data-author], .author-name, .username')?.textContent?.trim().slice(0,120) || '';
+    return {site,url:location.href,sourceUrl,items:[...candidates.values()],author,prompt:''};
   }
   if (location.hostname === 'm.weibo.cn') {
     const id = platform.path.exec(location.pathname)[1];

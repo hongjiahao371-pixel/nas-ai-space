@@ -58,6 +58,25 @@ class CloudProgressTests(unittest.TestCase):
         self.path = f"/api/shares/{link['id']}/cloud-cache"
         return link["id"]
 
+    def test_history_only_includes_shared_active_versions_and_caps_the_queue(self):
+        from app.services.share_cloud_cache import MAX_ASSETS
+        sid = self.share(self.asset["id"])
+        self.db.execute("UPDATE share_links SET can_view_versions=1 WHERE id=?", (sid,))
+        newer = self.ws.add_version(self.asset["id"], self.video, "New cover", "", self.owner)
+        self.ws.create_asset(self.project, self.video, None, "Private", self.owner)
+        self.cached(sid, self.version)
+        report = self.cache.progress(sid, details=True)
+        self.assertEqual([v["version_id"] for v in report["videos"]], [newer["id"], self.version])
+        self.assertEqual(report["ready"], 1)
+        self.db.execute("UPDATE asset_versions SET archived_at='2026-01-01' WHERE id=?", (self.version,))
+        self.assertEqual(self.report()["total"], 1)
+        self.assertEqual(self.report()["ready"], 0)
+        for _ in range(MAX_ASSETS):
+            self.ws.add_version(self.asset["id"], self.video, "More", "", self.owner)
+        self.assertEqual(self.client.get(self.path).status_code,409)
+        with self.assertRaisesRegex(ValueError, "视频版本"):
+            self.cache.prepare(sid, lambda *_: None, lambda: False)
+
     def report(self):
         response = self.client.get(self.path)
         self.assertEqual(response.status_code, 200, response.text)
