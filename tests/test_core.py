@@ -146,7 +146,7 @@ class ReleasePackagingTests(unittest.TestCase):
             )
             config = (root / ".env").read_text(encoding="utf-8")
             self.assertIn('NAS_LIBRARY_PATH="', config)
-            self.assertIn("media library", config)
+            self.assertIn('NAS_AI_LIBRARY_LABEL="media library"', config)
             self.assertIn("NAS_AI_INDEX_WORKERS=1", config)
             self.assertIn(f"NAS_UID={os.getuid()}", config)
             self.assertIn(f"NAS_GID={os.getgid()}", config)
@@ -2812,9 +2812,14 @@ class APITests(unittest.TestCase):
         self.assertIn("repairIndex", homepage.text)
         self.assertIn("bootstrapForm", homepage.text)
         self.assertIn('name="password_confirm"', homepage.text)
-        self.assertIn("完成设置并进入空间", homepage.text)
+        self.assertIn("创建管理员", homepage.text)
         self.assertIn("onboardingPanel", homepage.text)
-        self.assertIn("renderOnboarding", script.text)
+        self.assertIn("createSourceSetup()", script.text)
+        self.assertNotIn("productivity-launcher", homepage.text)
+        self.assertNotIn("onboarding-steps", homepage.text)
+        for file in ("source-setup.css", "source-setup.js"):
+            self.assertIn("/assets/" + file + "?v=", homepage.text)
+            self.assertEqual(self.client.get("/assets/" + file).status_code, 200)
         self.assertIn("response.cookie_session", script.text)
         self.assertNotIn("if (!response.token)", script.text)
         self.assertNotIn("new URLSearchParams(location.search).get('token')", script.text)
@@ -6214,10 +6219,14 @@ class AccountSecurityReviewTests(unittest.TestCase):
             LOGIN_FAILURES.clear()
 
     def test_reindex_and_caption_submissions_dedupe_per_file(self) -> None:
-        library = state.database.create_library(f"去重库-{time.time_ns()}", str(SCAN_ROOT))
+        # The API test classes share a catalog. Don't register the parent of
+        # every other test's source just to exercise a single file.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=SCAN_ROOT))).resolve()
+        library = state.database.create_library(f"去重库-{time.time_ns()}", str(folder))
+        self.addCleanup(state.database.execute, "DELETE FROM libraries WHERE id=?", (library["id"],))
         file_id = state.database.upsert_files([{
             "library_id": int(library["id"]),
-            "path": str(SCAN_ROOT / f"dedup-{time.time_ns()}.txt"),
+            "path": str(folder / "dedup.txt"),
             "relative_path": "dedup.txt",
             "name": "dedup.txt",
             "extension": ".txt",

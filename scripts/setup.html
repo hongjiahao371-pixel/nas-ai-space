@@ -2,9 +2,25 @@
 <style>[hidden]{display:none!important}*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#172538;font:16px/1.65 system-ui,sans-serif}main{max-width:850px;margin:auto;padding:32px 20px}h1{font-size:30px;line-height:1.3}h2{font-size:20px}section{background:#fff;padding:24px;border:1px solid #dce2eb;border-radius:16px;margin:20px 0}label{display:block;margin:14px 0}input,select{display:block;width:100%;padding:12px;border:1px solid #b9c4d4;border-radius:8px;font:inherit}button,a.button{display:inline-block;cursor:pointer;padding:10px 16px;border-radius:8px;border:1px solid #b9c4d4;background:#fff;color:inherit;font:inherit;text-decoration:none;margin:5px 5px 5px 0}button.primary,a.button{background:#2457c5;color:#fff;border-color:#2457c5}button:disabled{opacity:.5;cursor:wait}.muted{color:#63738a;font-size:14px}.folders{display:flex;flex-wrap:wrap;gap:4px;max-height:230px;overflow:auto}.notice{color:#a53918;white-space:pre-wrap;overflow-wrap:anywhere}pre{font:13px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:#f4f6fa;padding:14px;border-radius:8px}.row{display:flex;flex-wrap:wrap;gap:8px}#location{overflow-wrap:anywhere}@media(max-width:500px){main{padding:20px 12px}section{padding:18px}h1{font-size:26px}}#modelImport a{display:block;overflow-wrap:anywhere;color:#1954b5;font-size:14px;margin:6px 0}
 #modelDirs:empty{display:none}#modelImport .row{margin:10px 0}
 #modelDirs button{overflow-wrap:anywhere}#modelImport p{margin:10px 0}
+#library, #folders button {overflow-wrap:anywhere}
+#chosen {display:flex;align-items:center;gap:14px;justify-content:space-between;padding:12px 14px;background:#edf4ff;border-radius:8px;overflow-wrap:anywhere;margin:10px 0}
+#changeFolder {flex:none;font-size:14px;margin:0;padding:6px 10px}
+#install details {margin:12px 0} #install summary {cursor:pointer}
+#install button:disabled {cursor:not-allowed}
 </style>
-<main><div class="muted">NAS AI SPACE</div><h1>把资料变成随时可问的知识库</h1><p>第一次安装只需选择资料文件夹。模型下载、校验和启动由系统完成。</p><p class="notice" id="error" role="alert"></p>
-<section id="install"><h2>1. 选择你的资料</h2><p class="muted">原始文件保持原位。上传内容和AI生成的成果会单独保存。</p><div class="row"><button id="roots">可用位置</button><button id="up">上一级</button></div><div id="location">正在读取文件夹…</div><div class="folders" id="folders"></div><button id="choose">使用当前文件夹</button><label>已选资料文件夹<input id="library" placeholder="选择上方文件夹，或填写NAS上的资料目录"></label><h2>2. 选择检索方案</h2><p id="hardwareHint" class="muted"></p><label>使用方式<select id="mode"><option value="media">完整素材检索：照片、视频、音频＋文档（建议12GB以上）</option><option value="text">轻量文字检索：文档与素材描述（适合8GB设备）</option></select></label><p class="muted">首次需要下载容器和模型，通常10–60分钟；网络慢时会更久。下载中断可继续启动。</p><label>访问端口<input id="port" type="number" min="1024" max="65535" value="8766"></label><details><summary>下载网络（可选）</summary><p class="muted">只有无法连接模型下载站时才需要填写。使用你已有的 HTTP 代理地址，不支持带账号密码的地址。</p><label>下载代理<input id="installProxy" placeholder="http://代理地址:端口" autocomplete="off"></label></details><details id="modelImport" hidden>
+<main><div class="muted">NAS AI SPACE</div><h1>安装与维护</h1><p class="notice" id="error" role="alert"></p>
+<section id="install">
+<h2>允许应用读取哪个文件夹？</h2>
+<p class="muted">创建管理员后，再决定扫描全部还是部分子文件夹。扫描不会修改原件。</p>
+<div id="folderBrowser"><div class="row"><button id="roots">可用位置</button><button id="up" disabled>上一级</button></div>
+<div id="location">正在读取文件夹…</div><div class="folders" id="folders"></div>
+<button id="choose" disabled>选择当前文件夹</button>
+<details id="manual"><summary>手动输入路径</summary><label>NAS 上的完整路径<input id="library" placeholder="输入以 / 开头的路径" autocomplete="off"></label></details>
+</div>
+<div id="chosen" hidden><span id="selectionText" role="status"></span><button id="changeFolder" hidden>更换文件夹</button></div>
+<details><summary>目录权限说明</summary><p class="muted">素材浏览和扫描使用只读挂载。默认部署还提供维护用的可写挂载，供管理员执行回收、恢复或启用在原片旁写入代理文件等操作。</p></details>
+<p id="hardwareHint" class="muted"></p>
+<details id="installOptions"><summary>检索方案、端口和下载代理</summary><label>使用方式<select id="mode"><option value="media">完整素材检索：照片、视频、音频＋文档（建议12GB以上）</option><option value="text">轻量文字检索：文档与素材描述（适合8GB设备）</option></select></label><label>访问端口<input id="port" type="number" min="1024" max="65535" value="8766"></label><p class="muted">只有无法连接模型下载站时才需要填写。使用你已有的 HTTP 代理地址，不支持带账号密码的地址。</p><label>下载代理<input id="installProxy" placeholder="http://代理地址:端口" autocomplete="off"></label></details><details id="modelImport" hidden>
 <summary>从 NAS 导入素材检索模型（可选）</summary>
 <p class="muted">选择本项目的单个模型 ZIP，无需解压。也可以下载以下三个文件并原名保存到同一文件夹。导入约需 1 GB 临时空间，按 SHA-256 校验。容器镜像和其他模型仍需单独准备。</p>
 <details><summary>在联网电脑上制作单个离线包</summary>
@@ -15,8 +31,9 @@
 <div class="row"><button id="modelBrowse">浏览位置</button><button id="modelUp" hidden>上一级</button><button id="modelClear">清空选择</button></div>
 <div id="modelDirs" class="folders"></div>
 <div id="modelRetry" hidden><button id="modelLoad">校验并导入</button><p class="muted">导入完成后，可点击「继续启动 / 重试下载」。导入本身不会重启服务。</p></div>
-</details><button class="primary" id="begin">开始安装</button></section>
-<section id="maintenance" hidden><h2>安装与维护</h2><p id="configured" class="muted"></p><div class="row"><a class="button" id="open" target="_blank" rel="noopener">打开 AI Space</a><button data-action="start">继续启动 / 重试下载</button><button data-action="update">检查并升级正式版</button><button data-action="backup">立即备份</button><button data-action="rollback">回退上次程序升级</button></div><details><summary>下载网络</summary><p class="muted">模型站连接失败时可使用已有 HTTP 代理。留空保存会恢复直连；设置只用于下载与语音模型服务，不改变 NAS 系统网络。</p><label>下载代理<input id="downloadProxy" placeholder="http://代理地址:端口" autocomplete="off"></label><button id="saveNetwork">保存并继续下载</button></details><details><summary>更换检索方案</summary><p class="muted">已有账号、资料和索引都会保留。开启完整方案需要另行下载素材模型；完成管理员设置后可切换。</p><label>检索方案<select id="changeMode"><option value="media">完整素材检索（建议12GB以上）</option><option value="text">轻量文字检索</option></select></label><button id="switchMode">保存并切换</button></details><details id="backupLocation"><summary>备份位置</summary>
+</details><p class="muted">首次下载可能需要 10–60 分钟，网络较慢时会更久。中断后可继续启动。</p>
+<button class="primary" id="begin" disabled>开始安装</button></section>
+<section id="maintenance" hidden><h2>管理已安装的服务</h2><p id="configured" class="muted"></p><div class="row"><a class="button" id="open" target="_blank" rel="noopener">打开 AI Space</a><button data-action="start">继续启动 / 重试下载</button><button data-action="update">检查并升级正式版</button><button data-action="backup">立即备份</button><button data-action="rollback">回退上次程序升级</button></div><details><summary>下载网络</summary><p class="muted">模型站连接失败时可使用已有 HTTP 代理。留空保存会恢复直连；设置只用于下载与语音模型服务，不改变 NAS 系统网络。</p><label>下载代理<input id="downloadProxy" placeholder="http://代理地址:端口" autocomplete="off"></label><button id="saveNetwork">保存并继续下载</button></details><details><summary>更换检索方案</summary><p class="muted">已有账号、资料和索引都会保留。开启完整方案需要另行下载素材模型；完成管理员设置后可切换。</p><label>检索方案<select id="changeMode"><option value="media">完整素材检索（建议12GB以上）</option><option value="text">轻量文字检索</option></select></label><button id="switchMode">保存并切换</button></details><details id="backupLocation"><summary>备份位置</summary>
 <p id="storageNotice" role="status" class="notice" hidden></p>
 <p>当前位置 <strong id="currentBackup" style="overflow-wrap:anywhere"></strong><br><span class="muted" id="currentBackupSpace"></span></p>
 <p class="muted">手动和定时备份都会写入所选位置的专用文件夹。换盘会短暂停止应用，复制并校验现有恢复点；原盘保留副本。</p>
@@ -26,7 +43,7 @@
 <p id="targetBackupSpace" class="muted" role="status" hidden></p>
 <button id="saveBackupLocation" disabled>使用这个位置</button><button id="defaultBackupLocation" hidden>换回默认位置</button>
 </details><details><summary>从备份恢复</summary><p class="muted">恢复会先保存当前备份。完整素材方案会恢复数据库和两个索引；原始资料需由NAS备份保护。</p><p id="backupAccess" class="notice" role="status"></p><label>选择备份<select id="backup"></select></label><label>输入“恢复”确认<input id="confirm" autocomplete="off"></label><p id="backupNotice" role="status" class="notice"></p><button id="restore" disabled>恢复所选备份</button></details></section>
-<section><h2 id="phase">准备就绪</h2><p id="result"></p><pre id="logs" aria-live="polite">安装进度会显示在这里。</pre><p class="muted">安装成功后，打开 AI Space 创建管理员账号，再按页面提示添加文件夹、扫描和搜索。完成后可关闭终端中的安装向导。</p></section></main>
+<section><h2 id="phase">准备就绪</h2><p id="result"></p><pre id="logs" aria-live="polite">安装进度会显示在这里。</pre><p class="muted">安装成功后，打开 AI Space 创建管理员账号并确认扫描范围。完成后可关闭终端中的安装向导。</p></section></main>
 <script>
 const token=location.hash.slice(1)||sessionStorage.getItem('aiSpaceSetupToken')||'';history.replaceState(null,'',location.pathname);if(token)sessionStorage.setItem('aiSpaceSetupToken',token);let folder='',parent='',busy=false;
 const $=id=>document.getElementById(id);
@@ -120,7 +137,59 @@ $('backupUp').onclick = () => browseBackup(backupParent || '');
 $('backupFolder').oninput = () => { updateLocationButtons(); readTypedCapacity(); };
 $('saveBackupLocation').onclick = () => act('backup-location', {folder: $('backupFolder').value.trim()});
 $('defaultBackupLocation').onclick = () => act('backup-location', {default: true});
-async function browse(path=''){try{const d=await api('/folders?path='+encodeURIComponent(path));folder=d.path;parent=d.parent;$('location').textContent=folder||'选择资料所在位置';$('up').disabled=parent===null;$('choose').disabled=!folder;$('folders').replaceChildren();for(const item of d.folders){const b=document.createElement('button');b.textContent=item.name;b.onclick=()=>browse(item.path);$('folders').append(b);}}catch(e){fail(e);}}
+let browsing = false, starting = false, statusReady = false;
+function updateInstall() {
+  const locked = busy || browsing || starting;
+  const value = $('library').value;
+  const selected = value.startsWith('/');
+  $('up').disabled = locked || parent === null;
+  $('roots').disabled = $('changeFolder').disabled = locked;
+  $('library').disabled = locked;
+  $('choose').disabled = locked || !folder || folder === value;
+  $('choose').hidden = !folder || folder === value;
+  const confirmed = !!folder && folder === value && !$('manual').open;
+  $('folderBrowser').hidden = confirmed;
+  $('changeFolder').hidden = !confirmed;
+  $('begin').disabled = locked || !selected || !statusReady;
+  $('folders').querySelectorAll('button').forEach(b=>b.disabled=locked);
+  $('chosen').hidden = !value;
+  $('selectionText').textContent = selected ? '资料文件夹 · ' + value : '请填写以 / 开头的完整路径';
+}
+async function browse(path='') {
+  if (browsing || starting || busy) return;
+  browsing = true;
+  $('library').value = '';
+  $('error').textContent = '';
+  updateInstall();
+  try {
+    const d = await api('/folders?path='+encodeURIComponent(path));
+    folder = d.path;
+    parent = d.parent;
+    $('location').textContent = folder || '选择资料所在位置';
+    $('folders').replaceChildren();
+    for (const item of d.folders) {
+      const b = document.createElement('button');
+      b.textContent = item.name;
+      b.onclick = () => browse(item.path);
+      $('folders').append(b);
+    }
+    if (!d.folders.length) $('folders').textContent = folder ? '没有子文件夹' : '未找到可用位置，请检查 NAS 目录权限。';
+  } catch (e) { fail(e); }
+  finally { browsing=false; updateInstall(); }
+}
+$('library').oninput = updateInstall;
+$('manual').ontoggle = updateInstall;
+$('changeFolder').onclick = () => { $('library').value = ''; updateInstall(); };
+$('choose').onclick = () => { $('manual').open = false; $('library').value = folder; updateInstall(); };
+$('begin').onclick = async () => {
+  if ($('begin').disabled) return;
+  starting=true;
+  updateInstall();
+  try {
+    await act('install', {library:$('library').value, mode:$('mode').value, port:$('port').value,
+      proxy:$('installProxy').value, model_folder:$('mode').value==='media'?$('modelFolder').value.trim():''});
+  } finally { starting=false; updateInstall(); }
+};
 async function act(action,extra={}){try{$('error').textContent='';await api('/action',{action,...extra});await status();}catch(e){fail(e);}}
 let backupNames;
 function enableRestore() {
@@ -158,10 +227,16 @@ function displayModels(configured, mode) {
 let pickedMode = false;
 $('mode').onchange = () => { pickedMode = true; displayModels(false); };
 function suggest(d) {
-  if (d.configured || !d.recommendation || pickedMode) return;
+  if (d.configured || pickedMode) return;
+  if (!d.recommendation) {
+    $('hardwareHint').textContent='暂时无法识别硬件。请根据设备内存选择检索方案。';
+    $('installOptions').open=true;
+    pickedMode=true;
+    return;
+  }
   const {arch,memory,profile,mode} = d.recommendation;
   $('hardwareHint').textContent = arch + ' · ' + (memory/1024).toFixed(1) + ' GiB · ' + profile +
-    '。已按内存推荐' + (mode === 'media' ? '完整素材检索' : '轻量文字检索') + '，可手动更改。';
+    '。已按内存推荐' + (mode === 'media' ? '完整素材检索' : '轻量文字检索') + '，可在下方更改。';
   $('mode').value = mode;
   pickedMode = true;
 }
@@ -212,6 +287,6 @@ $('modelClear').onclick = () => {
 };
 $('modelFolder').oninput = () => { modelRequest++; };
 $('modelLoad').onclick = () => act('import-models', {model_folder:$('modelFolder').value.trim()});
-async function status(){try{const d=await api('/status');busy=d.busy;suggest(d);displayModels(d.configured,d.mode);$('install').hidden=d.configured;$('maintenance').hidden=!d.configured;$('phase').textContent=busy?'正在处理，请保留此页面':'安装与维护进度';$('result').textContent=d.result;$('logs').textContent=d.logs.join('\n')||'等待开始';$('configured').textContent=d.mode==='media'?'完整素材检索已配置；首次启动完成后即可创建账号。':'轻量文字检索已配置。';$('open').href=location.protocol+'//'+location.hostname+':'+d.port;document.querySelectorAll('button').forEach(b=>b.disabled=busy);$('currentBackup').textContent=d.backup_path || '';$('currentBackupSpace').textContent=formatSpace(d.backup_space);isExternal=!!d.external_backup;updateLocationButtons();$('storageNotice').textContent=d.backup_notice||'';$('storageNotice').hidden=!d.backup_notice;showBackups(d.backups);$('backupAccess').textContent=d.backup_notice||'';}catch(e){fail(e);}}
-$('roots').onclick=()=>browse();$('up').onclick=()=>browse(parent||'');$('choose').onclick=()=>{$('library').value=folder;};$('begin').onclick=()=>act('install',{library:$('library').value,mode:$('mode').value,port:$('port').value,proxy:$('installProxy').value,model_folder:$('mode').value==='media'?$('modelFolder').value.trim():''});$('saveNetwork').onclick=()=>act('network',{proxy:$('downloadProxy').value});$('switchMode').onclick=()=>act('mode',{mode:$('changeMode').value});$('restore').onclick=()=>act('restore',{name:$('backup').value,confirm:$('confirm').value});document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>act(b.dataset.action));status();browse();setInterval(status,2500);
+async function status(){try{const d=await api('/status');busy=d.busy;statusReady=true;suggest(d);displayModels(d.configured,d.mode);$('install').hidden=d.configured;$('maintenance').hidden=!d.configured;$('phase').textContent=busy?'正在处理，请保留此页面':'安装与维护进度';$('result').textContent=d.result;$('logs').textContent=d.logs.join('\n')||'等待开始';$('configured').textContent=d.mode==='media'?'完整素材检索已配置；首次启动完成后即可创建账号。':'轻量文字检索已配置。';$('open').href=location.protocol+'//'+location.hostname+':'+d.port;document.querySelectorAll('button').forEach(b=>b.disabled=busy);updateInstall();$('currentBackup').textContent=d.backup_path || '';$('currentBackupSpace').textContent=formatSpace(d.backup_space);isExternal=!!d.external_backup;updateLocationButtons();$('storageNotice').textContent=d.backup_notice||'';$('storageNotice').hidden=!d.backup_notice;showBackups(d.backups);$('backupAccess').textContent=d.backup_notice||'';}catch(e){fail(e);}}
+$('roots').onclick=()=>browse();$('up').onclick=()=>browse(parent||'');$('saveNetwork').onclick=()=>act('network',{proxy:$('downloadProxy').value});$('switchMode').onclick=()=>act('mode',{mode:$('changeMode').value});$('restore').onclick=()=>act('restore',{name:$('backup').value,confirm:$('confirm').value});document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>act(b.dataset.action));status();browse();setInterval(status,2500);
 </script></html>

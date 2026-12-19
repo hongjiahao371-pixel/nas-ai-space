@@ -498,6 +498,12 @@ class WizardTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_install_wizard_requires_explicit_absolute_directory(self):
+        with patch.object(wizard_module.manage, "configuration", return_value={}):
+            for path in (None, "", ".", "photos", 42):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "完整路径"):
+                    self.wizard.start({"action": "install", "library": path})
+
     def test_model_inventory_and_install_wizard_reject_unavailable_paths(self):
         cache = wizard_module.media_cache
         for machine, arch in [('x86_64', 'amd64'), ('aarch64', 'arm64')]:

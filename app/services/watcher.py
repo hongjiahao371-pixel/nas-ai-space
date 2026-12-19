@@ -10,9 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from app.config import Settings
+from app.config import Settings, mount_path
 from app.database import Database
-from app.services.scanner import is_ignored
+from app.services.scanner import is_ignored, readable_library_root
 
 
 class LibraryWatcher:
@@ -95,8 +95,8 @@ class LibraryWatcher:
             return
         watched = set(self.wd_paths.values())
         for library in self.database.list_libraries():
-            root = Path(library["path"])
-            if not library["enabled"] or not root.is_dir():
+            root = mount_path(Path(library["path"]))
+            if not library["enabled"] or not readable_library_root(root):
                 continue
             for directory, names, _ in os.walk(root):
                 names[:] = [name for name in names if not is_ignored(Path(name))]
@@ -183,8 +183,8 @@ class LibraryWatcher:
     def _signatures(self) -> dict[int, tuple[int, int, int]]:
         result: dict[int, tuple[int, int, int]] = {}
         for library in self.database.list_libraries():
-            root = Path(library["path"])
-            if not library["enabled"] or not root.is_dir():
+            root = mount_path(Path(library["path"]))
+            if not library["enabled"] or not readable_library_root(root):
                 continue
             library_id = int(library["id"])
             if self.mode == "hybrid":
@@ -259,10 +259,11 @@ class LibraryWatcher:
         return (count, total_bytes, fingerprint)
 
     async def _submit_scan(self, library_id: int, source: str) -> None:
-        if self.database.active_task_for_library("scan_only", library_id):
-            return
-        await self.tasks.submit("scan_only", {"library_id": library_id, "source": source}, priority=4)
-        self.last_scan_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _, existing = await self.tasks.submit_unique(
+            "scan_only", {"library_id": library_id, "source": source}, priority=4,
+        )
+        if not existing:
+            self.last_scan_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     def status(self) -> dict[str, Any]:
         return {

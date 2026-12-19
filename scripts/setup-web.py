@@ -159,7 +159,12 @@ class Wizard:
         if action == 'install':
             if config:
                 raise ValueError('已经有安装配置，请使用继续启动；原配置不会被覆盖')
-            library = self.folder(str(payload.get('library', '')))
+            value = payload.get('library')
+            if not isinstance(value, str) or not Path(value).is_absolute():
+                raise ValueError('请先选择资料文件夹或填写完整路径')
+            library = self.folder(value)
+            if not os.access(library, os.R_OK | os.X_OK):
+                raise ValueError('无法读取所选文件夹，请检查权限')
             if library in ROOT.parents:
                 raise ValueError('资料目录不能包含程序安装目录')
             mode = payload.get('mode', 'media')

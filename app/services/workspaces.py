@@ -2,19 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import sqlite3
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from app.config import settings
+from app.config import mount_path, settings
 from app.database import Database, utc_now
 from app.security import token_digest
 from app.services.eagle_import import EagleAsset
 from app.services.project_colors import CURRENT_COVER, CURRENT_PALETTE
 from app.services.project_file_filters import ProjectFileFilters
+from app.services.scanner import readable_library_root
 
 
 PROJECT_ROLES = {"owner", "manager", "editor", "reviewer", "viewer"}
@@ -423,6 +426,49 @@ class WorkspaceService:
                 file_ids.append(row["id"])
         return imported, file_ids
 
+    @staticmethod
+    def _source_files(connection, library_id: int, folder: Path):
+        library = connection.execute(
+            "SELECT path, enabled, last_scan_at FROM libraries WHERE id=?", (library_id,),
+        ).fetchone()
+        if not library or not library["enabled"] or not library["last_scan_at"]:
+            raise ValueError("请选择已扫描且可用的资料来源")
+        if not folder.is_relative_to(mount_path(Path(library["path"]))) or not readable_library_root(folder):
+            raise ValueError("文件夹已变化，请重新选择")
+        prefix = str(folder).rstrip("/") + "/"
+        # Use the existing binary path index for subfolders. "0" immediately follows "/".
+        upper = prefix[:-1] + "0"
+        return connection.execute(
+            """SELECT id, path, name, mime_type, kind, size, duration, width, height, mtime_ns, inode
+               FROM files WHERE library_id=? AND status<>'missing' AND path>=? AND path<?
+               ORDER BY path""", (library_id, prefix, upper),
+        )
+
+    @staticmethod
+    def _snapshot_revision(digest, row):
+        # Metadata about the selected files only. AI classification changes are harmless.
+        digest.update(json.dumps([row["id"], row["path"], row["size"], row["mtime_ns"], row["inode"]]).encode())
+
+    def project_source(self, library_id: int, folder: Path, *, verify_files: bool = False) -> dict:
+        """Preview a folder without rescanning. Check disk metadata outside the write lock on submit."""
+        digest = hashlib.sha256()
+        total = 0
+        with self.database.connect() as connection:
+            for row in self._source_files(connection, library_id, folder):
+                self._snapshot_revision(digest, row)
+                total += 1
+                if verify_files:
+                    path = Path(row["path"])
+                    try:
+                        info = path.lstat()
+                    except OSError as exc:
+                        raise ValueError("文件已变更或不可读，请检查权限并重新扫描资料来源") from exc
+                    if (path.resolve() != path or not stat.S_ISREG(info.st_mode) or not os.access(path, os.R_OK)
+                            or info.st_size != row["size"] or info.st_mtime_ns != row["mtime_ns"]
+                            or (row["inode"] and info.st_ino != row["inode"])):
+                        raise ValueError("文件已变更或不可读，请检查权限并重新扫描资料来源")
+        return {"total": total, "revision": digest.hexdigest()}
+
     def create_project(
         self,
         name: str,
@@ -430,7 +476,15 @@ class WorkspaceService:
         color: str,
         user_id: int | None,
         *, all_members: bool = False, directory: Path | None = None, exclude_ai: bool = False, ingest=None,
+        import_once: tuple[int, Path, str] | None = None,
     ) -> dict[str, Any]:
+        if import_once:
+            source_id, source, expected = import_once
+            if directory or (ingest and (ingest.auto_sync or ingest.sidecar)):
+                raise ValueError("一次性导入不能同时绑定 NAS 目录、定期同步或自动写入代理")
+            scope = self.project_source(source_id, source, verify_files=True)
+            if not scope["total"] or scope["revision"] != expected:
+                raise ValueError("文件清单已变化或为空，请重新核对导入范围")
         now = utc_now()
         with self.database.transaction() as connection:
             cursor = connection.execute(
@@ -468,6 +522,18 @@ class WorkspaceService:
                     (project_id, "delivered", "已交付", "#5be0c0", 50, 1),
                 ],
             )
+            if import_once:
+                # The creation and all references commit together. A later scan never appends
+                # unrelated files to this project because no directory binding is recorded.
+                folders = {(): None}
+                digest = hashlib.sha256()
+                for row in self._source_files(connection, source_id, source):
+                    self._snapshot_revision(digest, row)
+                    relative = Path(row["path"]).relative_to(source)
+                    folder_id = self._import_folder(connection, project_id, folders, relative.parts[:-1], now)
+                    self._insert_asset(connection, project_id, dict(row), folder_id, row["name"], user_id, now)
+                if digest.hexdigest() != expected:
+                    raise ValueError("文件清单已变化，请重新核对导入范围")
         return self.get_project(project_id) or {}
 
     def update_project(

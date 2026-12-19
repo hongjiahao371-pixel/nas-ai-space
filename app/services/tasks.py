@@ -141,6 +141,11 @@ class TaskManager:
         priority: int = 0,
         user_id: int | None = None,
     ) -> tuple[int, bool]:
+        if task_type == "scan_only":
+            task_id, existing = self.database.create_or_reuse_discovery(payload, priority, user_id)
+            if not existing:
+                await self._enqueue(task_type, priority, task_id)
+            return task_id, existing
         requested_scope = self._dedupe_scope(task_type, payload)
         for existing in self.database.active_tasks(task_type):
             if self._dedupe_scope(task_type, existing.get("payload") or {}) == requested_scope:
@@ -547,11 +552,16 @@ class TaskManager:
                         logger.exception("清理历史任务时数据库不可用，稍后继续处理队列")
                 queue.task_done()
 
+    @staticmethod
+    def _scan_warning(result: dict[str, Any]) -> str:
+        errors = result.get("errors") or 0
+        return f"，跳过 {errors:,} 个无法读取的项目，已保留旧索引" if errors else ""
+
     async def _scan_and_index(self, task_id: int, library_id: int) -> str:
         result = await self._scan(task_id, library_id)
         self.database.update_task(task_id, 0.1, f"扫描 {result['scanned']:,} 个文件，开始本地索引")
         message = await self._index_pending(task_id, library_id, start_progress=0.1)
-        return f"扫描 {result['scanned']:,} 个文件；{message}"
+        return f"扫描 {result['scanned']:,} 个文件{self._scan_warning(result)}；{message}"
 
     async def _restore_file(self, task_id: int, library_id: int, path: str) -> str:
         result = await self._scan(task_id, library_id)
@@ -568,7 +578,7 @@ class TaskManager:
             await self._queue_album_refresh()
         return (
             f"扫描 {result['scanned']:,} 个文件，新增或变化 {result['changed']:,}，"
-            f"移除 {result['removed']:,}"
+            f"移除 {result['removed']:,}{self._scan_warning(result)}"
         )
 
     async def _scan(self, task_id: int, library_id: int) -> dict[str, Any]:
@@ -588,6 +598,8 @@ class TaskManager:
                 progress,
                 lambda: self.database.is_task_cancelled(task_id),
             )
+            if result.get("errors"):
+                self.database.execute("UPDATE tasks SET scan_errors=? WHERE id=?", (result["errors"], task_id))
             result["project_imports"] = {}
             for binding in self.database.fetchall(
                 "SELECT project_id,library_id,directory FROM project_nas_settings WHERE library_id=? AND directory<>''",

@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from app.config import Settings
+from app.config import Settings, mount_path
 from app.database import Database
 
 
@@ -39,9 +39,9 @@ IGNORED_NAMES = {"@eaDir", ".snapshot", ".recycle", "#recycle", "$RECYCLE.BIN", 
 
 
 def indexed_source_path(settings: Settings, file: dict) -> Path:
-    path = Path(file["path"]).resolve()
+    path = mount_path(Path(file["path"]))
     roots = (*settings.scan_roots, settings.upload_root)
-    if not any(path.is_relative_to(root.resolve()) for root in roots):
+    if path.resolve() != path or not any(path.is_relative_to(mount_path(root)) for root in roots):
         raise ValueError("素材路径不在允许的资料目录内")
     stat = path.stat()
     if not path.is_file() or stat.st_mtime_ns != int(file["mtime_ns"]) or stat.st_size != int(file["size"]):
@@ -125,15 +125,22 @@ def is_ignored(path: Path) -> bool:
     )
 
 
+def readable_library_root(path: Path) -> bool:
+    try:
+        return path.is_dir() and path.resolve() == path and os.access(path, os.R_OK | os.X_OK)
+    except (OSError, RuntimeError):
+        return False
+
+
 def scan_library(
     database: Database,
     library: dict,
     progress: Callable[[float, str], None],
     cancelled: Callable[[], bool],
 ) -> dict[str, Any]:
-    root = Path(library["path"]).resolve()
-    if not root.exists() or not root.is_dir():
-        raise FileNotFoundError(f"目录不存在或不可访问：{root}")
+    root = mount_path(Path(library["path"]))
+    if not readable_library_root(root):
+        raise FileNotFoundError("目录不存在或不可访问，请检查 NAS 挂载和目录权限")
 
     scan_token = uuid.uuid4().hex
     values_batch: list[dict[str, Any]] = []
@@ -146,7 +153,7 @@ def scan_library(
 
     def flush_batch(finalize: bool = False) -> None:
         nonlocal changed, unchanged, scanned
-        results = database.upsert_files(values_batch, finalize=finalize)
+        results = database.upsert_files(values_batch, finalize=finalize, scan_root=root)
         changed += sum(int(was_changed) for _, was_changed in results)
         changed_file_ids.extend(int(file_id) for file_id, was_changed in results if was_changed)
         unchanged += sum(int(not was_changed) for _, was_changed in results)
@@ -160,8 +167,12 @@ def scan_library(
             raise InterruptedError("任务已取消")
         directory = stack.pop()
         try:
+            if directory.resolve() != directory:
+                raise OSError("扫描中的文件夹已发生变化")
             iterator = os.scandir(directory)
-        except (PermissionError, OSError):
+        except OSError:
+            if directory == root:
+                raise
             errors += 1
             continue
         with iterator:
@@ -179,7 +190,10 @@ def scan_library(
                 except (PermissionError, FileNotFoundError, OSError):
                     errors += 1
                     continue
-                absolute = str(path.resolve())
+                if path.resolve() != path:
+                    errors += 1
+                    continue
+                absolute = str(path)
                 extension = path.suffix.lower()
                 kind = file_kind(extension, path)
                 values_batch.append({
@@ -200,7 +214,9 @@ def scan_library(
 
     # 最后一次 flush 传 finalize=True：即使本批为空也会触发 similarity_groups 的一次性重算
     flush_batch(finalize=True)
-    removed_ids = database.mark_missing_files(int(library["id"]), scan_token)
+    # A temporarily unreadable subtree must not erase its previous index or
+    # detach assets from existing projects. Only complete scans can prune.
+    removed_ids = [] if errors else database.mark_missing_files(int(library["id"]), scan_token)
     database.update_library_stats(int(library["id"]))
     progress(0.1, f"扫描完成，新增或变化 {changed:,} 个文件")
     return {

@@ -189,8 +189,8 @@ const fmtDuration = value => {
 };
 const fmtDate = value => value ? new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(value)) : '时间未知';
 const taskTitle = task => ({
-  scan_library: '扫描并索引媒体库',
-  scan_only: '快速扫描媒体库',
+  scan_library: '扫描并索引资料来源',
+  scan_only: '快速扫描资料来源',
   reindex_all: '全量重建索引',
   index_pending: '索引待处理文件',
   index_files: '重新索引文件',
@@ -203,7 +203,7 @@ const taskTitle = task => ({
   analyze_events: '整理事件相册',
   repair_index: '修复部分 AI 索引',
   generate_proxy: '生成审阅代理媒体',
-  library_media_proxy: '生成媒体库播放预览',
+  library_media_proxy: '生成资料来源播放预览',
   comment_video_preview: '生成评论视频预览',
   office_preview: '生成文档排版预览',
   share_cloud_cache: '准备交付视频云缓存',
@@ -252,6 +252,7 @@ function openModal(modal) {
 
 function closeModal(modal) {
   if (!modal?.classList.contains('open')) return;
+  if (modal.id === 'libraryModal') sourceSetup.closePicker();
   if (modal.id === 'imageSearchModal') clearVisualInput();
   if (modal.id === 'projectModal' || modal.id === 'projectNasModal') hideNasPicker();
   if (modal.id === 'projectModal') projectCreateSession++;
@@ -417,6 +418,45 @@ $('#dialogInput').addEventListener('keydown', event => {
   }
 });
 
+// Authenticated views hold project details, search results, thumbnails and
+// pending requests. Replace the document on a session boundary so a late
+// response can never populate the next user's workspace.
+const sessionRevisionKey = 'nasAiSessionRevision';
+let sessionRevision = localStorage.getItem(sessionRevisionKey);
+let leavingWorkspace = false;
+
+function announceSessionChange() {
+  sessionRevision = String(Date.now());
+  localStorage.setItem(sessionRevisionKey, sessionRevision);
+}
+
+function reloadWorkspace(requireLogin = false) {
+  if (state.publicMode || leavingWorkspace) return;
+  leavingWorkspace = true;
+  document.body.hidden = true;
+  if (state.authReady) {
+    // Only discard a previous user's route. An unauthenticated visitor may
+    // have followed a member link that should open immediately after login.
+    history.replaceState(requireLogin ? {signedOut:true} : null, '', location.pathname + location.search);
+  }
+  state.authReady = false;
+  state.user = null;
+  state.token = '';
+  for (const form of document.forms) form.reset();
+  location.reload();
+}
+
+function requestLogin() {
+  if (state.publicMode || leavingWorkspace) return;
+  if (state.token && localStorage.getItem('nasAiToken') === state.token) localStorage.removeItem('nasAiToken');
+  if (state.authReady) return reloadWorkspace(true);
+  state.token = '';
+  state.user = null;
+  $('#tokenForm [name=token]').value = '';
+  applyRole();
+  openModal($('#tokenModal'));
+}
+
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
@@ -432,15 +472,7 @@ async function api(path, options = {}) {
   }
   if (response.status === 401) {
     const credentialRequest = path === '/api/auth/login' || path === '/api/auth/bootstrap' || path.startsWith('/api/public/');
-    if (!credentialRequest) {
-      state.token = '';
-      state.user = null;
-      state.authReady = false;
-      localStorage.removeItem('nasAiToken');
-      $('#tokenForm [name=token]').value = '';
-      applyRole();
-      if (!state.publicMode) openModal($('#tokenModal'));
-    }
+    if (!credentialRequest) requestLogin();
   }
   if (!response.ok) {
     const error = new Error(detail);
@@ -451,7 +483,7 @@ async function api(path, options = {}) {
 }
 
 const titles = {
-  home: ['AI 工作台', '从本地资料到可交付成果'],
+  home: ['工作台', '浏览资料与最近进展'],
   search: ['智能搜索', '全文与语义融合检索'],
   ask: ['AI 对话', '限定工作范围，回答均可追溯到原始文件'],
   knowledge: ['知识空间', '按项目、客户或专题建立可复用上下文'],
@@ -459,17 +491,17 @@ const titles = {
   automations: ['自动化', '通过触发器、条件和动作持续运行'],
   artifacts: ['工作成果', '将本地资料转为版本化交付物'],
   library: ['素材库', '统一浏览所有文件与索引状态'],
-  albums: ['媒体发现', '内容资产的时间、人物、地点与事件视图'],
+  albums: ['相册与发现', '按时间、人物、地点与事件浏览素材'],
   timeline: ['时间线', '按拍摄日期浏览照片与视频'],
   people: ['人物相册', '本地识别并聚类照片中的人物'],
   places: ['地点相册', '按 GPS 元数据在本机聚类'],
   events: ['事件相册', '按时间与位置自动整理'],
-  libraries: ['媒体库', '管理索引来源'],
+  libraries: ['资料来源', '管理已连接的文件夹'],
   tasks: ['任务中心', '查看本地处理管线'],
   organizer: ['智能整理', '发现重复与相似内容'],
   recycle: ['回收站', '恢复或永久清除重复文件'],
   hardware: ['算力调度', '自动适配 NAS 异构硬件'],
-  users: ['用户与权限', '管理本地账号与媒体库授权'],
+  users: ['用户与权限', '管理本地账号与资料访问权限'],
   operations: ['运维与备份', '数据库健康、存储与审计'],
   projects: ['项目', '素材、版本、协作与交付工作区'],
   project: ['项目工作区', '管理项目素材与审阅流程'],
@@ -478,40 +510,103 @@ const titles = {
 };
 
 // Hash 路由：从 location.hash 解析视图名，非法时返回空串
+function knownView(view) {
+  return Object.prototype.hasOwnProperty.call(titles, view);
+}
+
 function viewFromHash() {
   const view = location.hash.replace(/^#/, '').split('?')[0];
-  return titles[view] ? view : '';
+  return knownView(view) ? view : '';
 }
 
 let restoringWorkspaceLink = false;
 let workspaceLinkSequence = 0;
 let assetReviewRequest = 0;
 
+const compactNavigation = matchMedia('(max-width: 820px)');
+const shortcutLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
+$$('#nav kbd, .top-search kbd').forEach(key => { key.textContent = shortcutLabel; });
+
+function setNavSection(toggle, expanded) {
+  const panel = document.getElementById(toggle.getAttribute('aria-controls'));
+  panel.hidden = !expanded;
+  toggle.setAttribute('aria-expanded', String(expanded));
+  return panel;
+}
+
+function setSidebar(open) {
+  const sidebar = $('#workspaceSidebar');
+  if (!open && !sidebar.classList.contains('open')) return;
+  sidebar.classList.toggle('open', open);
+  $('#menuButton').setAttribute('aria-expanded', String(open));
+  $('.app-shell > main').inert = open;
+  if (open) {
+    const item = $('#nav [aria-current="page"]');
+    const target = item?.closest('[hidden]') ? $('#nav .nav-section-toggle.has-current') : item;
+    (target || $('#closeSidebar')).focus();
+  } else if (compactNavigation.matches) {
+    $('#menuButton').focus({preventScroll:true});
+  }
+}
+function fitSidebar() {
+  setSidebar(false);
+  // Keep all six primary entries reachable on short displays without hiding
+  // the active link when a deep link or a viewport change opens this group.
+  const ai = $('#aiNavToggle');
+  setNavSection(ai, !compactNavigation.matches || ai.classList.contains('has-current'));
+}
+fitSidebar();
+compactNavigation.addEventListener('change', fitSidebar);
+
+// The project detail view shares the project list's entry. Other deep links
+// open the group containing their actual target, even after a back/forward.
+function syncNavigation(view) {
+  const navView = view === 'project' ? 'projects' : view;
+  let selected;
+  $$('#nav [data-view]').forEach(item => {
+    const active = item.dataset.view === navView;
+    item.classList.toggle('active', active);
+    if (active) {
+      item.setAttribute('aria-current', 'page');
+      selected = item;
+    } else item.removeAttribute('aria-current');
+  });
+  const group = selected?.closest('.nav-children');
+  $$('#nav .nav-section-toggle').forEach(toggle => {
+    const current = toggle.getAttribute('aria-controls') === group?.id;
+    toggle.classList.toggle('has-current', current);
+    if (current) setNavSection(toggle, true);
+  });
+  if (!compactNavigation.matches) selected?.scrollIntoView({block:'nearest'});
+  $('.top-search').hidden = view === 'home' || view === 'search';
+  setSidebar(false);
+}
+
 function showView(view, options = {}) {
-  if (!titles[view]) return;
+  if (!knownView(view)) return;
   if (!options.fromLink && restoringWorkspaceLink) { workspaceLinkSequence++; restoringWorkspaceLink = false; }
   if (state.publicMode) return;
   if (!state.authReady) {
     openModal($('#tokenModal'));
     return;
   }
-  if (new Set(['knowledge', 'agents', 'automations', 'artifacts']).has(view) && !state.user?.id) {
-    toast('请使用本地账号登录后使用生产力工作区', true);
-    return;
-  }
-  const systemViews = new Set(['libraries', 'tasks', 'organizer', 'people', 'events', 'recycle', 'hardware', 'users', 'operations']);
-  if (systemViews.has(view)) {
-    $('#systemNav').hidden = false;
-    $('#systemNavToggle').classList.add('expanded');
+  const needsAccount = !state.user?.id && ['knowledge', 'agents', 'automations', 'artifacts'].includes(view);
+  const needsAdmin = !isAdmin() && document.getElementById('view-' + view)?.classList.contains('admin-only');
+  if (needsAccount || needsAdmin) {
+    toast(needsAccount ? '请使用本地账号登录后使用 AI 工作空间' : '当前账号没有此页面的访问权限', true);
+    if (!options.fromLink) return;
+    history.replaceState(null, '', '#home');
+    view = 'home';
   }
   $$('.view').forEach(element => element.classList.toggle('active', element.id === `view-${view}`));
-  $$('.nav-item').forEach(element => element.classList.toggle('active', element.dataset.view === view));
+  syncNavigation(view);
   $('#pageTitle').textContent = titles[view][0];
-  $('#pageSubtitle').textContent = titles[view][1];
-  $('.sidebar').classList.remove('open');
+  $('#pageSubtitle').textContent = view === 'libraries' && !isAdmin() ? '查看获授权的文件夹' : titles[view][1];
   $$('.workbench.rail-open').forEach(workbench => workbench.classList.remove('rail-open'));
   if (view === 'home') {
     loadDashboard(true);
+    sourceSetup.recent();
+    loadProjects(true);
     if (state.user?.id) loadProductivityDashboard();
     loadTasks(true);
   }
@@ -520,7 +615,8 @@ function showView(view, options = {}) {
   if (view === 'automations') loadAutomations();
   if (view === 'artifacts') loadArtifacts();
   if (view === 'libraries') loadLibraries();
-  if (view === 'library') loadLibraryFiles(true);
+  if (view === 'library') { sourceSetup.refresh(); loadLibraryFiles(true); }
+  else sourceSetup.leaveLibrary();
   if (view === 'albums') loadSmartAlbums();
   if (view === 'tasks') {
     loadTasks();
@@ -544,11 +640,13 @@ function showView(view, options = {}) {
     deliveriesRequest++;
   }
   if (view === 'ask') { loadConversations(); refreshProductivitySelects(); }
-  if (view === 'search') setTimeout(() => $('#mainSearchInput').focus(), 80);
+  if (view === 'search') $('#mainSearchInput').focus({preventScroll:true});
   // 切换视图时若审阅弹窗仍开着，统一走 closeReview 停掉媒体
   if ($('#assetReviewModal').classList.contains('open')) closeReview();
   // 同步 hash；pushState 不触发 hashchange，避免与路由监听互相循环
-  if (!restoringWorkspaceLink && location.hash !== `#${view}`) history.pushState(null, '', `#${view}`);
+  const hash = view === 'project' && state.currentProjectId
+    ? `#project?project=${state.currentProjectId}` : `#${view}`;
+  if (!restoringWorkspaceLink && location.hash !== hash) history.pushState(null, '', hash);
   window.scrollTo({ top: 0, behavior: 'smooth' });
   return projectLoad;
 }
@@ -579,7 +677,13 @@ async function restoreWorkspaceLink() {
       }
       if (target.asset) await openAssetReview(target.asset, target.time ?? null, target);
     } else {
-      await showView(titles[target.view] ? target.view : 'home', {fromLink:true});
+      // Older project tabs used a hash with no project ID. There is no
+      // reliable way to infer which project was meant after a reload.
+      if (target.view === 'project') {
+        history.replaceState(null, '', '#projects');
+        return showView('projects', {fromLink:true});
+      }
+      await showView(knownView(target.view) ? target.view : 'home', {fromLink:true});
       if (target.file && sequence === workspaceLinkSequence) await openFileViewer(target.file, target.time ?? null);
     }
   } catch (error) { toast(error.message, true); }
@@ -627,78 +731,8 @@ function statsCard(label, value, note, iconName) {
   return `<article class="stat-card"><span class="stat-icon">${icon(iconName)}</span><div class="stat-copy"><small>${esc(label)}</small><strong>${esc(value)}</strong><span>${esc(note)}</span></div></article>`;
 }
 
-let libraryFolderState = { path: '', parent: null, label: '', next_offset: null };
-async function browseLibraryFolder(path = '', offset = 0) {
-  const list = $('#libraryFolderList');
-  if (!offset) list.textContent = '正在读取文件夹…';
-  try {
-    const data = await api(`/api/libraries/folders?path=${encodeURIComponent(path)}&offset=${offset}`);
-    libraryFolderState = data;
-    $('#libraryFolderLocation').textContent = data.label;
-    $('#libraryFolderUp').disabled = data.parent === null;
-    $('#libraryFolderChoose').disabled = !data.path;
-    $('#libraryFolderMore').hidden = data.next_offset === null;
-    if (!offset) list.replaceChildren();
-    data.folders.forEach(folder => {
-      const button = document.createElement('button');
-      button.type = 'button'; button.className = 'secondary'; button.textContent = folder.name;
-      button.addEventListener('click', () => browseLibraryFolder(folder.path));
-      list.append(button);
-    });
-    if (!list.children.length) list.textContent = '没有子文件夹，可以直接选择当前文件夹。';
-  } catch (error) { list.textContent = error.message; }
-}
-function openLibraryPicker() {
-  openModal($('#libraryModal'));
-  browseLibraryFolder();
-}
-$('#libraryFolderRoots').addEventListener('click', () => browseLibraryFolder());
-$('#libraryFolderUp').addEventListener('click', () => browseLibraryFolder(libraryFolderState.parent || ''));
-$('#libraryFolderMore').addEventListener('click', () => browseLibraryFolder(libraryFolderState.path, libraryFolderState.next_offset));
-$('#libraryFolderChoose').addEventListener('click', () => {
-  if (!libraryFolderState.path) return;
-  $('#libraryForm').elements.path.value = libraryFolderState.path;
-  $('#librarySelectedFolder').value = libraryFolderState.label;
-  if (!$('#libraryForm').elements.name.value) $('#libraryForm').elements.name.value = libraryFolderState.label.split('/').pop();
-});
-
-function renderOnboarding() {
-  const panel = $('#onboardingPanel');
-  if (!panel) return;
-  if (!isAdmin() || !state.user?.id) {
-    panel.hidden = true;
-    return;
-  }
-  const sources = state.libraries.filter(item => !['/uploads', '/recycle'].includes(item.path));
-  const total = Number(state.dashboard?.files?.total || 0);
-  const semanticReady = Number(state.dashboard?.files?.semantic_ready || 0);
-  const searched = localStorage.getItem('nasAiFirstSearchDone') === '1';
-  const steps = [
-    { key: 'library', done: sources.length > 0, title: '连接资料目录', note: '从已授权的资料文件夹中点选，无需填写路径' },
-    { key: 'scan', done: total > 0, title: '快速扫描', note: '先读取文件名、格式、时间和基础元数据' },
-    { key: 'index', done: semanticReady > 0, title: '建立 AI 索引', note: '让AI逐步读懂资料；准备期间也能按文件名搜索' },
-    { key: 'search', done: searched, title: '完成第一次搜索', note: '用自然语言确认本地资料可以被找回' },
-  ];
-  const complete = steps.every(step => step.done);
-  const dismissed = localStorage.getItem('nasAiOnboardingDismissed') === '1';
-  panel.hidden = complete || dismissed;
-  if (panel.hidden) return;
-  const next = steps.find(step => !step.done)?.key;
-  panel.innerHTML = `
-    <div class="onboarding-copy">
-      <span class="eyebrow">首次使用</span>
-      <h2>四步建立你的本地 AI 空间</h2>
-      <p>先添加资料，再开始搜索。AI会逐步准备内容检索，资料较多时需要一些时间。</p>
-    </div>
-    <div class="onboarding-steps">${steps.map((step, index) => `
-      <button class="onboarding-step ${step.done ? 'done' : ''} ${next === step.key ? 'next' : ''}" data-onboarding="${step.key}" ${step.done ? 'disabled' : ''}>
-        <span>${step.done ? '✓' : String(index + 1).padStart(2, '0')}</span>
-        <b>${esc(step.title)}</b>
-        <small>${esc(step.note)}</small>
-      </button>`).join('')}
-    </div>
-    <button class="onboarding-dismiss" data-onboarding="dismiss" aria-label="隐藏新手引导">以后再说</button>`;
-}
+const sourceSetup = createSourceSetup();
+const openLibraryPicker = sourceSetup.openPicker;
 
 async function loadDashboard(quiet = false) {
   try {
@@ -715,14 +749,14 @@ async function loadDashboard(quiet = false) {
     const terminal = Number(data.files.terminal_failures || indexing.terminal_failures || 0);
     const waiting = Number(data.files.retry_waiting || indexing.retry_waiting || 0);
     $('#dashboardStats').innerHTML = [
-      statsCard('已发现文件', fmtCount(total), '当前所有媒体库', 'files'),
+      statsCard('已发现文件', fmtCount(total), '当前所有资料来源', 'files'),
       statsCard('语义可检索', fmtCount(semanticReady), `${fmtPercent(completion)} 拥有有效内容向量`, 'check'),
       statsCard('部分完成', fmtCount(partial), terminal ? `${fmtCount(terminal)} 个需人工检查` : `${fmtCount(data.files.repairable)} 个可自动修复`, 'activity'),
       statsCard('数据规模', fmtBytes(data.files.bytes), data.active_tasks ? `${fmtCount(data.active_tasks)} 个任务运行中` : `${fmtCount(ready)} 个完整索引`, 'storage'),
     ].join('');
     $('#indexHealthText').textContent = fmtPercent(completion);
     $('#indexHealthBar').style.width = `${completion}%`;
-    // 存储概览（仅管理员）：索引数据库 / 备份 / 回收站，补齐媒体库面板信息密度
+    // 存储概览（仅管理员）：索引数据库 / 备份 / 回收站，补齐资料来源面板信息密度
     if (isAdmin()) {
       api('/api/operations/status').then(ops => {
         const row = $('#homeStorage');
@@ -750,7 +784,6 @@ async function loadDashboard(quiet = false) {
     if (eta !== null && eta !== undefined && Number(indexing.runtime?.remaining_items || 0)) parts.push(fmtEta(eta));
     const updated = indexing.updated_at ? new Date(indexing.updated_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
     $('#indexHealthMeta').textContent = `${parts.join(' · ') || '索引状态正常'}${updated ? ` · ${updated} 更新` : ''}`;
-    renderOnboarding();
   } catch (error) {
     $('#indexHealthMeta').textContent = '实时状态暂时不可用，保留上次数据';
     if (!quiet) toast(error.message, true);
@@ -964,27 +997,32 @@ function libraryRow(item) {
   return `<div class="library-row"><i class="lib-status${scanned ? ' on' : ''}" title="${scanned ? '已完成扫描' : '尚未扫描'}"></i><div><b>${esc(item.name)}</b><small>${esc(item.path)}</small></div><div class="library-meta"><strong>${fmtCount(item.file_count)} 个文件</strong><span>${fmtBytes(item.total_bytes)}</span></div>${bar}</div>`;
 }
 
+let libraryLoad = 0;
 async function loadLibraries() {
+  const seq = ++libraryLoad, user = state.user;
   try {
     const items = await api('/api/libraries');
+    if (seq !== libraryLoad || !state.authReady || user !== state.user) return false;
     state.libraries = items;
-    renderOnboarding();
-    renderLibTrees();
     ['#searchLibrary', '#librarySource'].forEach(selector => {
       const select = $(selector);
       if (!select) return;
       const selected = select.value;
-      select.innerHTML = `<option value="">全部媒体库</option>${items.map(item => `<option value="${item.id}">${esc(item.name)}</option>`).join('')}`;
-      select.value = selected;
+      select.innerHTML = `<option value="">全部资料来源</option>${items.map(item => `<option value="${item.id}">${esc(item.name)}</option>`).join('')}`;
+      select.value = items.some(item => String(item.id) === selected) ? selected : '';
     });
+    renderLibTrees();
     $('#homeLibraries').innerHTML = items.length
       ? items.slice(0, 4).map(libraryRow).join('')
-      : '<div class="empty-state compact"><b>还没有媒体库</b><p>添加只读目录后即可开始索引。</p></div>';
-    $('#libraryCards').innerHTML = items.length
-      ? items.map(item => `<article class="library-card"><span class="card-leading">${icon('library')}</span><div><h3>${esc(item.name)}</h3><p>${esc(item.path)} · ${fmtCount(item.file_count)} 个文件 · ${fmtBytes(item.total_bytes)}</p>${Number(item.file_count) ? `<div class="progress"><span style="width:${item.last_scan_at ? '100' : '0'}%"></span></div>` : ''}</div><div class="card-actions"><button class="secondary" data-discover="${item.id}">快速扫描</button><button class="danger" data-delete-library="${item.id}">删除</button></div></article>`).join('')
-      : '<div class="empty-state"><span class="empty-icon">' + icon('library') + '</span><b>添加第一个媒体库</b><p>建立索引后，你就可以搜索和询问本地资料。</p></div>';
+      : '<div class="empty-state compact"><b>还没有资料来源</b><p>添加只读目录后即可开始索引。</p></div>';
+    sourceSetup.loaded();
+    return true;
   } catch (error) {
-    toast(error.message, true);
+    if (seq === libraryLoad && state.user === user) {
+      sourceSetup.unavailable();
+      toast(error.message, true);
+    }
+    return false;
   }
 }
 
@@ -1064,7 +1102,7 @@ async function loadIndexStatus(refreshForm = false, quiet = false) {
     }
     const librarySelect = $('#indexLibrary');
     const selected = librarySelect.value;
-    librarySelect.innerHTML = '<option value="">全部媒体库</option>' + data.pending.libraries.map(item => `<option value="${item.id}">${esc(item.name)} · ${fmtCount(item.count)}</option>`).join('');
+    librarySelect.innerHTML = '<option value="">全部资料来源</option>' + data.pending.libraries.map(item => `<option value="${item.id}">${esc(item.name)} · ${fmtCount(item.count)}</option>`).join('');
     librarySelect.value = selected;
     if (refreshForm) {
       const policyForm = $('#indexPolicyForm');
@@ -1150,13 +1188,7 @@ async function authenticatedBlobUrl(path) {
   const headers = state.token ? { Authorization: `Bearer ${state.token}` } : {};
   const response = await fetch(path, { headers });
   if (response.status === 401) {
-    state.token = '';
-    state.user = null;
-    state.authReady = false;
-    localStorage.removeItem('nasAiToken');
-    $('#tokenForm [name=token]').value = '';
-    applyRole();
-    if (!state.publicMode) openModal($('#tokenModal'));
+    requestLogin();
     const error = new Error('登录已失效，请重新登录');
     error.status = 401;
     throw error;
@@ -1323,14 +1355,14 @@ function applyBrowseLayout() {
 }
 applyBrowseLayout();
 
-// 左栏媒体库树：浏览 / 搜索各实例化一份，点击同步到隐藏的原有 select（复用现有筛选逻辑）
+// 左栏资料来源树：浏览 / 搜索各实例化一份，点击同步到隐藏的原有 select（复用现有筛选逻辑）
 function renderLibTrees() {
   [['#searchLibTree', '#searchLibrary'], ['#libraryLibTree', '#librarySource']].forEach(([treeSelector, selectSelector]) => {
     const tree = $(treeSelector);
     const select = $(selectSelector);
     if (!tree || !select) return;
     const total = state.libraries.reduce((sum, item) => sum + Number(item.file_count || 0), 0);
-    const items = [{ id: '', name: '全部媒体库', file_count: total }, ...state.libraries];
+    const items = [{ id: '', name: '全部资料来源', file_count: total }, ...state.libraries];
     tree.innerHTML = items.map(item => `<button class="folder-item rail-lib${String(item.id) === String(select.value) ? ' active' : ''}" data-rail-lib="${item.id}">${esc(item.name)}<i>${fmtCount(item.file_count)}</i></button>`).join('');
   });
 }
@@ -1350,7 +1382,7 @@ function renderInspector(details) {
     details.width ? ['尺寸', `${details.width} × ${details.height}`] : null,
     details.duration ? ['时长', fmtDuration(details.duration)] : null,
     ['日期', date ? fmtDate(date) : '时间未知'],
-    ['媒体库', library ? library.name : '—'],
+    ['资料来源', library ? library.name : '—'],
     ['索引', statusLabel],
   ].filter(Boolean).map(item => `<span>${esc(item[0])}</span><b>${esc(item[1])}</b>`).join('');
   const caption = String(details.ai_caption || '').trim();
@@ -1479,7 +1511,7 @@ function renderSearchResults(data, append = false, phase = 'fast') {
   if (state.searchResults.length) {
     renderFileList($('#searchResults'), state.searchResults);
   } else {
-    $('#searchResults').innerHTML = '<div class="empty-state"><span class="empty-icon">' + icon('search') + '</span><b>没有找到相关内容</b><p>可以换一种描述、调整筛选，或先修复部分索引。</p></div>';
+    $('#searchResults').innerHTML = '<div class="empty-state"><span class="empty-icon">' + icon('search') + '</span><b>没有找到相关内容</b><p>试试文件名、其他关键词，或放宽筛选条件。</p></div>';
   }
   $('#searchMore').hidden = !state.searchHasMore;
 }
@@ -1511,8 +1543,6 @@ async function runSearch(query, append = false) {
     const fast = await api(`/api/search?${params}`);
     state.multimodalAvailable = Boolean(fast.multimodal_available);
     if (sequence !== state.searchSequence) return;
-    localStorage.setItem('nasAiFirstSearchDone', '1');
-    renderOnboarding();
     renderSearchResults(fast, append, 'fast');
     if ((state.preciseSearch || fast.multimodal_available) && !append) {
       params.set('precise', String(Boolean(state.preciseSearch)));
@@ -1578,7 +1608,9 @@ function libraryParams(offset = 0) {
   return params;
 }
 
+let fileListRequest = 0;
 async function loadLibraryFiles(reset = false) {
+  const seq = ++fileListRequest, user = state.user;
   if (reset) {
     state.libraryItems = [];
     state.libraryOffset = 0;
@@ -1586,6 +1618,7 @@ async function loadLibraryFiles(reset = false) {
   $('#librarySummary').textContent = '正在读取资料…';
   try {
     const data = await api(`/api/files?${libraryParams(state.libraryOffset)}`);
+    if (seq !== fileListRequest || user !== state.user) return;
     state.libraryItems.push(...data.items);
     state.libraryOffset = state.libraryItems.length;
     state.libraryTotal = Number(data.total || 0);
@@ -1596,7 +1629,9 @@ async function loadLibraryFiles(reset = false) {
       $('#libraryResults').innerHTML = '<div class="empty-state"><span class="empty-icon">' + icon('library') + '</span><b>这个筛选下没有文件</b><p>可以调整类型、索引状态或标签。</p></div>';
     }
     $('#libraryMore').hidden = state.libraryItems.length >= state.libraryTotal;
+    sourceSetup.refresh();
   } catch (error) {
+    if (seq !== fileListRequest || user !== state.user) return;
     toast(error.message, true);
     $('#libraryResults').innerHTML = '<div class="empty-state"><b>资料加载失败</b></div>';
   }
@@ -1773,7 +1808,7 @@ async function loadOrganizer() {
     const data = state.organizerMode === 'duplicates' ? duplicates : similar;
     $('#organizerGroups').innerHTML = data.groups.length
       ? data.groups.map((group, index) => organizerGroup(group, index, state.organizerMode)).join('')
-      : '<div class="empty-state"><span class="empty-icon">' + icon('duplicate') + '</span><b>还没有分析结果</b><p>点击右上角按钮启动可取消的本地分析任务。</p></div>';
+      : '<div class="empty-state"><span class="empty-icon">' + icon('duplicate') + '</span><b>还没有分析结果</b><p>' + (isAdmin() ? '点击右上角按钮启动本地分析。' : '请联系管理员启动分析。') + '</p></div>';
     updateDuplicateSelection();
     loadResultThumbnails($('#organizerGroups'));
   } catch (error) {
@@ -1789,9 +1824,13 @@ function applyRole() {
   if (!state.authReady && state.visualQuery) $('#clearVisualSearch').click();
   if (!state.authReady && $('#imageSearchModal').classList.contains('open')) closeModal($('#imageSearchModal'));
   const admin = isAdmin();
-  $$('.admin-only').forEach(element => { element.hidden = !admin; });
+  $$('.admin-only, .organizer-actions').forEach(element => { element.hidden = !admin; });
   $$('.personal-only').forEach(element => { element.hidden = !state.user?.id; });
-  $('#globalScan').hidden = !admin;
+  sourceSetup.authChanged();
+  const shortcut = $('#settingsButton');
+  shortcut.title = admin ? '运维与备份' : '资料来源';
+  shortcut.setAttribute('aria-label', shortcut.title);
+  if (!state.authReady) setSidebar(false);
   const label = state.user?.display_name || '私有空间';
   $('.workspace-pill span').textContent = label;
   $('.workspace-pill i').textContent = state.user?.role?.toUpperCase() || 'LOCAL';
@@ -1799,7 +1838,7 @@ function applyRole() {
   $('#authDescription').textContent = state.user
     ? `${state.user.username} · ${state.user.role === 'owner' ? '系统管理员' : state.user.role === 'admin' ? '管理员' : '普通成员'}`
     : '使用管理员创建的本地账号，或输入系统 API Token。';
-  $('#logoutButton').hidden = !state.user;
+  $('#accountChangeHint').hidden = $('#logoutButton').hidden = !state.user;
   renderWorkspaceBranding();
 }
 
@@ -2142,8 +2181,8 @@ function userCard(user) {
   const privileged = ['owner', 'admin'].includes(user.role);
   const canEdit = user.role !== 'owner' || state.user?.role === 'owner';
   const libraries = privileged
-    ? '全部媒体库'
-    : user.library_ids.map(id => state.libraries.find(item => item.id === id)?.name).filter(Boolean).join('、') || '未授权媒体库';
+    ? '全部资料来源'
+    : user.library_ids.map(id => state.libraries.find(item => item.id === id)?.name).filter(Boolean).join('、') || '未授权资料来源';
   const roleLabel = user.role === 'owner' ? '系统所有者' : user.role === 'admin' ? '管理员' : '普通成员';
   const initial = (user.display_name || user.username || '?').trim().charAt(0).toUpperCase() || '?';
   return `<article class="user-card"><span class="user-avatar role-${esc(user.role)}">${esc(initial)}</span><div class="user-card-main"><h3>${esc(user.display_name)}<small>@${esc(user.username)}</small></h3><p><span class="role-badge role-${esc(user.role)}">${roleLabel}</span><span class="user-state ${user.enabled ? 'enabled' : ''}"><i></i>${user.enabled ? '已启用' : '已停用'}</span></p><small class="user-libs">${esc(libraries)}</small></div><div class="user-card-actions"><button class="secondary" data-user-projects="${user.id}">项目权限</button>${canEdit ? `<button class="secondary" data-edit-user="${user.id}">编辑</button>` : '<span class="project-state">受保护</span>'}</div></article>`;
@@ -2904,7 +2943,7 @@ function renderHomeTasks(tasks) {
   const items = tasks.filter(task=>!(task.type==='scan_only'&&task.status==='completed'&&/新增或变化 0，移除 0/.test(task.message||''))).slice(0,3);
   $('#homeTasks').innerHTML = items.length
     ? items.map(task => `<div class="home-task-row"><i class="${esc(task.status)}"></i><div><b>${esc(taskTitle(task))}</b><small>${esc(task.message || task.error || '等待执行')}</small></div><span>${esc(taskStatus(task.status))}</span></div>`).join('')
-    : '<div class="home-task-row"><i></i><div><b>当前没有处理任务</b><small>扫描媒体库后，处理进度会显示在这里</small></div><span>空闲</span></div>';
+    : '<div class="home-task-row"><i></i><div><b>当前没有处理任务</b><small>扫描资料来源后，处理进度会显示在这里</small></div><span>空闲</span></div>';
 }
 
 async function loadTasks(quiet = false) {
@@ -2924,7 +2963,7 @@ async function loadTasks(quiet = false) {
           : '';
         return `<article class="task-card"><span class="card-leading">${icon('task')}</span><div><h3>${esc(taskTitle(task))}</h3><p>${esc(task.message || task.error || '等待执行')}${esc(work)}${esc(heartbeat)} · ${esc(fmtTime(task.created_at))}</p><div class="progress"><span style="width:${Math.round(task.progress * 100)}%"></span></div></div><div class="card-actions"><span class="task-status ${esc(task.status)}">${esc(taskStatus(task.status))}</span>${task.type==='export_clip'&&task.status==='completed'?`<button class="secondary" data-clip-download="${task.payload.export_id}">下载片段</button>`:''}${['pending', 'running'].includes(task.status) ? `<button class="danger" data-cancel="${task.id}">取消</button>` : ''}${['failed', 'cancelled'].includes(task.status) ? `<button class="secondary" data-retry="${task.id}">重试</button>` : ''}</div></article>`;
       }).join('')
-      : '<div class="empty-state"><span class="empty-icon">' + icon('task') + '</span><b>暂无处理任务</b><p>扫描媒体库时，实时进度会显示在这里。</p></div>';
+      : '<div class="empty-state"><span class="empty-icon">' + icon('task') + '</span><b>暂无处理任务</b><p>扫描资料来源时，实时进度会显示在这里。</p></div>';
   } catch (error) {
     if (!quiet) toast(error.message, true);
   }
@@ -3063,14 +3102,17 @@ const assetCardPreview = item => (
 );
 
 async function loadProjects(quiet = false) {
+  const user = state.user;
   try {
     const projects = await api('/api/projects');
+    if (user !== state.user || !state.authReady) return;
     state.projects = projects;
     refreshProductivitySelects();
     const assets = projects.reduce((sum, item) => sum + Number(item.asset_count || 0), 0);
     const memberSeats = projects.reduce((sum, item) => sum + Number(item.member_count || 0), 0);
     const openComments = projects.reduce((sum, item) => sum + Number(item.open_comment_count || 0), 0);
     $('#reviewCount').textContent = openComments;
+    sourceSetup.projects(projects, openComments);
     $('#projectOverview').innerHTML = [
       statsCard('活跃项目', fmtCount(projects.filter(item => item.status === 'active').length), `${fmtCount(projects.length)} 个项目空间`, 'library'),
       statsCard('项目素材', fmtCount(assets), '原文件保持只读引用', 'files'),
@@ -3282,13 +3324,15 @@ function hideNasPicker() {
   $('#projectNasPicker').hidden = true;
   $('#projectNasFolders').replaceChildren();
   $('#projectNasLocation').textContent = '';
+  if ($('#createNasSlot #projectNasPicker') && projectSource) renderProjectSource();
 }
 
-function showNasPicker(slot) {
+function showNasPicker(slot, path = '') {
   const picker = $('#projectNasPicker');
   $(slot).append(picker);
   picker.hidden = false;
-  browseProjectNas();
+  if (slot === '#createNasSlot') renderProjectSource();
+  browseProjectNas(path);
 }
 
 async function browseProjectNas(path = '', offset = 0) {
@@ -3311,6 +3355,8 @@ async function browseProjectNas(path = '', offset = 0) {
       item.className = 'secondary';
       item.type = 'button';
       item.textContent = folder.name;
+      item.disabled = folder.readable === false;
+      if (item.disabled) item.textContent += '（无读取权限）';
       item.onclick = () => browseProjectNas(folder.path);
       return item;
     }));
@@ -3335,24 +3381,105 @@ $('#projectNasButton').addEventListener('click', () => {
   openModal($('#projectNasModal'));
 });
 $('#browseProjectNas').onclick = () => showNasPicker('#projectNasSlot');
-$('#browseCreateNas').onclick = () => showNasPicker('#createNasSlot');
-$('#projectNasCancel').onclick = hideNasPicker;
-$('#clearCreateNas').onclick = () => {
+const projectFields = $('#projectForm').elements;
+let projectSource, suggestedProjectName = '', creatingProject = false;
+
+function renderProjectSource() {
+  const {path, scanned, preview, error} = projectSource;
+  const sync = projectFields.auto_sync.checked;
+  const submit = $('#projectForm button.primary');
+  const once = scanned && !sync;
+  const bound = path && !once;
+  const picking = !$('#projectNasPicker').hidden;
+  submit.disabled = creatingProject || picking || Boolean(error || (scanned && (!preview || (once && !preview.total))));
+  submit.textContent = creatingProject ? '正在创建…' : projectSource.file ? '创建并继续添加' : sync ? '创建并同步' :
+    once && preview?.total && !error ? `创建并导入 ${fmtCount(preview.total)} 项` : '创建项目';
+  $('#projectAccessHint').textContent = projectFields.all_members.checked ? '所有登录成员可见' : '仅项目成员和管理员可见';
+  $('#projectCreateExport').hidden = !bound || !projectFields.editing.value;
+  if ($('#projectCreateExport').hidden) projectFields.sidecar.checked = false;
+  $('#projectSourceSummary').hidden = !path || picking;
+  $('#projectSourcePath').textContent = path;
+  $('#projectSourceRefresh').hidden = !error && !(once && preview && !preview.total);
+  const scope = $('#projectSourceScope');
+  scope.classList.toggle('source-error', Boolean(error));
+  scope.textContent = error || (scanned && !preview ? '正在核对素材数量…' :
+    sync ? '将关联整个文件夹及子目录。后续扫描也会加入新素材，不会删除原件。' :
+    !scanned ? '将关联此目录。创建后点「同步目录」导入，资料来源扫描时也会加入新素材。' :
+    preview.total ? `本次导入整个文件夹及子目录的 ${fmtCount(preview.total)} 项已扫描素材，不受筛选影响。不复制原件，也不追加新文件。` :
+    '这里还没有已扫描的素材。请选择其他文件夹，或开启定期同步。');
+}
+
+async function selectProjectSource(path, file = null) {
   hideNasPicker();
-  $('#projectForm').elements.directory.value = '';
-  $('#clearCreateNas').hidden = true;
   $('#projectCreateError').hidden = true;
-};
+  const select = $('#projectSourceSelect');
+  const source = state.libraries.filter(item => path && (path === item.path || path.startsWith(item.path + '/')))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  const scanned = Boolean(source?.last_scan_at);
+  const pending = projectSource = {path, scanned, source, file};
+  if (path !== projectFields.directory.value) {
+    projectFields.auto_sync.checked = projectFields.sidecar.checked = false;
+  }
+  projectFields.directory.value = path;
+  select.querySelector('[data-folder]')?.remove();
+  const name = file ? file.name.replace(/\.[^.]+$/, '') || file.name :
+    path === source?.path ? source.name : path.split('/').pop();
+  if (path && !Array.from(select.options).some(option => option.value === path)) {
+    const folder = new Option(name, path);
+    folder.dataset.folder = '';
+    select.add(folder);
+  }
+  select.value = path;
+  if (!projectFields.name.value.trim() || projectFields.name.value === suggestedProjectName) {
+    suggestedProjectName = name.slice(0, 120);
+    projectFields.name.value = suggestedProjectName;
+  }
+  $('#browseCreateNas').textContent = scanned ? '选择子目录' : '浏览 NAS';
+  if (source && (!source.enabled || source.is_system)) pending.error = '此目录不能用来创建项目，请选择其他文件夹。';
+  renderProjectSource();
+  if (!scanned || pending.error) return;
+  const session = projectCreateSession;
+  try {
+    pending.preview = await api(`/api/libraries/${source.id}/project-preview?path=${encodeURIComponent(path)}`);
+  } catch (error) { pending.error = error.message; }
+  if (session === projectCreateSession && projectSource === pending) renderProjectSource();
+}
+
+function openProjectCreator(fromLibrary = false, file = null) {
+  if (creatingProject) return;
+  $('#projectForm').reset();
+  $('#projectCreateAdvanced').open = false;
+  $('#projectCreateNas').hidden = !isAdmin() || Boolean(file);
+  $('#projectCreateProxy').hidden = $('#projectCreateVisibility').hidden = !isAdmin();
+  $('#projectFirstFile').hidden = !file;
+  $('#projectFirstFile').textContent = file ? `创建后可确认将「${file.name}」添加到项目。` : '';
+  const choices = isAdmin() ? state.libraries.filter(item => item.enabled && !item.is_system && item.last_scan_at) : [];
+  $('#projectSourceSelect').replaceChildren(new Option('稍后添加素材', ''),
+    ...choices.map(item => new Option(item.name, item.path)));
+  const chosen = $('#librarySource').value;
+  const selected = chosen ? choices.find(item => String(item.id) === chosen) : choices.length === 1 && choices[0];
+  suggestedProjectName = '';
+  selectProjectSource(fromLibrary && selected ? selected.path : '', file);
+  openModal($('#projectModal'));
+  $('#projectModal .modal-card').scrollTop = 0;
+  if (fromLibrary && isAdmin() && !choices.length) return showNasPicker('#createNasSlot');
+  (fromLibrary && !selected ? $('#projectSourceSelect') : projectFields.name).focus();
+}
+
+$('#libraryCreateProject').onclick = () => openProjectCreator(true);
+$('#projectSourceSelect').onchange = event => selectProjectSource(event.target.value);
+$('#browseCreateNas').onclick = () => showNasPicker('#createNasSlot', projectSource.scanned ? projectSource.path : '');
+$('#projectNasCancel').onclick = hideNasPicker;
+$('#clearCreateNas').onclick = () => selectProjectSource('');
+$('#projectSourceRefresh').onclick = () => selectProjectSource(projectSource.path);
+for (const field of ['all_members', 'auto_sync', 'editing']) projectFields[field].onchange = renderProjectSource;
 $('#projectNasRoot').addEventListener('click', () => browseProjectNas());
 $('#projectNasUp').addEventListener('click', () => browseProjectNas(projectNasPicker.parent || ''));
 $('#projectNasMore').addEventListener('click', () => browseProjectNas(projectNasPicker.path, projectNasPicker.next_offset));
 $('#projectNasChoose').addEventListener('click', () => {
   const form = $('#projectNasPicker').closest('form');
+  if (form.id === 'projectForm') return selectProjectSource(projectNasPicker.path);
   form.elements.directory.value = projectNasPicker.path;
-  if (form.id === 'projectForm') {
-    $('#clearCreateNas').hidden = false;
-    $('#projectCreateError').hidden = true;
-  }
   hideNasPicker();
 });
 $('#clearProjectNas').addEventListener('click', () => { hideNasPicker(); projectNasForm.elements.directory.value = ''; });
@@ -6749,17 +6876,14 @@ const mediaPickers = {
 let targetRequest = 0;
 let addSession;
 
-async function openAssetPicker(fileId = null) {
+async function openAssetPicker(file = null) {
   const session = addSession = new Map();
   let projects;
   try { projects = await api('/api/projects'); }
   catch (error) { if (session === addSession) toast(error.message, true); return; }
   if (session !== addSession) return;
-  if (!projects.length) {
-    toast('请先创建项目', true);
-    return openModal($('#projectModal'));
-  }
   const editable = projects.filter(project => ['owner', 'manager', 'editor'].includes(project.access_role));
+  if (!editable.length && file) return openProjectCreator(false, file);
   if (!editable.length) return toast('暂无可编辑的项目，请联系项目管理员', true);
   const target = $('#assetTargetProject');
   target.replaceChildren(...editable.map(project => new Option(project.name, project.id)));
@@ -6767,7 +6891,7 @@ async function openAssetPicker(fileId = null) {
   $('#assetPickerForm').elements.q.value = '';
   openModal($('#addAssetModal'));
   refreshAssetTargetFolders();
-  return loadMediaPage('asset', '', 0, fileId);
+  return loadMediaPage('asset', '', 0, file?.id);
 }
 
 function updateAddButtons() {
@@ -6843,7 +6967,7 @@ async function loadMediaPage(kind, query = '', offset = 0, fileId = null) {
     previous.hidden = !offset;
     next.hidden = offset + items.length >= total;
     status.textContent = total ? `第 ${fmtCount(offset + 1)}–${fmtCount(offset + items.length)} 项，共 ${fmtCount(total)} 项`
-      : fileId ? '此文件已离线或无权访问' : query ? '没有匹配文件' : '可访问的媒体库中暂无文件';
+      : fileId ? '此文件已离线或无权访问' : query ? '没有匹配文件' : '可访问的资料来源中暂无文件';
   } catch (error) {
     if (!current()) return;
     status.textContent = `读取失败。${error.message}`;
@@ -6894,7 +7018,7 @@ async function loadLookPickerResults(query = '', offset = 0) {
     previous.hidden = offset === 0;
     next.hidden = offset + data.items.length >= data.total;
     status.textContent = data.total ? `第 ${fmtCount(offset + 1)}–${fmtCount(offset + data.items.length)} 项，共 ${fmtCount(data.total)} 项`
-      : query ? '没有匹配的 LUT 文件' : '可访问的媒体库中暂无 LUT 文件';
+      : query ? '没有匹配的 LUT 文件' : '可访问的资料来源中暂无 LUT 文件';
   } catch (error) {
     if (request === lookPickerRequest) status.textContent = `读取失败，请重新搜索。 ${error.message}`;
   }
@@ -7993,38 +8117,25 @@ document.addEventListener('click', async event => {
     return;
   }
   if (helpTipEl && !event.target.closest('.help-tip')) closeHelpTip();
-  if (event.target.closest('#systemNavToggle')) {
-    const nav = $('#systemNav');
-    nav.hidden = !nav.hidden;
-    $('#systemNavToggle').classList.toggle('expanded', !nav.hidden);
+  const section = event.target.closest('#nav .nav-section-toggle');
+  if (section) {
+    const panel = setNavSection(section, section.getAttribute('aria-expanded') !== 'true');
+    if (!panel.hidden) {
+      const nav = $('#nav');
+      const overflow = panel.getBoundingClientRect().bottom - nav.getBoundingClientRect().bottom;
+      const space = section.getBoundingClientRect().top - nav.getBoundingClientRect().top;
+      nav.scrollTop += Math.max(0, Math.min(overflow, space));
+    }
     return;
   }
   if (event.target.closest('.card-select, .duplicate-select')) return;
   const nav = event.target.closest('[data-view]');
   if (nav) return showView(nav.dataset.view);
-  const onboarding = event.target.closest('[data-onboarding]');
-  if (onboarding) {
-    const action = onboarding.dataset.onboarding;
-    if (action === 'dismiss') {
-      localStorage.setItem('nasAiOnboardingDismissed', '1');
-      renderOnboarding();
-      return;
-    }
-    if (action === 'library') return openLibraryPicker();
-    if (action === 'scan') return $('#globalScan').click();
-    if (action === 'index') return showView('tasks');
-    if (action === 'search') return showView('search');
-  }
   const go = event.target.closest('[data-go]');
   if (go) return showView(go.dataset.go);
-  if (event.target.closest('#menuButton')) return $('.sidebar').classList.toggle('open');
-  // 移动端抽屉：点击 ::after 遮罩（事件目标是 .sidebar 本体）时收起
-  if (event.target.classList?.contains('sidebar') && event.target.classList.contains('open')) {
-    event.target.classList.remove('open');
-    return;
-  }
+  if (event.target.closest('#menuButton')) return setSidebar(true);
+  if (event.target.closest('#closeSidebar') || event.target.matches('#workspaceSidebar.open')) return setSidebar(false);
   if (event.target.closest('#settingsButton')) {
-    // 齿轮 = 系统设置入口：展开系统管理分组并进入设置视图
     return showView(isAdmin() ? 'operations' : 'libraries');
   }
   if (event.target.closest('#tokenButton')) {
@@ -8036,10 +8147,6 @@ document.addEventListener('click', async event => {
     return openModal($('#tokenModal'));
   }
   if (event.target.closest('#uploadButton')) return openModal($('#uploadModal'));
-  if (event.target.closest('#showFavorites')) {
-    $('#libraryFavorite').checked = true;
-    return loadLibraryFiles(true);
-  }
   if (event.target.closest('#clearSearchFilters')) {
     ['#searchLibrary', '#searchDateFrom', '#searchDateTo', '#searchPerson', '#searchPlace', '#searchEvent', '#searchTag'].forEach(selector => { $(selector).value = ''; });
     $('#searchFavorite').checked = false;
@@ -8390,8 +8497,6 @@ document.addEventListener('click', async event => {
     if (modal) closeModal(modal);
     return;
   }
-  const quickQuery = event.target.closest('[data-query]');
-  if (quickQuery) return runSearch(quickQuery.dataset.query);
   const filter = event.target.closest('[data-kind]');
   if (filter) {
     if (state.visualQuery && filter.dataset.kind === 'audio') return toast('画面搜索不包含音频，请先退出画面搜索');
@@ -8400,15 +8505,6 @@ document.addEventListener('click', async event => {
     $$('[data-kind]').forEach(element => element.classList.toggle('active', element === filter));
     const query = $('#mainSearchInput').value;
     if (query) runSearch(query);
-    return;
-  }
-  const discover = event.target.closest('[data-discover]');
-  if (discover) {
-    try {
-      await api(`/api/libraries/${discover.dataset.discover}/discover`, { method: 'POST' });
-      toast('快速扫描任务已加入队列');
-      showView('tasks');
-    } catch (error) { toast(error.message, true); }
     return;
   }
   const cancel = event.target.closest('[data-cancel]');
@@ -8449,10 +8545,10 @@ document.addEventListener('click', async event => {
   }
   const remove = event.target.closest('[data-delete-library]');
   if (remove) {
-    if (!(await confirmDialog({ title: '删除媒体库', body: '只删除索引数据，不会删除原文件。', danger: true, confirmText: '删除' }))) return;
+    if (!(await confirmDialog({ title: '移除资料来源', body: '移除后将删除此来源的索引记录，不会删除原文件。', danger: true, confirmText: '移除' }))) return;
     try {
       await api(`/api/libraries/${remove.dataset.deleteLibrary}`, { method: 'DELETE' });
-      toast('媒体库已删除');
+      toast('已移除资料来源');
       loadLibraries();
       loadDashboard();
     } catch (error) { toast(error.message, true); }
@@ -8698,7 +8794,7 @@ document.addEventListener('click', async event => {
     window.open(state.currentFileUrl, '_blank', 'noopener');
     return;
   }
-  // ===== 阶段三（布局重构）：工作台布局切换、左栏抽屉、媒体库树与检查器操作 =====
+  // ===== 阶段三（布局重构）：工作台布局切换、左栏抽屉、资料来源树与检查器操作 =====
   const wbLayout = event.target.closest('[data-wb-layout]');
   if (wbLayout) {
     state.browseLayout = wbLayout.dataset.wbLayout;
@@ -8794,14 +8890,7 @@ document.addEventListener('click', async event => {
     if (comment) return copyWorkspaceLink({project:state.currentAsset.project_id, asset:state.currentAsset.id,
       version:comment.version_id || state.currentVersionId, comment:comment.id, time:anchor?.time_start});
   }
-  if (event.target.closest('#createProject')) {
-    if ($('#projectForm button.primary').disabled) return;
-    $('#projectForm').reset();
-    $('#projectCreateNas').hidden = !isAdmin();
-    $('#clearCreateNas').hidden = true;
-    $('#projectCreateError').hidden = true;
-    return openModal($('#projectModal'));
-  }
+  if (event.target.closest('#createProject')) return openProjectCreator();
   const project = event.target.closest('.project-card[data-project]');
   if (project) return openProject(project.dataset.project);
   if (event.target.closest('#backToProjects')) return showView('projects');
@@ -8878,9 +8967,9 @@ document.addEventListener('click', async event => {
   }
   if (event.target.closest('#addProjectAsset')) return openAssetPicker();
   if (event.target.closest('#addFileToProject') && state.currentFile) {
-    const fileId = state.currentFile.id;
+    const {id, name} = state.currentFile;
     closeFileViewer();
-    return openAssetPicker(fileId);
+    return openAssetPicker({id, name});
   }
   const picked = event.target.closest('[data-add-picked-file]');
   if (picked) {
@@ -9750,28 +9839,11 @@ $('#indexPolicyForm').addEventListener('submit', async event => {
   }
 });
 
-$('#libraryForm').addEventListener('submit', async event => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const data = Object.fromEntries(new FormData(form));
-  try {
-    const library = await api('/api/libraries', { method: 'POST', body: JSON.stringify(data) });
-    await api(`/api/libraries/${library.id}/discover`, { method: 'POST' });
-    await loadLibraries();
-    closeModal($('#libraryModal'));
-    form.reset();
-    toast('媒体库已添加，开始快速扫描');
-    showView('tasks');
-  } catch (error) {
-    toast(error.message, true);
-  }
-});
-
 $('#tokenForm').addEventListener('submit', event => {
   event.preventDefault();
   state.token = new FormData(event.currentTarget).get('token').trim();
-  state.authReady = false;
   localStorage.setItem('nasAiToken', state.token);
+  if (state.authReady) return reloadWorkspace();
   closeModal($('#tokenModal'));
   toast('令牌已保存');
   boot();
@@ -9786,6 +9858,7 @@ $('#bootstrapForm').addEventListener('submit', async event => {
     form.elements.password_confirm.focus();
     return;
   }
+  data.display_name = data.username.trim();
   delete data.password_confirm;
   try {
     const response = await api('/api/auth/bootstrap', {
@@ -9801,7 +9874,8 @@ $('#bootstrapForm').addEventListener('submit', async event => {
     localStorage.removeItem('nasAiToken');
     form.reset();
     closeModal($('#tokenModal'));
-    toast(`设置完成，欢迎 ${response.user.display_name}`);
+    sourceSetup.firstRun();
+    announceSessionChange();
     boot();
   } catch (error) { toast(error.message, true); }
 });
@@ -9817,10 +9891,12 @@ $('#loginForm').addEventListener('submit', async event => {
       body: JSON.stringify(data),
     });
     if (!response.cookie_session || !response.user) throw new Error('登录会话创建失败');
+    localStorage.removeItem('nasAiToken');
+    announceSessionChange();
+    if (state.authReady) return reloadWorkspace();
     state.token = '';
     state.user = response.user;
     state.authReady = true;
-    localStorage.removeItem('nasAiToken');
     form.reset();
     closeModal($('#tokenModal'));
     toast(`欢迎，${response.user.display_name}`);
@@ -9835,15 +9911,20 @@ $('#loginForm').addEventListener('submit', async event => {
   } catch (error) { toast(error.message, true); }
 });
 
-$('#logoutButton').addEventListener('click', async () => {
-  try { await api('/api/auth/logout', { method: 'POST' }); } catch {}
-  state.token = '';
-  state.user = null;
-  state.authReady = false;
+$('#logoutButton').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await api('/api/auth/logout', {method:'POST'});
+  } catch (error) {
+    if (!leavingWorkspace) toast('退出失败，请检查网络后重试', true);
+    return;
+  } finally {
+    button.disabled = false;
+  }
   localStorage.removeItem('nasAiToken');
-  $('#tokenForm [name=token]').value = '';
-  applyRole();
-  openModal($('#tokenModal'));
+  announceSessionChange();
+  reloadWorkspace(true);
 });
 
 $('#uploadForm [name=files]').addEventListener('change', event => {
@@ -9917,33 +9998,62 @@ $('#projectForm').addEventListener('submit', async event => {
   if (button.disabled) return;
   const errorBox = $('#projectCreateError');
   const session = projectCreateSession;
+  const firstFile = projectSource.file;
   errorBox.hidden = true;
   const fields = form.elements;
-  const values = {name: fields.name.value, description: fields.description.value, color: fields.color.value};
+  const values = {name: fields.name.value.trim(), description: fields.description.value, color: fields.color.value};
+  if (!values.name) {
+    errorBox.textContent = '请填写项目名称';
+    errorBox.hidden = false;
+    return fields.name.focus();
+  }
   if (isAdmin()) {
     if (!$('#projectNasPicker').hidden) return toast('请先使用当前目录或取消选择', true);
     values.all_members = fields.all_members.checked;
     values.exclude_ai = fields.exclude_ai.checked;
+    if (values.all_members && !await openDialog({
+      title:'让所有成员查看项目？', body:'当前 NAS AI Space 的全部登录账号都可查看项目已收录的素材。', confirmText:'允许查看',
+    })) return;
     if (!await confirmProxyExport(fields) || session !== projectCreateSession) return;
     const policy = ingestOptions(fields);
     if (policy.auto_sync || policy.playback || policy.editing) values.ingest = policy;
-    if (fields.directory.value) values.directory = fields.directory.value;
+    if (projectSource.scanned && !policy.auto_sync) {
+      if (!projectSource.preview?.total || projectSource.error) return;
+      values.import_once = {library_id:projectSource.source.id, directory:projectSource.path,
+        revision:projectSource.preview.revision};
+    } else if (fields.directory.value) values.directory = fields.directory.value;
   }
-  button.disabled = true;
+  if (creatingProject) return;
+  creatingProject = true;
+  form.inert = true;
+  renderProjectSource();
   try {
     const project = await api('/api/projects', { method: 'POST', body: JSON.stringify(values) });
+    if (values.directory) loadLibraries();
     if (session !== projectCreateSession) return loadProjects(true);
     closeModal($('#projectModal'));
     form.reset();
-    toast(values.ingest?.auto_sync ? '项目已创建，即将自动同步' : values.directory ? '项目已创建，点「同步目录」导入素材' : '项目已创建');
+    toast(values.import_once ? `已创建项目，导入 ${fmtCount(project.asset_count)} 项素材` :
+      values.ingest?.auto_sync ? '项目已创建，即将自动同步' : values.directory ? '项目已创建，点「同步目录」导入素材' : '项目已创建');
     await loadProjects();
     await openProject(project.id);
+    if (firstFile && project.id === state.currentProjectId && $('#view-project').classList.contains('active')) {
+      await openAssetPicker(firstFile);
+    }
   } catch (error) {
     if (session !== projectCreateSession) return;
-    errorBox.hidden = false;
-    errorBox.textContent = error.message;
+    if (values.import_once && [400, 403, 404, 409].includes(error.status)) {
+      projectSource.error = error.message;
+      $('#projectSourceScope').scrollIntoView({block:'nearest'});
+    } else {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    }
   } finally {
-    button.disabled = false;
+    form.inert = false;
+    creatingProject = false;
+    if (session === projectCreateSession) renderProjectSource();
+    else button.disabled = false;
   }
 });
 
@@ -11257,25 +11367,16 @@ document.addEventListener('submit', async event => {
   finally { button.disabled = false; }
 });
 
-$('#globalScan').addEventListener('click', async event => {
-  const button = event.currentTarget;
-  button.disabled = true;
-  try {
-    const libraries = await api('/api/libraries');
-    await Promise.all(libraries.map(item => api(`/api/libraries/${item.id}/discover`, { method: 'POST' })));
-    toast(libraries.length ? `已加入 ${libraries.length} 个快速扫描任务` : '暂无可扫描的媒体库');
-    if (libraries.length) showView('tasks');
-  } catch (error) {
-    toast(error.message, true);
-  } finally {
-    button.disabled = false;
-  }
-});
-
 document.addEventListener('keydown', event => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+  if (!modalStack.length && state.authReady && !state.publicMode &&
+      (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     showView('search');
+    return;
+  }
+  if (event.key === 'Escape' && !modalStack.length && $('#workspaceSidebar').classList.contains('open')) {
+    setSidebar(false);
+    return;
   }
   // 网格卡片 / 列表行键盘可达：聚焦时 Enter/Space 触发与点击相同的打开逻辑
   if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element
@@ -11408,7 +11509,7 @@ async function boot() {
       $('#authCloseButton').hidden = true;
       $('#authEyebrow').textContent = '首次启动';
       $('#authTitle').textContent = '设置你的管理员账号';
-      $('#authDescription').textContent = '用户名和密码由你自行设置，只保存在这台 NAS。完成后会直接进入空间。';
+      $('#authDescription').textContent = '创建账号后，确认哪些文件夹要加入素材库。';
       openModal($('#tokenModal'));
       return;
     }
@@ -11418,6 +11519,13 @@ async function boot() {
     $('#tokenDivider').hidden = false;
     $('#authCloseButton').hidden = false;
     $('#authEyebrow').textContent = '安全登录';
+    // Consume the signed-out marker once. A rejected background request
+    // should not lead to another automatic session check and reload loop.
+    if (history.state?.signedOut) {
+      history.replaceState(null, '', location.href);
+      requestLogin();
+      return;
+    }
     state.user = await api('/api/auth/me');
     state.authReady = true;
     applyRole();
@@ -11428,7 +11536,7 @@ async function boot() {
         renderWorkspaceBranding();
       }).catch(() => {}),
       loadDashboard(),
-      loadLibraries(),
+      loadLibraries().then(() => sourceSetup.recent()),
       loadSystem(),
       loadTasks(),
       loadSearchFacets(),
@@ -11456,24 +11564,18 @@ if (cleanLocation.searchParams.has('token')) {
   history.replaceState(null, '', `${cleanLocation.pathname}${cleanLocation.search}${cleanLocation.hash}`);
 }
 
-// 多标签页会话同步：其他标签页登录/换号/退出时同步本页令牌并重新 boot
-// （storage 事件只在非写入方的标签页触发，天然免疫本页自己写 localStorage 的回声）
+// Cookie sessions do not emit storage events themselves. Publish only a
+// revision; the receiving tab obtains credentials from its own browser.
+function syncWorkspaceSession() {
+  if (state.publicMode || leavingWorkspace) return;
+  const token = localStorage.getItem('nasAiToken') || '';
+  if (token !== state.token || localStorage.getItem(sessionRevisionKey) !== sessionRevision) reloadWorkspace();
+}
 window.addEventListener('storage', event => {
-  if (state.publicMode || event.key !== 'nasAiToken') return;
-  const token = event.newValue || '';
-  if (token === state.token) return;
-  state.token = token;
-  state.user = null;
-  state.authReady = false;
-  if (token) {
-    closeModal($('#tokenModal'));
-    boot();
-    return;
-  }
-  // 令牌已在其他标签页清除：回到登录流程
-  $('#tokenForm [name=token]').value = '';
-  applyRole();
-  openModal($('#tokenModal'));
+  if (event.key === 'nasAiToken' || event.key === sessionRevisionKey || event.key === null) syncWorkspaceSession();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) syncWorkspaceSession();
 });
 
 if (state.publicMode) {
@@ -11846,7 +11948,7 @@ $('#integrationKeyForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget, button = form.querySelector('button');
   const ids = Array.from(form.querySelectorAll('[name="library_ids"]:checked'), x => Number(x.value));
-  if (!ids.length) return toast('至少选择一个媒体库', true);
+  if (!ids.length) return toast('至少选择一个资料来源', true);
   button.disabled = true;
   try {
     const result = await api('/api/integrations/keys', {method:'POST', body:JSON.stringify({name:form.elements.name.value, library_ids:ids, expires_days:form.elements.expires_days.value ? Number(form.elements.expires_days.value) : null})});

@@ -33,7 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.config import settings
+from app.config import mount_path, settings
 from app.database import Database, configure_database
 from app.security import hash_password, session_token, token_digest, verify_password
 from app.services.backup_store import BackupStore
@@ -268,7 +268,14 @@ def _validate_auto_export(policy: IngestPolicy | None, directory: Path | None):
             raise HTTPException(409, "此关联目录没有可写维护挂载，请关闭自动写入或配置挂载") from exc
 
 
+class ProjectImportOnce(BaseModel, extra="forbid"):
+    library_id: int = Field(ge=1, strict=True)
+    directory: str = Field(min_length=1, max_length=4096)
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ProjectCreate(ProjectFields):
+    import_once: ProjectImportOnce | None = None
     ingest: IngestPolicy | None = None
     all_members: bool = False
     directory: str | None = Field(default=None, min_length=1, max_length=4096)
@@ -1459,18 +1466,19 @@ def _public_asset_payload(
 
 
 def _safe_library_path(value: str) -> Path:
-    path = Path(value).expanduser().resolve()
-    for root in settings.scan_roots:
-        try:
-            path.relative_to(root.resolve())
-            break
-        except ValueError:
-            continue
-    else:
-        allowed = "、".join(str(root) for root in settings.scan_roots)
-        raise HTTPException(status_code=400, detail=f"目录必须位于 {allowed} 内")
-    if not path.exists() or not path.is_dir():
-        raise HTTPException(status_code=400, detail="目录不存在或不是文件夹")
+    path = mount_path(Path(value))
+    if (not path.is_absolute() or ".." in path.parts
+            or not any(path.is_relative_to(mount_path(root)) for root in settings.scan_roots)):
+        raise HTTPException(400, "请选择已授权的 NAS 文件夹")
+    try:
+        if path.resolve(strict=True) != path or not path.is_dir():
+            raise HTTPException(400, "请直接选择已授权的 NAS 文件夹")
+        if not os.access(path, os.R_OK | os.X_OK):
+            raise HTTPException(403, "无法读取这个文件夹，请检查 NAS 目录权限")
+    except PermissionError as exc:
+        raise HTTPException(403, "无法读取这个文件夹，请检查 NAS 目录权限") from exc
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(400, "目录不存在或不是可用文件夹") from exc
     return path
 
 
@@ -2857,12 +2865,42 @@ def list_projects(principal: Auth) -> list[dict[str, Any]]:
     )
 
 
+def _project_source_folder(library_id: int, path: str, principal: dict[str, Any]) -> Path:
+    _require_admin(principal)
+    library = _visible_library(library_id, principal)
+    folder = _safe_library_path(path)
+    if not folder.is_relative_to(mount_path(Path(library["path"]))):
+        raise HTTPException(400, "请选择已扫描资料来源中的文件夹")
+    for system in (mount_path(settings.upload_root), mount_path(settings.recycle_root)):
+        if folder.is_relative_to(system) or system.is_relative_to(folder):
+            raise HTTPException(400, "请选择独立的素材文件夹，避开上传空间和回收站")
+    return folder
+
+
+@app.get("/api/libraries/{library_id}/project-preview")
+def preview_project_source(library_id: int, principal: Auth, path: str = Query(min_length=1, max_length=4096)):
+    folder = _project_source_folder(library_id, path, principal)
+    try:
+        return state.workspaces.project_source(library_id, folder)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(409, "无法读取文件夹，请检查目录后重试") from exc
+
+
 @app.post("/api/projects", status_code=201)
 def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
     if principal.get("user_id") is None and principal.get("auth_type") != "local":
         raise HTTPException(status_code=409, detail="请使用本地账号创建项目")
-    if payload.all_members or {"directory", "exclude_ai", "ingest"} & payload.model_fields_set:
+    if not payload.name.strip():
+        raise HTTPException(400, "请填写项目名称")
+    if payload.all_members or {"directory", "exclude_ai", "ingest", "import_once"} & payload.model_fields_set:
         _require_admin(principal)
+    import_once = None
+    if payload.import_once:
+        source = payload.import_once
+        import_once = (source.library_id, _project_source_folder(source.library_id, source.directory, principal),
+                       source.revision)
     directory = None
     if "directory" in payload.model_fields_set:
         if not payload.directory or not Path(payload.directory).is_absolute():
@@ -2871,8 +2909,6 @@ def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
             directory = _safe_library_path(payload.directory)
         except (ValueError, OSError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail="无法读取项目目录，请重新选择") from exc
-        if not os.access(directory, os.R_OK | os.X_OK):
-            raise HTTPException(status_code=403, detail="无法读取这个文件夹，请检查 NAS 目录权限")
     _validate_auto_export(payload.ingest, directory)
     try:
         project = state.workspaces.create_project(
@@ -2881,14 +2917,16 @@ def create_project(payload: ProjectCreate, principal: Auth) -> dict[str, Any]:
             payload.color,
             int(principal["user_id"]) if principal.get("user_id") is not None else None,
             all_members=payload.all_members, directory=directory, exclude_ai=payload.exclude_ai, ingest=payload.ingest,
+            import_once=import_once,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (OSError, sqlite3.IntegrityError) as exc:
+    except (OSError, RuntimeError, sqlite3.IntegrityError) as exc:
         raise HTTPException(status_code=409, detail="项目创建失败，请检查项目目录后重试") from exc
     _audit(principal, "project.create", "project", str(project["id"]), {
         "name": project["name"], "all_members": payload.all_members,
         "bound": directory is not None, "exclude_ai": payload.exclude_ai,
+        "imported_once": project["asset_count"] if import_once else 0,
     })
     if directory is not None:
         state.watcher.refresh()
@@ -5435,8 +5473,22 @@ def workspace_media(ticket: str, local: bool = False, comment_preview: bool = Fa
 
 @app.get("/api/libraries")
 def list_libraries(principal: Auth) -> list[dict[str, Any]]:
-    rows = state.database.list_libraries()
-    return [row for row in rows if _allowed_library(principal, int(row["id"]))]
+    rows = state.database.list_libraries(include_discovery=_is_admin(principal))
+    system = {mount_path(settings.upload_root), mount_path(settings.recycle_root)}
+    visible = []
+    for row in rows:
+        if not _allowed_library(principal, int(row["id"])):
+            continue
+        row["is_system"] = mount_path(Path(row["path"])) in system
+        task = row.get("last_discovery")
+        if task:
+            # Never surface file paths from exceptions or historical task logs in the picker.
+            if "/" in task["error"] or "\\" in task["error"]:
+                task["error"] = "扫描失败，请检查目录权限和挂载，或到任务中心查看详情"
+            if "/" in task["message"] or "\\" in task["message"]:
+                task["message"] = "部分内容无法读取，已保留旧索引" if task["incomplete"] else ""
+        visible.append(row)
+    return visible
 
 
 @app.get("/api/libraries/folders")
@@ -5445,27 +5497,46 @@ def library_folders(principal: Auth, path: str = "", offset: int = 0) -> dict[st
     _require_admin(principal)
     if offset < 0 or offset > 100000:
         raise HTTPException(status_code=400, detail="分页位置无效")
-    roots = [root.resolve() for root in settings.scan_roots if root.is_dir()]
+    roots = []
+    for configured_root in settings.scan_roots:
+        root = mount_path(configured_root)
+        try:
+            if root.is_dir() and root.resolve() == root and root not in roots:
+                roots.append(root)
+        except (OSError, RuntimeError):
+            continue
     if not path:
-        return {"path": "", "label": "可用资料文件夹", "parent": None, "next_offset": None,
-                "folders": [{"name": "资料文件夹" + (f" {i + 1}" if len(roots) > 1 else ""),
-                             "path": str(root)} for i, root in enumerate(roots)]}
+        configured = os.environ.get("NAS_AI_LIBRARY_LABEL", "").strip()
+        if "/" in configured or "\\" in configured or not configured.isprintable() or configured in {".", ".."}:
+            configured = ""
+        folders = []
+        for i, root in enumerate(roots):
+            name = "资料文件夹" + (f" {i + 1}" if len(roots) > 1 else "")
+            label = configured if root == mount_path(settings.scan_root) else ""
+            friendly = label or (root.name if root.name != "library" else "") or name
+            folders.append({"name": name, "path": str(root), "friendly_name": friendly,
+                            "readable": os.access(root, os.R_OK | os.X_OK)})
+        return {"path": "", "label": "可用资料文件夹", "parent": None, "next_offset": None, "folders": folders}
     current = _safe_library_path(path)
-    root = next(root for root in roots if current == root or root in current.parents)
+    root = next((root for root in roots if current.is_relative_to(root)), None)
     try:
+        if root is None or current.resolve() != current:
+            raise HTTPException(409, "文件夹已变化，请重新选择")
         children = []
         for child in current.iterdir():
             if child.name.startswith('.') or child.is_symlink() or not child.is_dir():
                 continue
             resolved = child.resolve()
-            if root == resolved or root in resolved.parents:
+            if resolved == child and resolved.is_relative_to(root):
                 children.append({"name": child.name, "path": str(resolved)})
         children.sort(key=lambda item: item['name'].casefold())
-    except OSError:
-        raise HTTPException(status_code=403, detail="无法读取这个文件夹，请检查NAS目录权限")
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(403, "无法读取这个文件夹，请检查 NAS 目录权限") from exc
+    page = children[offset:offset + 100]
+    for child in page:
+        child["readable"] = os.access(child["path"], os.R_OK | os.X_OK)
     return {"path": str(current), "label": "资料文件夹" if current == root else str(current.relative_to(root)),
-            "parent": "" if current == root else str(current.parent),
-            "folders": children[offset:offset + 100],
+            "parent": "" if current == root else str(current.parent), "folders": page,
             "next_offset": offset + 100 if len(children) > offset + 100 else None}
 
 
@@ -5473,15 +5544,19 @@ def library_folders(principal: Auth, path: str = "", offset: int = 0) -> dict[st
 def create_library(payload: LibraryCreate, principal: Auth) -> dict[str, Any]:
     _require_admin(principal)
     path = _safe_library_path(payload.path)
+    if not payload.name.strip():
+        raise HTTPException(400, "请填写资料来源名称")
     try:
-        library = state.database.create_library(payload.name.strip(), str(path))
-        state.watcher.refresh()
-        _audit(principal, "library.create", "library", str(library["id"]), {"path": str(path)})
-        return library
-    except Exception as exc:
-        if "UNIQUE constraint" in str(exc):
-            raise HTTPException(status_code=409, detail="该目录已经添加") from exc
-        raise
+        library = state.database.create_library(payload.name.strip(), str(path), require_disjoint=True)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, "无法读取这个文件夹，请检查 NAS 目录权限") from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(409, "文件夹已变化，请重新选择") from exc
+    state.watcher.refresh()
+    _audit(principal, "library.create", "library", str(library["id"]), {"path": str(path)})
+    return library
 
 
 @app.delete("/api/libraries/{library_id}")
@@ -5514,14 +5589,15 @@ async def scan_library(library_id: int, principal: Auth) -> dict[str, int]:
 
 
 @app.post("/api/libraries/{library_id}/discover", status_code=202)
-async def discover_library(library_id: int, principal: Auth) -> dict[str, int]:
+async def discover_library(library_id: int, principal: Auth) -> dict[str, Any]:
     _require_admin(principal)
     _visible_library(library_id, principal)
-    task_id = await state.tasks.submit(
+    task_id, existing = await state.tasks.submit_unique(
         "scan_only", {"library_id": library_id}, priority=10, user_id=principal["user_id"]
     )
-    _audit(principal, "library.discover", "library", str(library_id), {"task_id": task_id})
-    return {"task_id": task_id}
+    result = {"task_id": task_id, "deduplicated": existing}
+    _audit(principal, "library.discover", "library", str(library_id), result)
+    return result
 
 
 @app.get("/api/index/status")

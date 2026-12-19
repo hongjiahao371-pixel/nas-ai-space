@@ -1,8 +1,16 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def mount_path(path: Path) -> Path:
+    """Normalize OS aliases only. Never follow symlinks inside a registered path."""
+    if sys.platform == "darwin" and path.parts[:2] in (("/", "var"), ("/", "tmp")):
+        return Path("/private", *path.parts[1:])
+    return path
 
 
 def _int_env(name: str, default: int, minimum: int, maximum: int) -> int:

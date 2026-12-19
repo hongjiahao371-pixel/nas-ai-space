@@ -360,6 +360,7 @@ setup_command() {
     printf 'NAS_UID=%s\n' "${SUDO_UID:-$(id -u)}"
     printf 'NAS_GID=%s\n' "${SUDO_GID:-$(id -g)}"
     printf 'NAS_LIBRARY_PATH=%s\n' "$(env_quote "$library")"
+    printf 'NAS_AI_LIBRARY_LABEL=%s\n' "$(env_quote "${library##*/}")"
     printf 'NAS_UPLOAD_PATH=%s\n' "$(env_quote "$uploads")"
     printf 'NAS_RECYCLE_PATH=%s\n' "$(env_quote "$recycle")"
     printf 'NAS_AI_API_TOKEN=%s\n' "$token"

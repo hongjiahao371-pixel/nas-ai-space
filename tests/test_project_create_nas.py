@@ -48,6 +48,96 @@ class CreateProjectNasTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json()
 
+    def snapshot(self, count=1):
+        library = self.db.create_library("Root", str(self.root))
+        scan_library(self.db, library, lambda *_: None, lambda: False)
+        url = f"/api/libraries/{library['id']}/project-preview"
+        response = self.client.get(url, params={"path": str(self.folder)})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total"], count)
+        return library, url, {"library_id": library["id"], "directory": str(self.folder),
+                              "revision": response.json()["revision"]}
+
+    def test_snapshot_preserves_folders_and_references_without_a_watch(self):
+        (self.folder / "脚本").mkdir()
+        (self.folder / "脚本" / "notes.txt").write_text("nested")
+        (self.root / "品牌短片2").mkdir()
+        (self.root / "品牌短片2" / "private.txt").write_text("do not include")
+        library, _, source = self.snapshot(2)
+        project = self.create(import_once=source)
+        self.assertEqual(project["asset_count"], 2)
+        self.assertFalse(self.ws.access_role(project["id"], self.member))
+        self.assertFalse(self.ws.nas_settings(project["id"])["directory"])
+        self.assertFalse(self.ws.ingest_policy(project["id"])["auto_sync"])
+        self.assertEqual(len(self.db.list_libraries()), 1)
+        self.assertEqual(self.db.fetchall("""SELECT files.name, pf.name AS folder FROM assets a
+            JOIN asset_versions av ON av.id=a.cover_version_id JOIN files ON files.id=av.file_id
+            LEFT JOIN project_folders pf ON pf.id=a.folder_id ORDER BY files.name"""),
+            [{"name":"brief.txt", "folder":None}, {"name":"notes.txt", "folder":"脚本"}])
+        (self.folder / "new.txt").write_text("new")
+        scan_library(self.db, library, lambda *_: None, lambda: False)
+        self.assertEqual(self.ws.get_project(project["id"])["asset_count"], 2)
+        self.assertNotIn(str(self.folder), str(self.db.list_audit()))
+        self.watcher.refresh.assert_not_called()
+        self.submit.assert_not_called()
+
+    def test_snapshot_checks_permissions_and_source_state(self):
+        library, url, source = self.snapshot()
+        params = {"path": str(self.folder)}
+        self.actor.update(role="member", user_id=self.member)
+        with patch("app.main._safe_library_path") as resolve:
+            self.assertEqual(self.client.get(url, params=params).status_code, 403)
+            self.create(403, import_once=source)
+            resolve.assert_not_called()
+        self.actor.update(role="admin", user_id=self.admin)
+        self.create(409, import_once=source, directory=str(self.folder))
+        self.create(409, import_once=source, ingest={"auto_sync":True})
+        self.create(400, import_once={**source, "directory":str(self.root.parent)})
+        self.db.execute("UPDATE libraries SET enabled=0 WHERE id=?", (library["id"],))
+        self.assertIn(self.client.get(url, params=params).status_code, (404, 409))
+        self.assertIn(self.client.post("/api/projects", json={"name":"Test", "import_once":source}).status_code,
+                      (404, 409))
+        self.db.execute("UPDATE libraries SET enabled=1,last_scan_at=NULL WHERE id=?", (library["id"],))
+        self.create(409, import_once=source)
+        self.assert_no_project()
+
+    def test_snapshot_detects_changes_and_rolls_back_incomplete_import(self):
+        library, _, source = self.snapshot()
+        self.db.execute("""CREATE TRIGGER abort_version BEFORE INSERT ON asset_versions
+                           BEGIN SELECT RAISE(ABORT, 'failed version'); END""")
+        self.create(409, import_once=source)
+        self.assert_no_project()
+        self.assertEqual(self.db.fetchall("SELECT * FROM assets"), [])
+        self.db.execute("DROP TRIGGER abort_version")
+        self.source.write_text("changed after preview")
+        self.create(409, import_once=source)
+        scan_library(self.db, library, lambda *_: None, lambda: False)
+        self.create(409, import_once=source)
+        self.folder.rename(self.root / "offline")
+        self.create(400, import_once=source)
+        self.assert_no_project()
+
+    def test_snapshot_excludes_system_and_missing_files_and_rechecks_links(self):
+        from app import main
+
+        _, url, source = self.snapshot()
+        params = {"path": str(self.folder)}
+        sibling = self.root / "其他客户"
+        sibling.mkdir()
+        with patch.object(main, "settings", replace(main.settings, upload_root=self.folder)):
+            self.assertEqual(self.client.get(url, params=params).status_code, 400)
+            self.create(400, import_once=source)
+        with patch.object(main, "settings", replace(main.settings, recycle_root=self.folder / "回收站")):
+            self.create(400, import_once=source)
+        moved = self.source.rename(sibling / self.source.name)
+        self.source.symlink_to(moved)
+        self.create(409, import_once=source)
+        self.db.execute("UPDATE files SET status='missing' WHERE name=?", (self.source.name,))
+        empty = self.client.get(url, params=params).json()
+        self.assertEqual(empty["total"], 0)
+        self.create(409, import_once={**source, "revision":empty["revision"]})
+        self.assert_no_project()
+
     def test_project_keyword_exclusion_keeps_manual_text_and_literal_escapes(self):
         project = self.create()["id"]
         library = self.db.create_library("Test", str(self.root))
@@ -206,6 +296,7 @@ class CreateProjectNasTests(unittest.TestCase):
         self.watcher.refresh.assert_not_called()
 
     def test_disallowed_paths_and_invalid_values_do_not_create_empty_projects(self):
+        self.create(400, name="   ")
         outside = self.root.parent / "separate"
         outside.mkdir()
         link = self.root / "outside"

@@ -23,6 +23,7 @@ services:
       NAS_AI_DATA_DIR: /opt/nas-ai-space/data
       NAS_AI_CACHE_DIR: /opt/nas-ai-space/data/cache
       NAS_AI_SCAN_ROOT: /library
+      NAS_AI_LIBRARY_LABEL: "${NAS_AI_LIBRARY_LABEL:-}"
       NAS_AI_UPLOAD_ROOT: /uploads
       NAS_AI_RECYCLE_ROOT: /recycle
       NAS_AI_MUTATION_ROOTS: /library=/maintenance/library

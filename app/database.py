@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from app.config import mount_path
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -108,6 +110,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     cancel_requested INTEGER NOT NULL DEFAULT 0,
     work_total INTEGER NOT NULL DEFAULT 0,
     work_done INTEGER NOT NULL DEFAULT 0,
+    scan_errors INTEGER NOT NULL DEFAULT 0,
     heartbeat_at TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
@@ -1041,17 +1044,23 @@ class Database:
                 "work_total": "ALTER TABLE tasks ADD COLUMN work_total INTEGER NOT NULL DEFAULT 0",
                 "work_done": "ALTER TABLE tasks ADD COLUMN work_done INTEGER NOT NULL DEFAULT 0",
                 "heartbeat_at": "ALTER TABLE tasks ADD COLUMN heartbeat_at TEXT",
+                "scan_errors": "ALTER TABLE tasks ADD COLUMN scan_errors INTEGER NOT NULL DEFAULT 0",
             }.items():
                 if column not in task_columns:
                     connection.execute(statement)
-            # Legacy task histories may contain invalid JSON. Index only usable
-            # cloud jobs, so polling one link never scans unrelated tasks.
+            # Only index valid JSON in legacy histories. Polls for one library
+            # or share should not have to read unrelated task payloads.
             if {"type", "payload_json"}.issubset(task_columns):
                 connection.execute(
                     """CREATE INDEX IF NOT EXISTS idx_tasks_cloud_share_revision ON tasks(
                        json_extract(payload_json,'$.share_id'),
                        coalesce(json_extract(payload_json,'$.revision'),''), id DESC)
                        WHERE type='share_cloud_cache' AND json_valid(payload_json)"""
+                )
+                connection.execute(
+                    """CREATE INDEX IF NOT EXISTS idx_tasks_library_discovery ON tasks(
+                       CAST(json_extract(payload_json,'$.library_id') AS INTEGER), id DESC)
+                       WHERE type IN ('scan_only','scan_library') AND json_valid(payload_json)"""
                 )
             user_columns = {row[1] for row in connection.execute("PRAGMA table_info(users)").fetchall()}
             if "password_setup_required" not in user_columns:
@@ -1303,16 +1312,48 @@ class Database:
             "quick_check": check,
         }
 
-    def create_library(self, name: str, path: str) -> dict[str, Any]:
-        now = utc_now()
-        library_id = self.execute(
-            "INSERT INTO libraries(name, path, created_at) VALUES (?, ?, ?)",
-            (name, path, now),
-        )
-        return self.fetchone("SELECT * FROM libraries WHERE id = ?", (library_id,)) or {}
+    def create_library(self, name: str, path: str, *, require_disjoint: bool = False) -> dict[str, Any]:
+        with self.transaction() as connection:
+            if require_disjoint:
+                # Serialize registration with other requests and project bindings.
+                # The selection may also have changed while waiting for the lock.
+                selected = Path(path)
+                if not selected.is_dir() or selected.resolve() != selected:
+                    raise ValueError("文件夹已变化，请重新选择")
+                if not os.access(selected, os.R_OK | os.X_OK):
+                    raise PermissionError("无法读取所选文件夹")
+                for row in connection.execute("SELECT path FROM libraries"):
+                    other = mount_path(Path(row["path"]))
+                    if selected == other:
+                        raise ValueError("这个文件夹已添加，请直接打开已有资料来源")
+                    if selected.is_relative_to(other):
+                        raise ValueError("已有资料来源包含这个文件夹，请直接使用其中的子目录")
+                    if other.is_relative_to(selected):
+                        raise ValueError("这个文件夹包含已添加的资料来源，请选择其他子文件夹")
+            library_id = connection.execute(
+                "INSERT INTO libraries(name, path, created_at) VALUES (?, ?, ?)",
+                (name, path, utc_now()),
+            ).lastrowid
+            return dict(connection.execute("SELECT * FROM libraries WHERE id = ?", (library_id,)).fetchone())
 
-    def list_libraries(self) -> list[dict[str, Any]]:
-        return self.fetchall("SELECT * FROM libraries ORDER BY name COLLATE NOCASE")
+    def list_libraries(self, *, include_discovery: bool = False) -> list[dict[str, Any]]:
+        if not include_discovery:
+            return self.fetchall("SELECT * FROM libraries ORDER BY name COLLATE NOCASE")
+        rows = self.fetchall(
+            """SELECT l.*, t.id AS task_id, t.status, coalesce(t.error,'') AS error,
+                      coalesce(t.message,'') AS message, t.progress, t.scan_errors
+               FROM libraries l
+               LEFT JOIN tasks t ON t.id = (
+                   SELECT id FROM tasks WHERE type IN ('scan_only','scan_library') AND json_valid(payload_json)
+                     AND CAST(json_extract(payload_json,'$.library_id') AS INTEGER) = l.id
+                   ORDER BY id DESC LIMIT 1
+               ) ORDER BY l.name COLLATE NOCASE"""
+        )
+        for row in rows:
+            task = {key: row.pop(key) for key in ("task_id", "status", "error", "message", "progress")}
+            task["incomplete"] = bool(row.pop("scan_errors"))
+            row["last_discovery"] = task if task["task_id"] is not None else None
+        return rows
 
     def get_library(self, library_id: int) -> dict[str, Any] | None:
         return self.fetchone("SELECT * FROM libraries WHERE id = ?", (library_id,))
@@ -1339,7 +1380,9 @@ class Database:
     def upsert_file(self, values: dict[str, Any]) -> tuple[int, bool]:
         return self.upsert_files([values])[0]
 
-    def upsert_files(self, values_list: list[dict[str, Any]], finalize: bool = True) -> list[tuple[int, bool]]:
+    def upsert_files(
+        self, values_list: list[dict[str, Any]], finalize: bool = True, *, scan_root: Path | None = None,
+    ) -> list[tuple[int, bool]]:
         # finalize=False 用于扫描中途的分批 flush：跳过 similarity_groups 全量重算，
         # 由扫描结束的最后一次 flush（finalize=True）统一执行一次。
         if not values_list:
@@ -1350,23 +1393,34 @@ class Database:
         now = utc_now()
         results: list[tuple[int, bool]] = []
         with self.transaction() as connection:
-            # 按本批 path 一次性预载 path -> (id, size, mtime_ns)，避免每文件一条 SELECT 点查，
-            # 也避免按 library 预载时每批都物化整个媒体库。files.path 是全局 UNIQUE，预载不限
-            # library_id：两个库根目录重叠（/photos 与 /photos/2024）时同 path 命中已有行走
-            # UPDATE 分支，与旧逐条 SELECT（WHERE path=?）时代的全局命中行为一致。
+            # Automatic scans are not moves. For legacy overlapping sources,
+            # preserve the owner of every indexed path, even when its bytes change.
+            # Only the most specific registered source may claim a new file.
+            nested = ()
+            if scan_root is not None:
+                roots = (mount_path(Path(row["path"])) for row in connection.execute("SELECT path FROM libraries"))
+                nested = tuple(str(root) + os.sep for root in roots if root != scan_root and root.is_relative_to(scan_root))
             paths = sorted({str(values["path"]) for values in values_list})
-            existing_by_path: dict[str, tuple[int, Any, Any, str, str, str]] = {}
+            existing_by_path: dict[str, tuple[int, Any, Any, str, str, str, int]] = {}
             for start in range(0, len(paths), 900):  # SQLite 单条语句变量上限 999，留余量分批
                 batch = paths[start:start + 900]
                 placeholders = ",".join("?" for _ in batch)
                 for row in connection.execute(
-                    f"SELECT id, path, size, mtime_ns, kind, status, mime_type FROM files WHERE path IN ({placeholders})",
+                    f"SELECT id, path, size, mtime_ns, kind, status, mime_type, library_id FROM files WHERE path IN ({placeholders})",
                     batch,
                 ):
-                    existing_by_path[str(row["path"])] = (int(row["id"]), row["size"], row["mtime_ns"], row["kind"], row["status"], row["mime_type"])
+                    existing_by_path[str(row["path"])] = (
+                        int(row["id"]), row["size"], row["mtime_ns"], row["kind"], row["status"],
+                        row["mime_type"], row["library_id"],
+                    )
             unchanged: list[tuple[Any, ...]] = []
             for values in values_list:
                 existing = existing_by_path.get(values["path"])
+                if scan_root is not None:
+                    if existing and existing[6] != values["library_id"]:
+                        continue
+                    if not existing and nested and values["path"].startswith(nested):
+                        continue
                 changed = not existing or existing[1:4] != (values["size"], values["mtime_ns"], values["kind"]) or existing[4] == "missing"
                 if existing and changed:
                     connection.execute(
@@ -1400,7 +1454,10 @@ class Database:
                                AND (kind IN ('audio','video') OR (kind='document' AND ?='.ts'))""",
                             (values["kind"], values["mime_type"], values["size"], existing[0], values["extension"]),
                         )
-                    existing_by_path[values["path"]] = (existing[0], values["size"], values["mtime_ns"], values["kind"], "pending", values["mime_type"])
+                    existing_by_path[values["path"]] = (
+                        existing[0], values["size"], values["mtime_ns"], values["kind"], "pending",
+                        values["mime_type"], values["library_id"],
+                    )
                     results.append((existing[0], True))
                 elif existing:
                     if values["extension"] == ".ts" and existing[5] != values["mime_type"]:
@@ -1423,7 +1480,10 @@ class Database:
                         ),
                     )
                     new_id = int(cursor.lastrowid)
-                    existing_by_path[values["path"]] = (new_id, values["size"], values["mtime_ns"], values["kind"], "pending", values["mime_type"])
+                    existing_by_path[values["path"]] = (
+                        new_id, values["size"], values["mtime_ns"], values["kind"], "pending",
+                        values["mime_type"], values["library_id"],
+                    )
                     results.append((new_id, True))
             if unchanged:
                 connection.executemany(
@@ -1901,6 +1961,28 @@ class Database:
             (task_type, priority, json.dumps(payload, ensure_ascii=False), utc_now(), user_id),
         )
 
+    def create_or_reuse_discovery(
+        self, payload: dict[str, Any], priority: int, user_id: int | None,
+    ) -> tuple[int, bool]:
+        # A filesystem event and a button click may arrive at once. Serialize
+        # the lookup and insert across connections, including watcher requests.
+        with self.transaction() as connection:
+            active = connection.execute(
+                """SELECT id FROM tasks
+                   WHERE type='scan_only' AND status IN ('pending','running') AND cancel_requested=0
+                     AND CASE WHEN json_valid(payload_json)
+                              THEN CAST(json_extract(payload_json,'$.library_id') AS INTEGER) END = ?
+                   ORDER BY id DESC LIMIT 1""",
+                (int(payload["library_id"]),),
+            ).fetchone()
+            if active:
+                return int(active["id"]), True
+            task_id = connection.execute(
+                "INSERT INTO tasks(type, priority, payload_json, created_at, user_id) VALUES ('scan_only', ?, ?, ?, ?)",
+                (priority, json.dumps(payload, ensure_ascii=False), utc_now(), user_id),
+            ).lastrowid
+            return int(task_id), False
+
     def get_task(self, task_id: int) -> dict[str, Any] | None:
         row = self.fetchone("SELECT * FROM tasks WHERE id = ?", (task_id,))
         if row:
@@ -1925,7 +2007,7 @@ class Database:
             )
             connection.execute(
                 """UPDATE tasks SET status = 'pending', progress = 0, message = '服务重启后恢复',
-                   started_at = NULL, work_done = 0, work_total = 0, heartbeat_at = ?
+                   started_at = NULL, work_done = 0, work_total = 0, scan_errors = 0, heartbeat_at = ?
                    WHERE status = 'running' AND cancel_requested = 0""",
                 (utc_now(),),
             )
@@ -1938,7 +2020,7 @@ class Database:
         now = utc_now()
         self.execute(
             """UPDATE tasks SET status = 'running', started_at = ?, message = '', progress = 0,
-               work_done = 0, work_total = 0, heartbeat_at = ? WHERE id = ?""",
+               work_done = 0, work_total = 0, scan_errors = 0, heartbeat_at = ? WHERE id = ?""",
             (now, now, task_id),
         )
 
@@ -2051,7 +2133,7 @@ class Database:
         self.execute(
             """UPDATE tasks SET status = 'pending', progress = 0, message = '等待重试', error = '',
                cancel_requested = 0, started_at = NULL, finished_at = NULL,
-               work_total = 0, work_done = 0, heartbeat_at = ? WHERE id = ?""",
+               work_total = 0, work_done = 0, scan_errors = 0, heartbeat_at = ? WHERE id = ?""",
             (utc_now(), task_id),
         )
 

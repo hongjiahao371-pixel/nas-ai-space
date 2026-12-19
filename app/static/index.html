@@ -7,29 +7,72 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=145">
+  <link rel="stylesheet" href="/assets/styles.css?v=146">
+  <link rel="stylesheet" href="/assets/source-setup.css?v=146">
 </head>
 <body>
   <div class="app-shell">
-    <aside class="sidebar">
+    <aside class="sidebar" id="workspaceSidebar">
       <div class="brand">
         <img id="workspaceBrandLogo" class="site-brand-logo" alt="" hidden><span class="brand-mark" id="workspaceBrandMark" aria-hidden="true">
           <svg viewBox="0 0 32 32"><path d="M8 9.5 16 5l8 4.5v9L16 23l-8-4.5z"/><path d="m8 13.5 8 4.5 8-4.5M16 18v9"/></svg>
         </span>
         <span class="brand-copy"><b id="workspaceBrandName">NAS AI Space</b><small>本地 AI 生产力平台</small></span>
+        <button class="icon-button" id="closeSidebar" type="button" aria-label="关闭导航">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
       </div>
 
       <div class="workspace-pill"><span>私有空间</span><i>LOCAL</i></div>
 
       <nav id="nav" aria-label="主导航">
-        <div class="nav-group">
-          <span class="nav-label">AI 生产力</span>
-          <button class="nav-item active" data-view="home">
-            <svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zm10 7h6v-9h-6zm0-16v3h6V4zM4 20h6v-3H4z"/></svg><span>AI 工作台</span>
+        <button class="nav-item active" data-view="home" aria-current="page">
+          <svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zm10 7h6v-9h-6zm0-16v3h6V4zM4 20h6v-3H4z"/></svg><span>工作台</span>
+        </button>
+        <div class="nav-library-row">
+          <button class="nav-item" data-view="library">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg><span>素材库</span>
           </button>
-          <button class="nav-item" data-view="search">
-            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><span>智能搜索</span><kbd>⌘K</kbd>
+          <button type="button" id="libraryNavToggle" class="icon-button nav-section-toggle" aria-label="素材库分类" aria-expanded="false" aria-controls="libraryNav">
+            <svg class="nav-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
           </button>
+        </div>
+        <div id="libraryNav" class="nav-group nav-children" role="group" aria-labelledby="libraryNavToggle" hidden>
+          <button class="nav-item" data-view="albums">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16v13H4z"/><path d="m7 15 3-3 2 2 2-2 3 3M8 9h.01"/></svg><span>相册与发现</span>
+          </button>
+          <button class="nav-item" data-view="timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>时间线</span></button>
+          <button class="nav-item" data-view="people"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2"/></svg><span>人物相册</span></button>
+          <button class="nav-item" data-view="places"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-12A7 7 0 0 0 5 9c0 5.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg><span>地点相册</span></button>
+          <button class="nav-item" data-view="events"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 2v4m8-4v4M5 9h14"/></svg><span>事件相册</span></button>
+          <button class="nav-item" data-view="organizer">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/><circle cx="18" cy="12" r="2"/></svg><span>智能整理</span>
+          </button>
+          <button class="nav-item admin-only" data-view="recycle">
+            <svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v5m4-5v5"/></svg><span>回收站</span>
+          </button>
+        </div>
+        <button class="nav-item" data-view="search">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><span>智能搜索</span><kbd aria-hidden="true">⌘K</kbd>
+        </button>
+        <button type="button" id="projectNavToggle" class="nav-item nav-section-toggle" aria-expanded="true" aria-controls="projectNav">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2M15 5a3 3 0 0 1 0 6m2 2a5 5 0 0 1 4 5v2"/></svg><span>项目协作</span><svg class="nav-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div id="projectNav" class="nav-group nav-children" role="group" aria-labelledby="projectNavToggle">
+          <button class="nav-item" data-view="projects">
+            <svg viewBox="0 0 24 24"><path d="M4 6h6l2 2h8v11H4z"/><path d="M8 12h8m-8 4h5"/></svg><span>项目</span>
+          </button>
+          <button class="nav-item" data-view="reviews">
+            <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="m8 12 2.5 2.5L16 9"/><path d="M8 7h5"/></svg><span>待我审阅</span><i class="nav-count" id="reviewCount">0</i>
+          </button>
+          <button class="nav-item" data-view="deliveries">
+            <svg viewBox="0 0 24 24"><path d="M4 7h16v12H4z"/><path d="M8 4h8v3M9 13h6m-3-3v6"/></svg><span>分享与交付</span>
+          </button>
+        </div>
+        <button type="button" id="aiNavToggle" class="nav-item nav-section-toggle" aria-expanded="true" aria-controls="aiNav">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>AI 工作空间</span><svg class="nav-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div id="aiNav" class="nav-group nav-children" role="group" aria-labelledby="aiNavToggle">
           <button class="nav-item" data-view="ask">
             <svg viewBox="0 0 24 24"><path d="m12 3 1.5 5.5L19 10l-5.5 1.5L12 17l-1.5-5.5L5 10l5.5-1.5z"/><path d="m19 16 .7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7z"/></svg><span>AI 对话</span>
           </button>
@@ -45,41 +88,16 @@
           <button class="nav-item personal-only" data-view="artifacts">
             <svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 12h6m-6 4h6"/></svg><span>工作成果</span>
           </button>
-          <span class="nav-label">项目协作</span>
-          <button class="nav-item" data-view="projects">
-            <svg viewBox="0 0 24 24"><path d="M4 6h6l2 2h8v11H4z"/><path d="M8 12h8m-8 4h5"/></svg><span>项目</span>
-          </button>
-          <button class="nav-item" data-view="reviews">
-            <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="m8 12 2.5 2.5L16 9"/><path d="M8 7h5"/></svg><span>待我审阅</span><i class="nav-count" id="reviewCount">0</i>
-          </button>
-          <button class="nav-item" data-view="deliveries">
-            <svg viewBox="0 0 24 24"><path d="M4 7h16v12H4z"/><path d="M8 4h8v3M9 13h6m-3-3v6"/></svg><span>分享与交付</span>
-          </button>
-          <span class="nav-label">内容资产</span>
-          <button class="nav-item" data-view="library">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg><span>素材库</span>
-          </button>
-          <button class="nav-item" data-view="albums">
-            <svg viewBox="0 0 24 24"><path d="M4 6h16v13H4z"/><path d="m7 15 3-3 2 2 2-2 3 3M8 9h.01"/></svg><span>媒体发现</span>
-          </button>
-          <button class="nav-item nav-section-toggle" id="systemNavToggle">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3A1.7 1.7 0 0 0 14 21v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9A1.7 1.7 0 0 0 21 10h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg><span>系统管理</span><b>⌄</b>
-          </button>
         </div>
-        <div class="nav-group system-nav" id="systemNav" hidden>
+        <button type="button" id="systemNavToggle" class="nav-item nav-section-toggle" aria-expanded="false" aria-controls="systemNav">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3A1.7 1.7 0 0 0 14 21v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9A1.7 1.7 0 0 0 21 10h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg><span>系统设置</span><svg class="nav-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div id="systemNav" class="nav-group nav-children" role="group" aria-labelledby="systemNavToggle" hidden>
           <button class="nav-item" data-view="libraries">
-            <svg viewBox="0 0 24 24"><path d="M4 7.5h16v11H4z"/><path d="M7 4h10l2 3.5H5z"/></svg><span>数据源</span>
+            <svg viewBox="0 0 24 24"><path d="M4 7.5h16v11H4z"/><path d="M7 4h10l2 3.5H5z"/></svg><span>资料来源</span>
           </button>
           <button class="nav-item" data-view="tasks">
             <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M21 5v7h-7"/></svg><span>任务中心</span><i class="nav-count" id="taskCount">0</i>
-          </button>
-          <button class="nav-item" data-view="organizer">
-            <svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/><circle cx="18" cy="12" r="2"/></svg><span>智能整理</span>
-          </button>
-          <button class="nav-item" data-view="people"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2"/></svg><span>人物相册</span></button>
-          <button class="nav-item" data-view="events"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 2v4m8-4v4M5 9h14"/></svg><span>事件相册</span></button>
-          <button class="nav-item admin-only" data-view="recycle">
-            <svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v5m4-5v5"/></svg><span>回收站</span>
           </button>
           <button class="nav-item" data-view="hardware">
             <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg><span>算力调度</span>
@@ -102,7 +120,7 @@
         <div class="service-card">
           <span class="live-dot"><i></i></span>
           <span><b id="serviceStatus">正在连接</b><small>所有服务均在本机运行</small></span>
-          <button class="icon-button" id="settingsButton" title="系统设置" aria-label="系统设置">
+          <button class="icon-button" id="settingsButton" title="运维与备份" aria-label="运维与备份">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>
           </button>
         </div>
@@ -111,19 +129,19 @@
 
     <main>
       <header class="topbar">
-        <button class="menu-button" id="menuButton" aria-label="打开导航">
+        <button class="menu-button" id="menuButton" aria-label="打开导航" aria-controls="workspaceSidebar" aria-expanded="false">
           <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
-        <div class="page-context"><strong id="pageTitle">AI 工作台</strong><small id="pageSubtitle">从本地资料到可交付成果</small></div>
-        <button class="top-search" data-go="search" aria-label="打开搜索">
+        <div class="page-context"><strong id="pageTitle">工作台</strong><small id="pageSubtitle">浏览资料与最近进展</small></div>
+        <button class="top-search" data-go="search" aria-label="打开智能搜索" hidden>
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg>
-          <span>搜索所有资料</span><kbd>⌘ K</kbd>
+          <span>搜索所有资料</span><kbd aria-hidden="true">⌘K</kbd>
         </button>
         <div class="top-actions">
           <span class="privacy-pill"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 2.8 8.2 7 10 4.2-1.8 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>数据不出 NAS</span>
           <button class="icon-button notification-button personal-only" id="notificationButton" title="通知" aria-label="通知"><svg viewBox="0 0 24 24"><path d="M6 17h12l-1.5-2.5V10a4.5 4.5 0 0 0-9 0v4.5z"/><path d="M10 20h4"/></svg><i id="notificationCount" hidden>0</i></button>
           <button class="secondary compact" id="uploadButton"><svg viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M5 14v5h14v-5"/></svg>上传</button>
-          <button class="primary compact" id="globalScan"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v6h-6"/></svg>快速扫描</button>
+
           <button class="icon-button" id="tokenButton" title="账号与安全" aria-label="账号与安全"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 8 0 0 1 16 0v1"/></svg></button>
         </div>
       </header>
@@ -131,31 +149,29 @@
       <div class="content">
         <section class="view active" id="view-home">
           <div class="dash-head">
-            <span class="eyebrow" id="dayGreeting">欢迎回来</span>
-            <h1>AI 工作台</h1>
-            <p>让 NAS 中的资料直接变成知识、任务和可交付成果。</p>
+            <h1 id="dayGreeting">欢迎回来</h1>
           </div>
 
           <article class="onboarding-panel" id="onboardingPanel" hidden></article>
 
-          <div class="productivity-launcher personal-only">
-            <button data-go="knowledge"><span>01</span><b>建立知识空间</b><small>围绕客户或项目组织上下文</small></button>
-            <button data-go="ask"><span>02</span><b>分析与问答</b><small>限定范围并逐条追溯来源</small></button>
-            <button data-go="agents"><span>03</span><b>执行 AI 任务</b><small>预演、确认、审计和撤销</small></button>
-            <button data-go="artifacts"><span>04</span><b>生成工作成果</b><small>报告、简报、纪要和清单</small></button>
-          </div>
-
-          <div class="stats-grid dash-stats personal-only" id="productivityStats"></div>
-
           <div class="command-card">
             <form class="hero-search" data-search-form>
               <span class="search-orb" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 1.5 5.5L19 10l-5.5 1.5L12 17l-1.5-5.5L5 10l5.5-1.5z"/></svg></span>
-              <label><span>搜索你的 NAS</span><input name="q" placeholder="描述画面、人物、文件内容或时间…" autocomplete="off"></label>
+              <label><span>搜索你的 NAS</span><input name="q" placeholder="文件名、画面或内容…" autocomplete="off"></label>
               <button aria-label="开始搜索"><span>开始搜索</span><svg viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></button>
             </form>
-            <div class="quick-prompts"><span>试着搜索</span><button data-query="去年夏天的海边照片">去年夏天的海边照片</button><button data-query="包含发票的 PDF">包含发票的 PDF</button><button data-query="视频里提到的待办">视频里提到的待办</button></div>
           </div>
-
+          <div class="daily-grid">
+            <article class="panel"><div class="panel-head"><h2>近期素材</h2><button class="text-button" data-go="library">打开素材库</button></div>
+              <div id="dailyFiles"></div>
+            </article>
+            <article class="panel"><div class="panel-head"><h2>近期项目</h2><button class="text-button" data-go="projects">全部项目</button></div>
+              <div id="dailyProjects"></div>
+              <button class="daily-review text-button" data-go="reviews" id="dailyReviews" hidden></button>
+            </article>
+          </div>
+          <details class="daily-tools personal-only"><summary>AI 工作空间</summary>
+          <div class="stats-grid dash-stats personal-only" id="productivityStats"></div>
           <div class="productivity-home-grid personal-only">
             <article class="panel">
               <div class="panel-head compact-head"><div><span class="eyebrow">持续上下文</span><h2>知识空间</h2></div><button class="text-button" data-go="knowledge">管理</button></div>
@@ -167,6 +183,7 @@
             </article>
           </div>
 
+          </details>
           <details class="platform-status">
             <summary>数据与算力状态</summary>
             <div class="stats-grid dash-stats" id="dashboardStats"></div>
@@ -174,7 +191,7 @@
           <div class="dashboard-grid">
             <article class="panel libraries-panel">
               <div class="panel-head">
-                <div><span class="eyebrow">数据源</span><h2>本地资料<span class="help-dot" title="已授权 AI 建立索引的只读目录，不会改动原始文件">?</span></h2></div>
+                <div><span class="eyebrow">资料来源</span><h2>本地资料<span class="help-dot" title="已授权 AI 建立索引的只读目录，不会改动原始文件">?</span></h2></div>
                 <button class="text-button" data-go="libraries">查看全部<svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
               </div>
               <div id="homeLibraries" class="library-list"></div>
@@ -423,9 +440,9 @@
                 <div class="rail-kind-group" id="kindFilters"><button class="active" data-kind="">全部</button><button data-kind="image">图片</button><button data-kind="video">视频</button><button data-kind="audio">音频</button><button data-kind="document">文档</button></div>
               </div>
               <div class="rail-block">
-                <div class="rail-title"><span>媒体库</span></div>
+                <div class="rail-title"><span>资料来源</span></div>
                 <div class="rail-lib-tree" id="searchLibTree"></div>
-                <select id="searchLibrary" hidden><option value="">全部媒体库</option></select>
+                <select id="searchLibrary" hidden><option value="">全部资料来源</option></select>
               </div>
               <div class="rail-block">
                 <div class="rail-title"><span>筛选</span></div>
@@ -480,9 +497,9 @@
           <div class="workbench" id="libraryWorkbench">
             <aside class="wb-rail" id="libraryRail" aria-label="浏览筛选">
               <div class="rail-block">
-                <div class="rail-title"><span>媒体库</span></div>
+                <div class="rail-title"><span>资料来源</span></div>
                 <div class="rail-lib-tree" id="libraryLibTree"></div>
-                <select id="librarySource" hidden><option value="">全部媒体库</option></select>
+                <select id="librarySource" hidden><option value="">全部资料来源</option></select>
               </div>
               <div class="rail-block">
                 <div class="rail-title"><span>筛选</span></div>
@@ -492,7 +509,6 @@
                 <label class="check-row filter-check personal-only"><input id="libraryFavorite" type="checkbox"><span>仅收藏</span></label>
               </div>
               <div class="rail-block rail-actions">
-                <button class="secondary personal-only" id="showFavorites" type="button">我的收藏</button>
               </div>
             </aside>
             <section class="wb-main">
@@ -503,8 +519,10 @@
                   <button data-wb-layout="list" aria-label="列表视图"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
                 </div>
                 <select id="librarySort" aria-label="排序"><option value="newest">最新优先</option><option value="oldest">最早优先</option><option value="largest">最大文件</option><option value="name">按名称</option></select>
+                <button class="secondary admin-only" id="libraryCreateProject" type="button" hidden>从文件夹建项目</button>
                 <button class="secondary" data-inspector-toggle>预览栏</button><span class="wb-count result-summary" id="librarySummary">正在读取资料…</span>
               </div>
+              <div class="source-status" id="sourceStatus" hidden></div>
               <div class="wb-content">
                 <div class="results-grid library-results" id="libraryResults"></div>
                 <button class="secondary load-more" id="libraryMore" hidden>加载更多</button>
@@ -564,7 +582,9 @@
         </section>
 
         <section class="view" id="view-libraries">
-          <div class="section-heading"><div><span class="eyebrow">索引来源</span><h1>媒体库</h1><p class="hint">只读扫描挂载目录，不会改动原始文件</p></div><button class="primary" id="addLibrary"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加媒体库</button></div>
+          <div class="section-heading"><div><span class="eyebrow">素材库</span><h1>资料来源</h1><p class="hint admin-only" hidden>扫描只更新文件记录，不会移动或修改原件。</p></div>
+            <div class="source-actions"><button class="secondary" id="globalScan" hidden>扫描全部来源</button><button class="primary admin-only" id="addLibrary" hidden>添加文件夹</button></div>
+          </div>
           <div class="library-cards" id="libraryCards"></div>
         </section>
 
@@ -594,7 +614,7 @@
             <div class="index-control-summary" id="indexControlSummary"></div>
             <div class="repair-callout" id="repairCallout"><div><b>部分索引自动修复</b><span>只重跑缺失或失败的视觉、转写和向量阶段，不重复处理健康文件。</span></div><div class="repair-actions"><select class="repair-limit" aria-label="本次修复数量"><option value="50">50 个</option><option value="200" selected>200 个</option><option value="500">500 个</option><option value="100000">全部</option></select><button class="secondary" id="repairIndex">开始修复</button></div></div>
             <form class="index-batch-form" id="indexBatchForm">
-              <label>媒体库<select name="library_id" id="indexLibrary"><option value="">全部媒体库</option></select></label>
+              <label>资料来源<select name="library_id" id="indexLibrary"><option value="">全部资料来源</option></select></label>
               <label>类型<select name="kind"><option value="">全部类型</option><option value="image">图片</option><option value="video">视频</option><option value="audio">音频</option><option value="document">文档</option></select></label>
               <label>每批数量<select name="limit"><option value="100">100</option><option value="200" selected>200</option><option value="500">500</option><option value="1000">1,000</option><option value="100000">全部</option></select></label>
               <label>处理顺序<select name="order"><option value="balanced">均衡优先</option><option value="newest">最新优先</option><option value="oldest">最早优先</option><option value="smallest">小文件优先</option></select></label>
@@ -633,7 +653,7 @@
         <section class="view admin-only" id="view-users">
           <div class="section-heading"><div><span class="eyebrow">本地访问控制</span><h1>用户与权限</h1></div><button class="primary" id="addUser"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加用户</button></div>
           <div class="user-list" id="userList"></div>
-          <article class="panel"><div class="panel-head"><div><h2>应用集成密钥</h2><p class="hint">用于 Jarvis 等应用；仅可检索、问答和预览所选媒体库，可随时撤销。</p></div></div>
+          <article class="panel"><div class="panel-head"><div><h2>应用集成密钥</h2><p class="hint">用于 Jarvis 等应用；仅可检索、问答和预览所选资料来源，可随时撤销。</p></div></div>
             <form id="integrationKeyForm"><label>应用名称<input name="name" required maxlength="80" placeholder="例如 Jarvis"></label><div id="integrationKeyLibraries" class="permission-list"></div><label>有效期<select name="expires_days"><option value="">直到手动撤销</option><option value="30">30天</option><option value="90">90天</option><option value="365">365天</option></select></label><button class="primary">创建只读密钥</button></form><div id="integrationKeyList"></div>
           </article>
         </section>
@@ -714,37 +734,69 @@
     </main>
   </div>
 
-  <div class="modal" role="dialog" aria-modal="true" id="libraryModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">添加资料</span><h2>选择资料文件夹</h2><p>选择要搜索的文件夹。文件保持原位，首次扫描后会逐步准备AI检索。</p><div class="folder-picker"><div><button type="button" class="secondary" id="libraryFolderRoots">可用位置</button><button type="button" class="secondary" id="libraryFolderUp">上一级</button></div><p id="libraryFolderLocation">正在读取…</p><div id="libraryFolderList" class="folder-picker-list"></div><button type="button" class="secondary" id="libraryFolderMore" hidden>更多文件夹</button><button type="button" class="secondary" id="libraryFolderChoose">选择当前文件夹</button></div><form id="libraryForm"><label>显示名称<input name="name" required placeholder="例如：家庭相册"></label><label>所选文件夹<input id="librarySelectedFolder" readonly value="资料文件夹"></label><input name="path" type="hidden" value="/library"><button class="primary">添加并扫描</button></form><small>这里只显示安装时授权的目录。新增NAS位置请先通过安装配置挂载，再返回选择。</small></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="tokenModal"><div class="modal-card"><button class="modal-close" id="authCloseButton" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><div class="login-brand" id="loginBrand" hidden><img id="loginBrandPoster" alt="" hidden><div><img id="loginBrandLogo" alt="" hidden><b id="loginBrandName"></b></div></div><span class="eyebrow" id="authEyebrow">安全登录</span><h2 id="authTitle">连接私有空间</h2><p id="authDescription">使用管理员创建的本地账号，或输入系统 API Token。</p><form id="bootstrapForm" hidden><label>管理员用户名<input name="username" required maxlength="80" autocomplete="username" autofocus></label><label>显示名称<input name="display_name" required maxlength="80" value="系统管理员"></label><label>设置管理员密码<input name="password" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><label>确认管理员密码<input name="password_confirm" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><small class="form-hint">至少 8 位。该账号拥有系统、媒体库和用户管理权限。</small><button class="primary">完成设置并进入空间</button></form><form id="loginForm"><label>用户名<input name="username" required autocomplete="username"></label><label>密码<input name="password" type="password" required minlength="8" autocomplete="current-password"></label><button class="primary">登录</button></form><details id="tokenAdvanced"><summary>高级：系统集成令牌</summary><div class="modal-divider" id="tokenDivider"><span>或使用系统令牌</span></div><form id="tokenForm"><label>API Token<input name="token" type="password" autocomplete="current-password"></label><button class="secondary">保存系统令牌</button></form></details><button class="text-danger" id="logoutButton" hidden>退出当前登录</button></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="libraryModal" aria-label="添加资料来源">
+    <div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><div id="sourcePicker"></div></div>
+  </div>
+  <div class="modal" role="dialog" aria-modal="true" id="sourceAiModal" aria-labelledby="sourceAiTitle">
+    <div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button>
+      <span class="eyebrow">可选设置</span><h2 id="sourceAiTitle">描述与文字分析</h2>
+      <p>文件名已经可以搜索。分析内容会占用 NAS 资源，并遵循已有的项目排除设置。</p>
+      <form id="sourceAiForm">
+        <label>资料来源<select name="library_id" required></select></label>
+        <label><input name="when" type="radio" value="now" checked> 现在分析一批，最多 100 个文件</label>
+        <label><input name="when" type="radio" value="night"> 每晚 00:00 – 07:00 自动分析，每批 100 个</label>
+        <small id="sourceAiHint" role="status"></small>
+        <div class="source-actions"><button type="button" class="text-button" data-close>稍后再说</button><button class="primary">开始分析</button></div>
+      </form>
+    </div>
+  </div>
+  <div class="modal" role="dialog" aria-modal="true" id="tokenModal"><div class="modal-card"><button class="modal-close" id="authCloseButton" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><div class="login-brand" id="loginBrand" hidden><img id="loginBrandPoster" alt="" hidden><div><img id="loginBrandLogo" alt="" hidden><b id="loginBrandName"></b></div></div><span class="eyebrow" id="authEyebrow">安全登录</span><h2 id="authTitle">连接私有空间</h2><p id="authDescription">使用管理员创建的本地账号，或输入系统 API Token。</p><form id="bootstrapForm" hidden><label>管理员用户名<input name="username" required maxlength="80" autocomplete="username" autofocus></label><label>设置管理员密码<input name="password" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><label>确认管理员密码<input name="password_confirm" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><small class="form-hint">至少 8 位。该账号拥有系统、资料来源和用户管理权限。</small><button class="primary">创建管理员</button></form><form id="loginForm"><label>用户名<input name="username" required autocomplete="username"></label><label>密码<input name="password" type="password" required minlength="8" autocomplete="current-password"></label><button class="primary">登录</button></form><details id="tokenAdvanced"><summary>高级：系统集成令牌</summary><div class="modal-divider" id="tokenDivider"><span>或使用系统令牌</span></div><form id="tokenForm"><label>API Token<input name="token" type="password" autocomplete="current-password"></label><button class="secondary">保存系统令牌</button></form></details><small class="form-hint" id="accountChangeHint" hidden>退出或切换账号会刷新此浏览器中的工作台，请先保存各标签页的编辑。</small><button class="text-danger" id="logoutButton" hidden>退出当前登录</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="uploadModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M5 14v5h14v-5"/></svg></span><span class="eyebrow">独立写入空间</span><h2>上传到 NAS</h2><p>文件写入上传空间，不改动只读原相册</p><form id="uploadForm"><label class="file-drop"><span class="drop-title">选择文件</span><input name="files" type="file" multiple required><span id="uploadSelection">可一次选择多个文件</span></label><div class="upload-progress" id="uploadProgress" hidden><div><span>正在上传</span><b>0%</b></div><div class="progress"><span></span></div></div><button class="primary">开始上传</button></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="projectModal" aria-labelledby="createProjectTitle">
     <div class="modal-card wide-modal">
       <button class="modal-close" data-close aria-label="关闭">×</button>
-      <span class="eyebrow">制作空间</span><h2 id="createProjectTitle">创建项目</h2>
+      <h2 id="createProjectTitle">新建项目</h2>
       <form id="projectForm">
-        <div class="project-create-title">
-          <label>项目名称<input name="name" required maxlength="120" placeholder="例如：夏季品牌宣传片"></label>
-          <label>识别颜色<input name="color" type="color" value="#7c8cff"></label>
-        </div>
-        <label>项目说明<textarea name="description" rows="2" maxlength="4000" placeholder="目标、交付规格和时间要求"></textarea></label>
+        <label>项目名称<input name="name" required maxlength="120" placeholder="例如：夏季品牌宣传片"></label>
+        <p id="projectFirstFile" hidden></p>
         <div id="projectCreateNas" hidden>
-          <label>NAS 目录（可选）<input name="directory" readonly placeholder="不关联目录，稍后添加素材"></label>
-          <div class="brand-settings-actions">
-            <button class="secondary" type="button" id="browseCreateNas">选择目录</button>
-            <button class="secondary" type="button" id="clearCreateNas" hidden>取消关联</button>
+          <input type="hidden" name="directory">
+          <div class="project-source-row">
+            <label>素材文件夹（可选）<select id="projectSourceSelect"><option value="">稍后添加素材</option></select></label>
+            <button class="secondary" type="button" id="browseCreateNas">浏览 NAS</button>
           </div>
-          <label class="check-row"><input type="checkbox" name="auto_sync">关联后立即同步，并每 5 分钟核对目录</label>
-      <div class="brand-settings-actions">
-        <label>新视频 · 播放代理<select name="playback"><option value="">按需生成</option><option>480p</option><option>720p</option><option>1080p</option></select></label>
-        <label>新视频 · ProRes 剪辑代理<select name="editing"><option value="">手动生成</option><option>720p</option><option>1080p</option></select></label>
-      </div>
-      <label class="check-row"><input type="checkbox" name="sidecar">自动将 ProRes 代理和清单写入关联目录内原片旁的 .nasAIProxy 文件夹</label>
-      <p class="hint">需可写维护挂载，不覆盖已有文件。关闭后保留已写入的副本。</p>
-      <p class="hint">代理仅针对新增版本。目录核对保留离线记录，不会删除原件。媒体库原有监听仍生效。</p>
           <div id="createNasSlot"></div>
+          <div id="projectSourceSummary" hidden>
+            <div class="project-source-row">
+              <p id="projectSourcePath"></p>
+              <button type="button" id="clearCreateNas">清除</button>
+            </div>
+            <p id="projectSourceScope" role="status"></p>
+            <button type="button" id="projectSourceRefresh" hidden>重新核对</button>
+            <label class="check-row"><input type="checkbox" name="auto_sync">创建后同步，以后每 5 分钟检查一次</label>
+          </div>
           <label class="check-row"><input type="checkbox" name="exclude_ai">从 AI 索引和 AI 搜索中排除本项目素材</label>
-          <label id="projectCreateVisibility" class="check-row"><input type="checkbox" name="all_members">允许所有已登录成员查看此项目</label>
         </div>
+        <details id="projectCreateAdvanced">
+          <summary>更多设置<span id="projectAccessHint">仅项目成员可见</span></summary>
+          <div class="project-create-options">
+            <label>项目说明<textarea name="description" rows="2" maxlength="4000" placeholder="目标、交付规格和时间要求"></textarea></label>
+            <div class="project-create-title">
+              <label id="projectCreateVisibility" class="check-row"><input type="checkbox" name="all_members">允许所有已登录成员查看此项目</label>
+              <label>识别颜色<input name="color" type="color" value="#7c8cff"></label>
+            </div>
+            <div id="projectCreateProxy" hidden>
+              <div class="brand-settings-actions">
+                <label>新视频 · 播放代理<select name="playback"><option value="">按需生成</option><option>480p</option><option>720p</option><option>1080p</option></select></label>
+                <label>新视频 · ProRes 剪辑代理<select name="editing"><option value="">手动生成</option><option>720p</option><option>1080p</option></select></label>
+              </div>
+              <div id="projectCreateExport" hidden>
+                <label class="check-row"><input type="checkbox" name="sidecar">在原片旁的 .nasAIProxy 文件夹写入 ProRes 代理和清单</label>
+                <p class="hint">需可写维护挂载，不覆盖已有文件。关闭后保留已写入的副本。</p>
+              </div>
+            </div>
+          </div>
+        </details>
         <div id="projectCreateError" role="alert" hidden></div>
         <button class="primary">创建项目</button>
       </form>
@@ -787,7 +839,7 @@
       </div>
       <label class="check-row"><input type="checkbox" name="sidecar">自动将 ProRes 代理和清单写入关联目录内原片旁的 .nasAIProxy 文件夹</label>
       <p class="hint">需可写维护挂载，不覆盖已有文件。关闭后保留已写入的副本。</p>
-      <p class="hint">代理仅针对新增版本。目录核对保留离线记录，不会删除原件。媒体库原有监听仍生效。</p>
+      <p class="hint">代理仅针对新增版本。目录核对保留离线记录，不会删除原件。资料来源原有监听仍生效。</p>
       <div id="projectNasSlot"><div id="projectNasPicker" hidden><div class="brand-settings-actions"><button type="button" class="secondary" id="projectNasRoot">可用位置</button><button type="button" class="secondary" id="projectNasUp">上一级</button><button type="button" class="secondary" id="projectNasChoose">使用当前目录</button></div>
       <p id="projectNasLocation" role="status"></p><div class="folder-picker-list" id="projectNasFolders"></div><button type="button" class="secondary" id="projectNasMore" hidden>加载更多目录</button><button type="button" class="secondary" id="projectNasCancel">取消选择</button></div></div>
       <label class="check-row"><input name="all_members" type="checkbox">所有已登录成员可查看项目素材</label>
@@ -861,20 +913,20 @@
   <div class="modal" role="dialog" aria-modal="true" id="projectInboxModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">相机与外部制作入库</span><h2>NAS 项目入库箱</h2><p>将 NAS 投递目录指向该项目子目录，收集后自动索引入库</p><div class="inbox-path"><span>NAS_UPLOAD_PATH 下的目录</span><code id="projectInboxPath">inbox/project-0</code></div><div class="inbox-stats" id="projectInboxStats"></div><button class="primary" id="collectProjectInbox">扫描并收集入库文件</button><button class="secondary" type="button" id="inboxEagleButton">导入 Eagle 素材包</button><small class="inbox-note">不开放额外 FTP 端口，认证与配额由 NAS 系统管理</small></div></div>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="eagleImportTitle" id="eagleImportModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="eagleImportTitle">导入 Eagle 素材包</h2><form id="eagleImportForm"><label>目标文件夹<select name="folder_id"></select></label><label class="file-drop"><span class="drop-title">选择或拖入 Eagle 素材包</span><input type="file" name="package" accept=".eaglepack" required><small id="eaglePackageName">在目标位置创建与素材包同名的文件夹</small></label><button class="secondary" type="submit">上传并导入</button><p id="eagleImportStatus" aria-live="polite"></p></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="addAssetModal" aria-labelledby="addAssetTitle"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">引用现有资料</span><h2 id="addAssetTitle">添加素材到项目</h2><p>素材只引用原文件，不复制或移动只读媒体</p><form id="assetPickerForm"><label>目标项目<select name="project_id" id="assetTargetProject"></select></label><label>目标文件夹<select name="folder_id" id="assetTargetFolder"><option value="">项目根目录</option></select></label><button type="button" class="secondary" id="retryAssetFolders" hidden>重试读取文件夹</button>
-    <div class="version-picker-search"><input name="q" type="search" aria-label="搜索媒体库" maxlength="512" placeholder="文件名、目录、媒体库或索引内容"><button class="secondary">搜索</button></div></form><div class="asset-picker-results" id="assetPickerResults"></div><div class="media-picker-pages" id="assetPickerPages">
+    <div class="version-picker-search"><input name="q" type="search" aria-label="搜索资料来源" maxlength="512" placeholder="文件名、目录、资料来源或索引内容"><button class="secondary">搜索</button></div></form><div class="asset-picker-results" id="assetPickerResults"></div><div class="media-picker-pages" id="assetPickerPages">
       <span role="status" id="assetPickerStatus"></span>
       <button type="button" class="secondary" id="assetPickerPrevious" hidden>上一页</button>
       <button type="button" class="secondary" id="assetPickerNext" hidden>下一页</button>
       <button type="button" class="secondary" id="assetPickerRetry" hidden>重试</button>
     </div></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="versionModal" aria-labelledby="versionModalTitle"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="versionModalTitle">添加新版本</h2><p>添加后，跟随当前版本的客户链接会显示新版。</p><form id="versionForm"><fieldset class="version-fields"><label>本机文件<input type="file" name="local_file"></label><input name="file_id" type="hidden" required><div class="version-file-selection" id="versionFileSelection" aria-live="polite">尚未选择版本文件</div><details id="versionLibraryPicker"><summary>从资料库选择已有文件</summary><div class="version-picker-search"><input name="file_query" type="search" maxlength="512" aria-label="搜索版本文件" placeholder="文件名、目录、媒体库或索引内容"><button class="secondary" type="button" id="searchVersionFiles">搜索资料</button></div><div class="asset-picker-results compact-results" id="versionPickerResults"></div><div class="media-picker-pages" id="versionPickerPages">
+  <div class="modal" role="dialog" aria-modal="true" id="versionModal" aria-labelledby="versionModalTitle"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="versionModalTitle">添加新版本</h2><p>添加后，跟随当前版本的客户链接会显示新版。</p><form id="versionForm"><fieldset class="version-fields"><label>本机文件<input type="file" name="local_file"></label><input name="file_id" type="hidden" required><div class="version-file-selection" id="versionFileSelection" aria-live="polite">尚未选择版本文件</div><details id="versionLibraryPicker"><summary>从资料库选择已有文件</summary><div class="version-picker-search"><input name="file_query" type="search" maxlength="512" aria-label="搜索版本文件" placeholder="文件名、目录、资料来源或索引内容"><button class="secondary" type="button" id="searchVersionFiles">搜索资料</button></div><div class="asset-picker-results compact-results" id="versionPickerResults"></div><div class="media-picker-pages" id="versionPickerPages">
       <span role="status" id="versionPickerStatus"></span>
       <button type="button" class="secondary" id="versionPickerPrevious" hidden>上一页</button>
       <button type="button" class="secondary" id="versionPickerNext" hidden>下一页</button>
       <button type="button" class="secondary" id="versionPickerRetry" hidden>重试</button>
     </div></details><label>版本名称<input name="label" maxlength="120" placeholder="例如：客户反馈修改版"></label><label>版本说明<textarea name="notes" rows="4" maxlength="2000"></textarea></label><button class="primary" type="submit">添加版本</button></fieldset></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="assetActionsTitle" id="assetActionsModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="assetActionsTitle">素材操作</h2><button class="primary" type="button" id="cardAddVersion">添加新版本</button><button class="secondary" type="button" id="cardParseEagle" hidden>解析 Eagle 素材包</button></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="lookModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">色彩工作流</span><h2>生成 LUT 审阅预览</h2><p>视频只生成前 30 秒轻量预览，原始素材不修改</p><form id="lookForm"><input name="lut_file_id" type="hidden" required><div class="version-picker-search"><input name="file_query" type="search" maxlength="512" aria-label="搜索 LUT" placeholder="搜索文件名、目录或媒体库"><button class="secondary" type="button" id="searchLookFiles">搜索 LUT</button></div><div class="version-file-selection" id="lookFileSelection">尚未选择 LUT</div><div class="asset-picker-results compact-results" id="lookPickerResults"></div><div class="picker-pages"><span id="lookPageStatus" role="status"></span><button type="button" class="secondary" id="lookPrevious" hidden>上一页</button><button type="button" class="secondary" id="lookNext" hidden>下一页</button></div><button class="primary">生成预览</button></form></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="lookModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">色彩工作流</span><h2>生成 LUT 审阅预览</h2><p>视频只生成前 30 秒轻量预览，原始素材不修改</p><form id="lookForm"><input name="lut_file_id" type="hidden" required><div class="version-picker-search"><input name="file_query" type="search" maxlength="512" aria-label="搜索 LUT" placeholder="搜索文件名、目录或资料来源"><button class="secondary" type="button" id="searchLookFiles">搜索 LUT</button></div><div class="version-file-selection" id="lookFileSelection">尚未选择 LUT</div><div class="asset-picker-results compact-results" id="lookPickerResults"></div><div class="picker-pages"><span id="lookPageStatus" role="status"></span><button type="button" class="secondary" id="lookPrevious" hidden>上一页</button><button type="button" class="secondary" id="lookNext" hidden>下一页</button></div><button class="primary">生成预览</button></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="watermarkModal" aria-labelledby="watermarkTitle"><div class="modal-card">
     <button class="modal-close" data-close aria-label="关闭">×</button>
     <span class="eyebrow">分享与交付</span><h2 id="watermarkTitle">文件水印进度</h2>
@@ -1158,7 +1210,7 @@
   </div>
   <div class="modal" role="dialog" aria-modal="true" id="notificationModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">协作动态</span><h2>通知</h2><div class="notification-list" id="notificationList"></div><button class="secondary" id="readAllNotifications">全部标为已读</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="userProjectsTitle" id="userProjectsModal"><div class="modal-card user-projects-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">账号与授权</span><h2 id="userProjectsTitle">项目权限</h2><p id="userProjectsSummary" role="status"></p><form id="userProjectsSearchForm" class="user-project-search"><label for="userProjectsSearch" class="sr-only">搜索项目名称</label><input id="userProjectsSearch" type="search" maxlength="200" placeholder="搜索项目名称"><button class="secondary" type="submit">搜索</button></form><div id="userProjectsList" aria-live="polite"></div><div class="user-project-pages" id="userProjectsPages" hidden><button type="button" class="secondary" id="userProjectsPrevious">上一页</button><span id="userProjectsPageLabel"></span><button type="button" class="secondary" id="userProjectsNext">下一页</button></div></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="userModal"><div class="modal-card user-modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2M17 8h4m-2-2v4"/></svg></span><span class="eyebrow">账号与授权</span><h2 id="userModalTitle">添加用户</h2><form id="userForm"><input name="id" type="hidden"><div class="form-section"><h3>基本信息</h3><div class="form-grid"><label>用户名<input name="username" required maxlength="80" autocomplete="off"></label><label>显示名称<input name="display_name" required maxlength="80"></label></div><label>密码<input name="password" type="password" minlength="8" placeholder="至少 8 位"></label></div><div class="form-section"><h3>角色与权限</h3><label>角色<select name="role"><option value="owner" hidden>系统所有者</option><option value="member">普通成员</option><option value="admin">管理员</option></select></label><div class="perm-group"><span class="perm-group-label">可见媒体库</span><div class="permission-list" id="permissionList"></div></div></div><div class="form-section"><h3>状态</h3><label class="check-row"><input name="enabled" type="checkbox" checked>账号已启用</label></div><div class="form-footer"><button type="button" class="secondary" data-close style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">取消</button><button class="primary" style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">保存用户</button></div></form></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="userModal"><div class="modal-card user-modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2M17 8h4m-2-2v4"/></svg></span><span class="eyebrow">账号与授权</span><h2 id="userModalTitle">添加用户</h2><form id="userForm"><input name="id" type="hidden"><div class="form-section"><h3>基本信息</h3><div class="form-grid"><label>用户名<input name="username" required maxlength="80" autocomplete="off"></label><label>显示名称<input name="display_name" required maxlength="80"></label></div><label>密码<input name="password" type="password" minlength="8" placeholder="至少 8 位"></label></div><div class="form-section"><h3>角色与权限</h3><label>角色<select name="role"><option value="owner" hidden>系统所有者</option><option value="member">普通成员</option><option value="admin">管理员</option></select></label><div class="perm-group"><span class="perm-group-label">可见资料来源</span><div class="permission-list" id="permissionList"></div></div></div><div class="form-section"><h3>状态</h3><label class="check-row"><input name="enabled" type="checkbox" checked>账号已启用</label></div><div class="form-footer"><button type="button" class="secondary" data-close style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">取消</button><button class="primary" style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">保存用户</button></div></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="fileModal"><div class="modal-card file-modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><div class="file-viewer-grid"><div class="file-preview" id="filePreview"></div><div class="file-inspector"><span class="eyebrow" id="fileKind">文件详情</span><h2 id="fileName"></h2><p class="file-path" id="filePath"></p><div id="filePlayback" class="staff-quality" hidden></div><p class="preview-format-note" id="filePreviewNote" role="note" hidden></p><div id="documentPages" hidden></div><div class="file-facts" id="fileFacts"></div><div class="file-personal-actions personal-only"><button class="secondary" id="favoriteFile">☆ 收藏</button><label>标签<input id="fileTags" placeholder="家庭, 旅行, 重要"></label><button class="secondary" id="saveFileTags">保存标签</button></div><section class="video-moments" id="videoMoments" hidden><h3>核对视频片段</h3><form id="videoMomentForm"><label for="videoMomentQuery">在这段视频里找画面</label><div class="moment-search"><input id="videoMomentQuery" maxlength="500" placeholder="例如：输入框出现、手指指向部件"><button class="secondary" type="submit">查找</button><button class="secondary" type="button" id="refineVideoMoment">细查首尾与候选</button></div></form><p class="muted">查找已有候选；细查会补读视频首尾和候选位置，耗时较长。结果按画面相似度排序，按钮数量、文字与动作先后请点击核对。</p><label>已观看确认的时间点（秒）<input id="confirmedMomentTime" type="number" min="0" step="0.001" placeholder="先播放核对目标画面"></label><button class="secondary" type="button" id="confirmVideoMoment">保存已确认画面</button><p class="muted">确认后，同一描述会优先返回该时间点并标记为人工确认。视频文件变化后自动失效。</p><div id="videoMomentResults" aria-live="polite"></div></section><div class="file-caption" id="fileCaption"></div><div class="caption-editor"><label>人工描述<textarea id="manualCaption" rows="4" placeholder="人工描述会覆盖 AI 视觉描述，并重新建立向量索引。"></textarea></label><button class="secondary" id="saveManualCaption">保存并重建索引</button></div><div class="caption-editor" id="transcriptEditor" hidden><label>转写校正<textarea id="manualTranscript" rows="7" placeholder="可修正本地语音识别结果；保存后会重建索引。"></textarea></label><button class="secondary" id="saveManualTranscript">保存校正并重建索引</button></div><div class="file-feedback"><span>这份结果或描述是否准确？</span><button class="secondary" data-feedback="relevant">相关</button><button class="secondary" data-feedback="irrelevant">不相关</button><button class="secondary" data-feedback="caption_wrong">描述有误</button></div><div class="file-timeline" id="fileTimeline"></div><div class="viewer-actions"><button class="secondary" id="copyFileLocation">复制团队链接</button><button class="secondary" id="addFileToProject">添加到项目</button><button class="secondary" id="reindexFile">重建 AI 索引</button><button type="button" class="secondary" id="searchFileFrame" hidden>用当前帧找相似素材</button><button class="primary" id="openOriginal">打开原文件</button></div></div></div></div></div>
   <div class="modal asset-review-modal" role="dialog" aria-modal="true" id="assetReviewModal"><div class="asset-review-shell"><header class="review-head"><button class="icon-button" id="closeAssetReview" aria-label="关闭">×</button><div><span id="reviewProjectName">项目</span><b id="reviewAssetTitle">素材</b></div><select id="reviewVersionSelect"></select><span class="review-status" id="reviewAssetStatus"></span><button class="secondary" id="copyAssetLocation">复制团队链接</button><button class="secondary" id="compareVersions" hidden>版本对比</button><button class="secondary" id="toggleLookPreview" hidden>原片 / LUT</button><button class="secondary" id="applyLook" hidden>LUT 预览</button><button class="secondary" id="requestProxy">生成代理</button><button class="secondary" id="pairCamera" hidden>配对审阅视频</button><button class="secondary" id="openEditingProxy" hidden>剪辑代理</button><button class="secondary" id="openVersionModal">新版本</button><button class="secondary" id="manageReviewVersions" hidden>管理版本</button><button class="secondary" id="shareReviewVersion" hidden>分享此版本</button></header><div class="review-body"><section class="review-stage"><div class="review-canvas" id="reviewCanvas"><div class="viewer-loading">正在载入素材…</div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg><span class="review-watermark" id="reviewWatermark" hidden></span></div><div class="filmstrip-panel" id="reviewFilmstrip"></div><div class="review-transport"><button id="stepBack" title="上一帧（快捷键 ,）">−1 帧</button><button id="playPause">播放 / 暂停</button><button id="stepForward" title="下一帧（快捷键 .）">+1 帧</button><span id="reviewTimecode">00:00:00:00</span><div id="reviewPlayback" class="staff-quality" hidden></div><button type="button" id="searchReviewFrame" hidden>用当前帧找相似</button><button id="toggleAnchor" type="button" aria-pressed="false">标记画面位置</button><button id="toggleDraw" aria-pressed="false">画笔批注</button><button id="clearDrawing">清除画笔</button></div></section><aside class="review-sidebar"><div class="review-tabs"><button class="active" data-review-tab="comments">审阅</button><button data-review-tab="details">信息</button><button data-review-tab="ai">AI 助手</button></div><div class="review-tab active" id="review-tab-comments"><div class="review-comment-filters">
     <select id="reviewCommentStatus" aria-label="评论处理状态"><option value="all">全部状态</option><option value="open">待处理</option><option value="resolved">已解决</option></select>
@@ -1175,7 +1227,7 @@
   <!-- 阶段二：通用确认 / 输入弹窗（替代原生 confirm/prompt） -->
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dialogTitle" id="dialogModal"><div class="modal-card compact-modal"><span class="eyebrow" id="dialogEyebrow">确认操作</span><h2 id="dialogTitle"></h2><p id="dialogBody"></p><label id="dialogField" hidden><span id="dialogLabel"></span><input id="dialogInput"></label><div class="dialog-actions"><button class="secondary" id="dialogCancel" type="button">取消</button><button class="primary" id="dialogConfirm" type="button">确定</button></div></div></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<div class="modal" role="dialog" aria-modal="true" id="imageSearchModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">视觉检索</span><h2>以图搜图</h2><p>选择图片后可框选局部，或直接搜索整张图。沿用搜索页的媒体库和筛选条件。</p>
+<div class="modal" role="dialog" aria-modal="true" id="imageSearchModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">视觉检索</span><h2>以图搜图</h2><p>选择图片后可框选局部，或直接搜索整张图。沿用搜索页的资料来源和筛选条件。</p>
 <button type="button" id="visualDrop"><strong>选择、拖入或粘贴参考图</strong><span>JPEG、PNG 或 WebP，最大 20 MB</span></button>
 <input id="visualReference" type="file" accept="image/jpeg,image/png,image/webp" hidden>
 <label class="visual-scope">查找范围<select id="visualKind">
@@ -1225,6 +1277,7 @@
     <p>工具只生成新文件。请在支持 JSX 的 Premiere 环境中核对脚本并确认关联，保存前检查结果。旧代理仍可手动关联。</p><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
   <script type="module" src="/assets/audio-waveform.js?v=1"></script>
-  <script src="/assets/app.js?v=145"></script>
+  <script src="/assets/source-setup.js?v=146"></script>
+  <script src="/assets/app.js?v=146"></script>
 </body>
 </html>
