@@ -277,12 +277,16 @@ def run_account_switch(browser, base, project, passwords, output):
 
         # The next ordinary data request follows a real expired browser session.
         search.close()
+        # Let the member's home page finish loading projects before expiring the
+        # cookie. A response from that earlier request can race the navigation.
+        workspace.wait_for_load_state("networkidle")
         context.clear_cookies()
         documents = []
         workspace.on("request", lambda r: documents.append(r.url) if r.resource_type == "document" else None)
-        with workspace.expect_response("**/api/projects*") as response:
+        with workspace.expect_request("**/api/projects*") as request:
             workspace.click('#nav [data-view="projects"]')
-        assert response.value.status == 401
+        response = request.value.response()
+        assert response and response.status == 401, response
         expect(workspace.locator("#loginForm")).to_be_visible()
         workspace.wait_for_load_state("networkidle")
         cleared(workspace)
