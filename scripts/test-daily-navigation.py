@@ -194,6 +194,13 @@ def run_mobile(page, output):
         menu.click()
         expect(page.locator('#nav [aria-current="page"]')).to_be_focused()
         screenshot(page, output, f"drawer-open-{width}")
+        # During the slide transition the transform temporarily contains the
+        # fixed backdrop. Verify a real backdrop hit without relying on a
+        # screenshot to finish the animation or on a fixed delay.
+        page.wait_for_function(
+            "([x, y]) => document.elementFromPoint(x, y)?.id === 'workspaceSidebar'",
+            arg=[width - 10, height // 2],
+        )
         page.mouse.click(width - 10, height // 2)
         expect(drawer).to_be_hidden()
         menu.click()
