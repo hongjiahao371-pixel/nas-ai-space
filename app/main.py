@@ -684,7 +684,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.17.0",
+    version="1.18.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -5565,13 +5565,26 @@ def delete_library(library_id: int, principal: Auth) -> dict[str, bool]:
     library = _visible_library(library_id, principal)
     if Path(library["path"]) == settings.upload_root:
         raise HTTPException(status_code=409, detail="上传空间不能删除")
-    if state.database.fetchone("SELECT 1 FROM project_nas_settings WHERE library_id=?", (library_id,)):
-        raise HTTPException(status_code=409, detail="请先解除项目与此媒体库的目录绑定")
+    # Serialize with project creation and file imports. One-time imports and
+    # review attachments reference files even without a directory binding.
+    with state.database.transaction() as conn:
+        if conn.execute("SELECT 1 FROM project_nas_settings WHERE library_id=?", (library_id,)).fetchone():
+            raise HTTPException(status_code=409, detail="请先解除项目与此资料来源的目录绑定")
+        if conn.execute(
+            """SELECT 1 FROM asset_versions av JOIN files f ON f.id=av.file_id WHERE f.library_id=?
+               UNION ALL
+               SELECT 1 FROM comment_attachments ca JOIN files f ON f.id=ca.file_id WHERE f.library_id=?
+               LIMIT 1""", (library_id, library_id),
+        ).fetchone():
+            raise HTTPException(status_code=409, detail="项目素材或审阅附件仍在使用此资料来源，请先处理相关引用")
+        if not conn.execute("DELETE FROM libraries WHERE id=?", (library_id,)).rowcount:
+            raise HTTPException(status_code=404, detail="资料来源不存在")
+    # Keep network I/O outside the write transaction and never remove vectors
+    # on a rejected or rolled-back deletion.
     try:
         state.vectors.delete_library(library_id)
     except Exception as exc:
         logger.warning("删除媒体库 %s 的向量数据失败：%s", library_id, exc)
-    state.database.execute("DELETE FROM libraries WHERE id = ?", (library_id,))
     state.watcher.refresh()
     _audit(principal, "library.delete", "library", str(library_id))
     return {"ok": True}

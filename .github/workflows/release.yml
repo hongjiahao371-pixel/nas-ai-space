@@ -36,6 +36,7 @@ jobs:
           python -m pip install pip-audit
           python -m pip_audit -r requirements.lock.txt --progress-spinner off
           node --check app/static/app.js
+          node --check app/static/source-setup.js
           bash -n install.sh scripts/nas-ai scripts/nas-ai-multimodal scripts/*.sh
           scripts/release-check.sh
           docker compose -f docker-compose.yml config --quiet

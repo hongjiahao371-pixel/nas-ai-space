@@ -35,7 +35,8 @@ class CreateProjectNasTests(unittest.TestCase):
         self.submit = AsyncMock(return_value=(123, False))
         self.watcher = Mock()
         tasks = SimpleNamespace(share_cloud_cache=SimpleNamespace(configured=False), submit_unique=self.submit)
-        state = SimpleNamespace(database=self.db, workspaces=self.ws, tasks=tasks, watcher=self.watcher)
+        self.vectors = Mock()
+        state = SimpleNamespace(database=self.db, workspaces=self.ws, tasks=tasks, watcher=self.watcher, vectors=self.vectors)
         settings = replace(main.settings, scan_root=self.root, scan_roots=(self.root,))
         self.enterContext(patch.object(main, "state", state))
         self.enterContext(patch.object(main, "settings", settings))
@@ -100,6 +101,51 @@ class CreateProjectNasTests(unittest.TestCase):
         self.db.execute("UPDATE libraries SET enabled=1,last_scan_at=NULL WHERE id=?", (library["id"],))
         self.create(409, import_once=source)
         self.assert_no_project()
+
+    def test_one_time_import_survives_missing_file_and_blocks_source_removal(self):
+        library, _, source = self.snapshot()
+        project = self.create(import_once=source)
+        file_id = self.db.fetchone("SELECT file_id FROM asset_versions")["file_id"]
+        url = f"/api/libraries/{library['id']}"
+        offline = self.source.rename(self.root.parent / "offline.txt")
+        scan_library(self.db, library, lambda *_: None, lambda: False)
+        self.assertEqual(self.db.get_file(file_id)["status"], "missing")
+        self.assertEqual(self.client.delete(url).status_code, 409)
+        self.vectors.delete_library.assert_not_called()
+        offline.rename(self.source)
+        scan_library(self.db, library, lambda *_: None, lambda: False)
+        self.assertEqual(self.db.get_file(file_id)["status"], "pending")
+        self.assertEqual(self.db.fetchone("SELECT file_id FROM asset_versions")["file_id"], file_id)
+        self.assertEqual(self.client.delete(url).status_code, 409)
+        self.vectors.delete_library.assert_not_called()
+        self.ws.delete_project(project["id"])
+        self.assertEqual(self.client.delete(url).status_code, 200)
+        self.vectors.delete_library.assert_called_once_with(library["id"])
+        self.assertIsNone(self.db.get_library(library["id"]))
+        self.assertTrue(self.source.is_file())
+
+    def test_comment_reference_and_binding_are_independent_removal_guards(self):
+        library, _, _ = self.snapshot()
+        project = self.create(directory=str(self.folder))
+        url = f"/api/libraries/{library['id']}"
+        self.assertEqual(self.client.delete(url).status_code, 409)
+        self.ws.update_nas_settings(project["id"], None, False, False)
+        asset = self.db.execute(
+            "INSERT INTO assets(project_id,title,created_at,updated_at) VALUES(?, 'Clip','','')", (project["id"],))
+        comment = self.db.execute(
+            "INSERT INTO review_comments(asset_id,body,created_at,updated_at) VALUES(?, 'See brief','','')", (asset,))
+        file_id = self.db.fetchone("SELECT id FROM files")["id"]
+        self.db.execute("INSERT INTO comment_attachments(comment_id,file_id,name,created_at) VALUES(?,?,'brief','')",
+                        (comment, file_id))
+        self.source.rename(self.root.parent / "offline.txt")
+        scan_library(self.db, library, lambda *_: None, lambda: False)
+        self.assertEqual(self.db.get_file(file_id)["status"], "missing")
+        self.assertEqual(self.client.delete(url).status_code, 409)
+        self.vectors.delete_library.assert_not_called()
+        self.ws.delete_comment(comment)
+        self.assertEqual(self.client.delete(url).status_code, 200)
+        self.vectors.delete_library.assert_called_once_with(library["id"])
+        self.assertIsNotNone(self.ws.get_project(project["id"]))
 
     def test_snapshot_detects_changes_and_rolls_back_incomplete_import(self):
         library, _, source = self.snapshot()

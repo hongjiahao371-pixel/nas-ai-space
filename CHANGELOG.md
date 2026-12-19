@@ -3,6 +3,15 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.18.0] - 2026-12-19
+
+- Confirm the installation folder or choose subfolders, recover failed scans and keep existing records when a directory becomes inaccessible.
+- Streamline daily navigation and import scanned folders into a new project without copying originals or enabling future sync.
+- Clear previous workspace state on account changes and restore project deep links after refresh.
+- Compare audio waveforms and historical assets in team and guest views. Recover individual cloud video previews on failure.
+- Pair camera originals with review exports, link editing proxies and optionally write ProRes copies next to originals.
+- Update the browser clipper to 0.8.5.
+
 ## [1.17.0] - 2026-12-19
 
 - Stream a temporary preview while a video proxy is being prepared.

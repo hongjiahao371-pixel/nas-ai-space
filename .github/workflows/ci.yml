@@ -41,6 +41,9 @@ jobs:
       - name: Check review and project filters in Chrome
         run: |
           python -m pip install 'playwright>=1.50,<2'
+          python scripts/test-first-use.py --chromium "$(command -v google-chrome)"
+          python scripts/test-daily-navigation.py --chromium "$(command -v google-chrome)"
+          python scripts/test-quick-project.py --chromium "$(command -v google-chrome)"
           python scripts/test-audio-review-cues.py --chromium "$(command -v google-chrome)"
           python scripts/test-review-filter-sync.py --chromium "$(command -v google-chrome)"
           python scripts/test-review-notifications.py --chromium "$(command -v google-chrome)"
@@ -65,6 +68,7 @@ jobs:
       - name: Verify static assets and scripts
         run: |
           node --check app/static/app.js
+          node --check app/static/source-setup.js
           node scripts/test-workspace-links.mjs
           node scripts/test-design-models.mjs
           bash -n scripts/nas-ai scripts/nas-ai-multimodal scripts/*.sh
