@@ -3,6 +3,13 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.19.0] - 2026-12-20
+
+- Search visual content by description, filter by project and similarity, and page through saved albums.
+- Organize projects and folders, protect referenced directories, and browse consecutive previews with draft protection.
+- Filter customer picks and comments, and copy a verified review invitation without including the access code.
+- Update the browser clipper to 0.8.6 with per-project folders, stable queue destinations and duplicate URL hints.
+
 ## [1.18.1] - 2026-12-20
 
 - Disable Add to Project while file details load and retain the selected file when creating a project.
