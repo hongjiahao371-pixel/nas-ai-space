@@ -47,7 +47,10 @@ class ShareFolderPathsTests(unittest.TestCase):
             build.assert_called_once()
         self.assertEqual(self.label(second), f"文件夹及子目录 · A / B · #{flat}")
         self.assertEqual(self.label(multiple), f"文件夹及子目录 · A / B · #{flat}、A / B · #{nested}")
-        self.ws.delete_folder(self.pid, flat)
+        with self.assertRaisesRegex(ValueError, "客户链接"):
+            self.ws.delete_folder(self.pid, flat)
+        # Simulate a link made before folder deletion was guarded.
+        self.db.execute("DELETE FROM project_folders WHERE id=?", (flat,))
         self.assertEqual(self.listed(), {first: "A / B", second: None, multiple: None})
         self.assertEqual(self.label(multiple), "文件夹及子目录 · 文件夹已移除或不可用、A / B")
 

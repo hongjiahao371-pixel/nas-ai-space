@@ -1,0 +1,70 @@
+.share-created [data-share-note] {
+  width: 100%;
+  margin-top: 10px;
+  resize: vertical;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+#publicReviewTools, #publicReviewTools > div, #publicReviewTools label, .public-stars {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+#publicReviewTools {
+  margin: 0 0 18px;
+  padding: 12px 16px;
+  justify-content: space-between;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text-soft);
+  font-size: var(--fs-sm);
+}
+#publicReviewTools label { gap: 6px; }
+#publicReviewTools select, #publicReviewTools button {
+  min-height: 38px;
+  width: auto;
+  padding: 0 10px;
+  font-size: inherit;
+}
+#publicPickProgress, .public-comment-state {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.public-comment-state { margin-inline-start: 8px; }
+.public-stars {
+  margin-top: 10px;
+  gap: 0;
+  width: fit-content;
+  border-radius: 10px;
+  background: var(--panel-soft);
+}
+.public-stars button {
+  width: 40px;
+  min-height: 42px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 21px;
+}
+.public-stars button.filled { color: #edaa32; }
+.public-stars button[data-public-rate="0"] { width: 54px; font-size: var(--fs-xs); }
+.public-stars button:enabled:hover, .public-stars button:focus-visible {
+  background: var(--field);
+  outline: 1px solid var(--accent);
+}
+.public-stars button:disabled { cursor: default; opacity: .55; }
+.public-asset { scroll-margin-top: 10px; }
+.public-asset-info > div { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  #publicReviewTools { padding: 12px; }
+  #publicReviewTools > div { flex: 1 0 100%; justify-content: space-between; }
+  #publicReviewTools select, #publicReviewTools button { min-height: 42px; padding: 0 6px; }
+  #publicPickProgress { width: 100%; }
+  .public-stars { width: 100%; }
+  .public-stars button { flex: 1; min-height: 44px; }
+}

@@ -36,14 +36,16 @@ globalThis.NASUploadQueue = (() => {
     });
   }
 
-  async function fingerprint(connection) {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(connection.token));
+  async function digestValue(value) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
     return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,'0')).join('');
   }
 
   async function enqueue(connection, options, items) {
     if (!connection?.token) throw new Error('请先连接 NAS 项目');
-    const key = await fingerprint(connection);
+    const key = await digestValue(connection.token);
+    // Compare exact media URLs locally without retaining signed links in upload history.
+    const sources = await Promise.all(items.map(item => item.url ? digestValue(item.url) : null));
     const endpoint = webUrl(connection.endpoint).origin;
     if ((options.endpoint && options.endpoint !== endpoint) ||
         (connection.projectId && options.projectId && options.projectId !== connection.projectId)) {
@@ -53,9 +55,9 @@ globalThis.NASUploadQueue = (() => {
       folderId:options.folderId || null, folder:options.folderName || ''};
     return transaction('readwrite', (records, payloads, done) => {
       const ids = [];
-      for (const item of items) {
+      for (const [index,item] of items.entries()) {
         const entry = {title:String(item.title || '网页素材').slice(0,110), kind:item.kind,
-          ...route, status:'queued', created:Date.now()};
+          ...route, sourceKey:sources[index], status:'queued', created:Date.now()};
         const request = records.add(entry);
         request.onsuccess = () => {
           ids.push(request.result);
@@ -94,6 +96,14 @@ globalThis.NASUploadQueue = (() => {
     });
   }
 
+  async function originalProject(row, key) {
+    const saved = await extension.storage.local.get(['connection', 'otherConnections']);
+    for (const project of [saved.connection, ...(saved.otherConnections || [])]) {
+      if (project?.endpoint !== row.endpoint || (row.projectId && project.projectId && row.projectId !== project.projectId)) continue;
+      if (await digestValue(project.token) === key) return project;
+    }
+  }
+
   async function processItem(row) {
     if (row.status === 'queued' && !await change(row.id, ['queued'], 'reading')) return;
     const payload = await getPayload(row.id);
@@ -104,8 +114,8 @@ globalThis.NASUploadQueue = (() => {
     let media;
     let connection;
     try {
-      ({connection} = await extension.storage.local.get('connection'));
-      if (!connection || connection.endpoint !== row.endpoint || await fingerprint(connection) !== payload.key) {
+      connection = await originalProject(row,payload.key);
+      if (!connection) {
         await change(row.id, ['reading'], 'failed', {message:'目标连接已更换，请在原项目中重新采集。'});
         return;
       }
@@ -117,6 +127,10 @@ globalThis.NASUploadQueue = (() => {
           return;
         }
         media = await readMedia(response, row.kind);
+        if (!await originalProject(row,payload.key)) {
+          await change(row.id, ['reading'], 'failed', {message:'原项目连接已移除或更换，请重新采集。'});
+          return;
+        }
       }
     } catch {
       await change(row.id, ['reading'], 'failed', {message:'未能读取素材，请检查来源是否仍可访问。'});
@@ -186,6 +200,6 @@ globalThis.NASUploadQueue = (() => {
     return row.title;
   }
 
-  return {enqueue, list, drain, kick, saveOne,
+  return {enqueue, list, drain, kick, saveOne, sourceKey:digestValue,
     cancel:id => change(id, ['queued','reading'], 'cancelled')};
 })();

@@ -245,6 +245,132 @@ class ApiImprovementsTests(unittest.TestCase):
    self.assertEqual(get(base+'?page=1').status_code,404)
   pdf.write_bytes(b"replaced")
   self.assertEqual(get(base+'?page=1').status_code,409)
+ def test_scene_and_reference_pages_exclude_audio_duplicates_and_stale_points(self):
+  service=self.main.state.search.multimodal
+  one,two=self.files
+  soundtrack=self.hit(two,.95)
+  soundtrack['payload']['source_label']='视频音轨'
+  stale=self.hit(two,.90)
+  stale['payload']['mtime_ns']-=1
+  hits=[soundtrack,stale,self.hit(one,.8),self.hit(one,.75),self.hit(two,.6)]
+  reference=(self.library/'IMG_001.jpg').read_bytes()
+  with patch.object(service,'image_search',return_value=hits),patch.object(service,'scene_search',return_value=hits):
+   for offset,row in enumerate([one,two]):
+    for response in [self.client.get('/api/search?q=day&scene=true&limit=1&offset='+str(offset),headers=self.headers),
+                     self.client.post('/api/search/image?limit=1&offset='+str(offset),headers=self.headers,content=reference)]:
+     self.assertEqual(response.status_code,200,response.text)
+     result=response.json()
+     self.assertEqual([r['id'] for r in result['results']],[row['id']])
+     self.assertEqual(result['has_more'],offset==0)
+     self.assertEqual(result['offset'],offset)
+     self.assertEqual(result['results'][0]['sources'],['AI 搜画面' if result['mode']=='scene' else '以图搜图'])
+
+   narrowed=self.client.get('/api/search?q=day&scene=true&min_score=.7',headers=self.headers)
+   self.assertEqual([item['id'] for item in narrowed.json()['results']],[one['id']])
+   self.assertEqual(self.client.get('/api/search?q=day&scene=true&min_score=1.5',headers=self.headers).status_code,422)
+   filtered=self.client.post('/api/search/image?min_score=.7',content=reference,headers=self.headers)
+   self.assertEqual([item['id'] for item in filtered.json()['results']],[one['id']])
+
+ def test_scene_uses_only_visual_points_batches_and_threshold(self):
+  service=self.main.state.search.multimodal
+  with patch.object(service,'query_embedding',return_value=[1.0]) as query,patch.object(
+      service.vectors,'search',side_effect=[[self.hit(self.files[0],.02)],[self.hit(self.files[1],.8)]]) as vectors:
+   self.assertEqual(service.scene_search('风景',20,file_ids=[]),[])
+   query.assert_not_called()
+   result=service.scene_search('风景',20,file_ids=list(range(1,2002)))
+   self.assertEqual([r['score'] for r in result],[.8])
+   self.assertEqual([len(c.args[-1]) for c in vectors.call_args_list],[2000,1])
+   self.assertTrue(all(c.kwargs['visual_only'] for c in vectors.call_args_list))
+
+ def test_scoped_search_rechecks_project_and_never_substitutes_text(self):
+  state=self.main.state
+  ws=state.workspaces
+  project=ws.create_project("定稿", "", "#123456", None)
+  before,after=self.files
+  asset=ws.create_asset(project["id"],before,None,"画册",None)
+  query=f"/api/search?q=IMG&project_id={project['id']}"
+  def get(suffix):
+   return self.client.get(query+suffix,headers=self.headers)
+  def switch(*args):
+   self.assertEqual(args[-1],[before["id"]])
+   ws.add_version(asset["id"],after,"V2","",None)
+   return [self.hit(before),self.hit(after)]
+  model=state.search.multimodal
+  with patch.object(model,'scene_search',side_effect=switch):
+   self.assertEqual([r["id"] for r in get('&scene=true').json()['results']],[after["id"]])
+  with patch.object(model,'enabled',False):
+   self.assertEqual(get('&scene=true').status_code,409)
+   full=get('&semantic=false&precise=false')
+   self.assertEqual([r['id'] for r in full.json()['results']],[after['id']])
+  with patch.object(model,'scene_search',side_effect=RuntimeError('unavailable')):
+   self.assertEqual(get('&scene=true').status_code,503)
+  with patch.object(model,'scene_search',return_value=[]):
+   with patch.object(ws,'access_role',side_effect=['viewer',None]):
+    self.assertEqual(get('&scene=true').status_code,404)
+   self.assertEqual(get('&scene=true&kind=audio').status_code,400)
+   self.assertEqual(get('&scene=true&date_from=2099-01-01').json()['empty_reason'],'scope')
+  with patch.object(ws,'access_role',side_effect=['viewer',None]):
+   self.assertEqual(get('&semantic=false&precise=false').status_code,404)
+
+  ws.update_nas_settings(project['id'],None,False,True)
+  self.assertEqual(get('&scene=true').status_code,409)
+  self.assertEqual(get('&semantic=false&precise=false').status_code,409)
+
+ def test_similarity_fallback_filters_without_leaking_other_projects(self):
+  state=self.main.state
+  source,other=self.files
+  ws=state.workspaces
+  pid=ws.create_project('范围','','#123456',None)['id']
+  ws.create_asset(pid,source,None,'A',None)
+  url=f"/api/files/{source['id']}/visual-similar?project_id={pid}"
+  def get(suffix=''):
+   return self.client.get(url+suffix,headers=self.headers)
+  hits=[self.hit(source),self.hit(other)]
+  with patch.object(state.search.multimodal,'image_search',return_value=hits):
+   self.assertEqual(get().json()['results'],[])
+  with patch.object(state.search.multimodal,'enabled',False),patch.object(
+      state.search.vectors,'representative_vector',return_value=[1.0]),patch.object(
+      state.search.vectors,'search',return_value=hits) as vector:
+   self.assertEqual(get().json()['results'],[])
+   self.assertEqual(vector.call_args.args[-1],[source['id']])
+   ws.create_asset(pid,other,None,'B',None)
+   self.assertEqual([r['id'] for r in get().json()['results']],[other['id']])
+   self.assertEqual(get('&kind=video').json()['results'],[])
+   self.assertEqual(get('&date_to=1990-01-01').json()['results'],[])
+   with patch.object(ws,'access_role',side_effect=['viewer',None]):
+    self.assertEqual(get().status_code,404)
+
+ def test_search_metadata_batched_and_private(self):
+  with patch.object(self.db,"fetchall",wraps=self.db.fetchall) as queries,patch.object(self.main.state,"database",self.db):
+   items=[dict(id=i) for i in range(1,101)]
+   self.main._personalize_files(items,{"user_id":999})
+   self.assertEqual(queries.call_count,2)
+   self.assertTrue(all(not r["favorite"] and not r["tags"] for r in items))
+
+ def test_saved_scene_scope_is_checked_on_every_read(self):
+  login=self.client.post('/api/auth/bootstrap',json={'username':'sceneowner','password':'SceneTest2026++','display_name':'制片'})
+  headers={'Authorization':'Bearer '+login.json()['token']}
+  state=self.main.state
+  pid=self.client.post('/api/projects',headers=headers,json={'name':'相册'}).json()['id']
+  state.workspaces.create_asset(pid,self.files[1],None,'定稿',None)
+  owner=self.db.fetchone("SELECT id FROM users WHERE username='sceneowner'")['id']
+  self.db.set_favorite(owner,self.files[1]['id'],True)
+  self.db.set_file_tags(owner,self.files[1]['id'],['待审'])
+  data={'name':'蓝色','query':'蓝色','kind':'image','filters':{'scene':True,'project_id':pid,'favorite':True,'tag':'待审','min_score':.4}}
+  album=self.client.post('/api/smart-albums',json=data,headers=headers)
+  self.assertEqual(album.status_code,201,album.text)
+  url=f"/api/smart-albums/{album.json()['id']}/items"
+  with patch.object(state.search.multimodal,'scene_search',return_value=[self.hit(r) for r in self.files]):
+   result=self.client.get(url,headers=headers).json()
+   self.assertEqual([r['id'] for r in result['results']],[self.files[1]['id']])
+   self.assertEqual(result['results'][0]['tags'],['待审'])
+   self.assertTrue(result['results'][0]['favorite'])
+   self.db.set_favorite(owner,self.files[1]['id'],False)
+   self.assertEqual(self.client.get(url,headers=headers).json()['results'],[])
+   with patch.object(state.workspaces,'access_role',return_value=None):
+    self.assertEqual(self.client.get(url,headers=headers).status_code,404)
+    self.assertEqual(self.client.post('/api/smart-albums',json=data,headers=headers).status_code,404)
+
  def test_visual_project_rechecks_cover_and_access_after_inference(self):
   state=self.main.state
   ws=state.workspaces

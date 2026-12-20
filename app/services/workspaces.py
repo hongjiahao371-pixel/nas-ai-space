@@ -175,7 +175,7 @@ class WorkspaceService:
                 COUNT(DISTINCT a.id) AS asset_count,
                 COUNT(DISTINCT pm.user_id) AS member_count,
                 COUNT(DISTINCT CASE WHEN rc.resolved = 0 AND rc.parent_id IS NULL THEN rc.id END) AS open_comment_count,
-                MAX(COALESCE(a.updated_at, p.updated_at)) AS activity_at
+                MAX(MAX(COALESCE(a.updated_at, p.updated_at), p.updated_at)) AS activity_at
                 FROM projects p {membership}
                 LEFT JOIN project_nas_settings ns ON ns.project_id=p.id
                 LEFT JOIN users u ON u.id = p.owner_id
@@ -543,12 +543,22 @@ class WorkspaceService:
         description: str,
         color: str,
         status: str,
+        *, expected: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        self.database.execute(
-            """UPDATE projects SET name = ?, description = ?, color = ?, status = ?, updated_at = ?
-               WHERE id = ?""",
-            (name.strip(), description.strip(), color, status, utc_now(), project_id),
-        )
+        if not name.strip():
+            raise ValueError("请填写项目名称")
+        with self.database.transaction() as connection:
+            if expected is not None:
+                row = connection.execute(
+                    "SELECT name, description, color, status FROM projects WHERE id=?", (project_id,),
+                ).fetchone()
+                if not row or dict(row) != expected:
+                    raise ValueError("项目信息已变更，请刷新后重试")
+            connection.execute(
+                """UPDATE projects SET name = ?, description = ?, color = ?, status = ?, updated_at = ?
+                   WHERE id = ?""",
+                (name.strip(), description.strip(), color, status, utc_now(), project_id),
+            )
         return self.get_project(project_id) or {}
 
     def delete_project(self, project_id: int) -> None:
@@ -645,6 +655,8 @@ class WorkspaceService:
     def create_folder(self, project_id: int, name: str, parent_id: int | None) -> dict[str, Any]:
         now = utc_now()
         name = name.strip()
+        if not name:
+            raise ValueError("请填写文件夹名称")
         with self.database.transaction() as connection:
             if parent_id is not None and not connection.execute(
                 "SELECT id FROM project_folders WHERE id=? AND project_id=?", (parent_id, project_id)
@@ -661,12 +673,87 @@ class WorkspaceService:
             ).lastrowid
             return dict(connection.execute("SELECT * FROM project_folders WHERE id=?", (folder_id,)).fetchone())
 
-    def delete_folder(self, project_id: int, folder_id: int) -> None:
+    @staticmethod
+    def _folder_share_roots(connection, project_id: int) -> set[int]:
+        # Paused links can be re-enabled. Preserve their scope as well.
+        roots = set()
+        for row in connection.execute(
+            """SELECT o.options_json FROM share_links s JOIN share_options o ON o.share_id=s.id
+               WHERE s.project_id=? AND s.asset_id IS NULL""", (project_id,),
+        ):
+            options = json.loads(row["options_json"])
+            if options.get("scope") == "folder":
+                roots.add(options["folder_id"])
+            elif options.get("scope") == "folders":
+                roots.update(options["folder_ids"])
+        return roots
+
+    @staticmethod
+    def _check_folder(connection, project_id, folder_id, expected_name, expected_parent_id):
+        row = connection.execute(
+            "SELECT * FROM project_folders WHERE id=? AND project_id=?", (folder_id, project_id),
+        ).fetchone()
+        if not row:
+            raise ValueError("项目文件夹不存在")
+        if expected_name is not None and (row["name"], row["parent_id"]) != (expected_name, expected_parent_id):
+            raise ValueError("文件夹已被其他成员修改，请刷新后重试")
+        return row
+
+    def update_folder(self, project_id: int, folder_id: int, name: str, parent_id: int | None,
+                      expected_name: str, expected_parent_id: int | None) -> dict[str, Any]:
+        name = name.strip()
+        if not name:
+            raise ValueError("请填写文件夹名称")
         with self.database.transaction() as connection:
+            row = self._check_folder(connection, project_id, folder_id, expected_name, expected_parent_id)
+            if row["parent_id"] != parent_id:
+                parents = dict(connection.execute(
+                    "SELECT id, parent_id FROM project_folders WHERE project_id=?", (project_id,),
+                ))
+
+                def ancestors(start):
+                    seen = set()
+                    while start is not None:
+                        if start == folder_id or start in seen:
+                            raise ValueError("不能将文件夹移到自身或子目录内")
+                        if start not in parents:
+                            raise ValueError("上级文件夹不存在")
+                        seen.add(start)
+                        start = parents[start]
+                    return seen
+
+                changed = ancestors(row["parent_id"]) ^ ancestors(parent_id)
+                if changed & self._folder_share_roots(connection, project_id):
+                    raise ValueError("移动会改变客户链接的分享范围，请保留原位置")
+            if connection.execute(
+                """SELECT 1 FROM project_folders WHERE project_id=? AND parent_id IS ?
+                   AND id<>? AND name=? COLLATE NOCASE""", (project_id, parent_id, folder_id, name),
+            ).fetchone():
+                raise ValueError("同级文件夹名称已存在")
             connection.execute(
-                "UPDATE assets SET folder_id = NULL, updated_at = ? WHERE project_id = ? AND folder_id = ?",
-                (utc_now(), project_id, folder_id),
+                "UPDATE project_folders SET name=?, parent_id=?, updated_at=? WHERE project_id=? AND id=?",
+                (name, parent_id, utc_now(), project_id, folder_id),
             )
+            return dict(connection.execute("SELECT * FROM project_folders WHERE id=?", (folder_id,)).fetchone())
+
+    def delete_folder(self, project_id: int, folder_id: int, expected_name: str | None = None,
+                      expected_parent_id: int | None = None) -> None:
+        with self.database.transaction() as connection:
+            self._check_folder(connection, project_id, folder_id, expected_name, expected_parent_id)
+            if connection.execute(
+                """SELECT 1 WHERE EXISTS (SELECT 1 FROM project_folders WHERE parent_id=?)
+                   OR EXISTS (SELECT 1 FROM assets WHERE folder_id=?)""", (folder_id, folder_id),
+            ).fetchone():
+                raise ValueError("只能删除空文件夹，请先移出素材和子目录")
+            if connection.execute("SELECT 1 FROM project_eagle_imports WHERE folder_id=?", (folder_id,)).fetchone():
+                raise ValueError("文件夹已关联 Eagle 导入，不能删除")
+            if folder_id in self._folder_share_roots(connection, project_id):
+                raise ValueError("客户链接仍在使用此文件夹，不能删除")
+            if connection.execute(
+                "SELECT 1 FROM project_smart_folders WHERE project_id=? AND json_extract(filters_json,'$.folder_id')=?",
+                (project_id, folder_id),
+            ).fetchone():
+                raise ValueError("智能文件夹仍在使用此文件夹，不能删除")
             connection.execute(
                 "DELETE FROM project_folders WHERE id = ? AND project_id = ?",
                 (folder_id, project_id),

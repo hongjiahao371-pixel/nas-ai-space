@@ -10,7 +10,10 @@ document.body.classList.toggle('workbench',workbench);
 const form=$('#configuration'),batch=$('#batch'),status=$('#status');
 let connection,pending,pageMaterials,sourceReference,busy=false,stopRequested=false,lastSelected=null;
 let preferences={destination:'local',metadata:true,tags:[],folderId:null};
-let selected=new Set();
+let selected=new Set(),reviewOnly=false,otherConnections=[],uploadHistory=[];
+const targetWarning=$('#targetWarning'),folderPicker=$('#folder');
+const staleWindow='其他采集窗口已更换目标，请重新打开此窗口。';
+const missingFolder='原目标文件夹已不可用，请重新选择。';
 const itemPrompts=new Map();
 const itemTags=new Map();
 let draftPage=null;
@@ -24,24 +27,47 @@ async function sourceTab() {
   webUrl(tab?.url);return tab;
 }
 function currentOptions() {
+  if ($('#destination').value==='nas' && connection) {
+    if (!contextLoaded) throw new Error('项目尚未验证，请刷新文件夹或重新连接。');
+    if (folderPicker.value==='missing') throw new Error(missingFolder);
+  }
   return {destination:$('#destination').value,metadata:$('#saveMetadata').checked,
-    tags:parseTags($('#tags').value),folderId:Number($('#folder').value)||null,
-    folderName:$('#folder').selectedOptions[0]?.textContent || '',
+    tags:parseTags($('#tags').value),folderId:contextLoaded && folderPicker.value!=='missing' ?
+      Number(folderPicker.value)||null : preferences.folderId,
+    folderName:folderPicker.selectedOptions[0]?.textContent || '',
     endpoint:connection?.endpoint,projectId:connection?.projectId,projectName:connection?.projectName};
 }
+// Keep the active target usable by keyboard shortcuts and profiles saved before 0.8.6.
+async function writeTargets(changes) {
+  return navigator.locks.request('nas-capture-projects',async()=>{
+    const saved=await extension.storage.local.get(['connection','otherConnections','captureOptions']);
+    const previous=saved.otherConnections||[];
+    if (saved.connection?.endpoint!==connection?.endpoint || saved.connection?.token!==connection?.token ||
+        previous.length!==otherConnections.length || previous.some((row,i)=>row.endpoint!==otherConnections[i].endpoint ||
+          row.token!==otherConnections[i].token || row.folderId!==otherConnections[i].folderId) ||
+        (saved.captureOptions?.folderId||null)!==(preferences.folderId||null)) throw new Error(staleWindow);
+    await extension.storage.local.set(changes);
+    if ('connection' in changes) connection=changes.connection;
+    if ('otherConnections' in changes) otherConnections=changes.otherConnections;
+    if ('captureOptions' in changes) preferences=changes.captureOptions;
+  });
+}
 async function remember() {
-  const options=currentOptions();
-  if (options.destination==='nas' && connection) {
-    const saved=(await extension.storage.local.get('connection')).connection;
-    if (saved?.endpoint!==connection.endpoint || saved?.token!==connection.token)
-      throw new Error('其他采集窗口已更换目标项目，请重新打开此窗口。');
-  }
-  preferences=options;await extension.storage.local.set({captureOptions:preferences});
+  await writeTargets({captureOptions:currentOptions()});
+  if (status.textContent===missingFolder && folderPicker.value!=='missing') say('已更新目标文件夹。');
+  showWarning();
+  updateHistory();
+}
+function showWarning() {
+  targetWarning.textContent=!connection?'':!contextLoaded?'请刷新文件夹或重新连接此项目。':
+    folderPicker.value==='missing'?missingFolder:'';
+  targetWarning.hidden=!targetWarning.textContent;
 }
 function updateDestination() {
   const nas=$('#destination').value==='nas';
   $('#nasSettings').hidden=!nas;$('#localHint').hidden=nas;$('#metadataOption').hidden=nas;
-  $('#connectionDetails').open=nas&&!connection;
+  $('#connectionDetails').open=nas&&!connection&&!otherConnections.length;
+  renderProjects();
   updateSelection();
 }
 function setBusy(value,canStop=false) {
@@ -78,25 +104,95 @@ async function launchPageTool(tool,interactive=true) {
 async function loadContext(candidate) {
   const response=await fetch(candidate.endpoint+'/api/capture/context',{
     headers:{Authorization:'Bearer '+candidate.token},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000)});
-  if (response.status===404) {say('旧版服务器不支持选择文件夹，将保存到项目根目录。');return null;}
+  if (response.status===404 && !candidate.projectId) {say('旧版服务器不支持选择文件夹，将保存到项目根目录。');return null;}
   const result=await response.json();
   if (!response.ok) throw new Error(typeof result.detail==='string'?result.detail:'无法验证项目连接');
+  if (candidate.projectId && candidate.projectId!==result.project.id) throw new Error('返回的项目与原项目不符，请重新连接。');
   return result;
 }
 function renderContext(context) {
   $('#folder').replaceChildren(new Option('项目根目录',''));
   if (context) {
-    connection.projectId=context.project.id;connection.projectName=context.project.name;
     const folders=new Map(context.folders.map(folder=>[folder.id,folder]));
     for (const folder of context.folders) {
       const names=[folder.name];let parent=folders.get(folder.parent_id);const seen=new Set([folder.id]);
       while (parent&&!seen.has(parent.id)) {names.unshift(parent.name);seen.add(parent.id);parent=folders.get(parent.parent_id);}
       $('#folder').append(new Option(names.join(' / '),String(folder.id)));
     }
-    $('#connectionSummary').textContent='已连接：'+context.project.name;
-  } else $('#connectionSummary').textContent='已保存的 NAS 连接';
-  if ([...$('#folder').options].some(option=>option.value===String(preferences.folderId))) $('#folder').value=String(preferences.folderId);
+  }
+  if (preferences.folderId) {
+    folderPicker.value=String(preferences.folderId);
+    if (folderPicker.selectedIndex<0) {
+      const missing=new Option('请选择新的文件夹','missing');
+      missing.disabled=true;folderPicker.append(missing);folderPicker.value='missing';
+    }
+  }
+  contextLoaded=true;
+  showWarning();
 }
+function savedProjects() {
+  return connection?[{...connection,folderId:preferences.folderId},...otherConnections]:otherConnections;
+}
+function sameProject(a,b) {
+  return a.endpoint===b.endpoint && (a.token===b.token || (a.projectId && a.projectId===b.projectId));
+}
+function renderProjects() {
+  const projects=savedProjects(),picker=$('#targetProject'),list=$('#savedProjects');
+  $('#projectPicker').hidden=!projects.length;
+  $('#refreshProject').hidden=!connection;
+  $('#folderLabel').hidden=!contextLoaded;
+  $('#connectionSummary').textContent=projects.length?'添加或管理项目':'连接 NAS 项目';
+  picker.replaceChildren();list.replaceChildren();
+  if (!connection) picker.append(new Option('请选择已连接的项目',''));
+  for (const [index,project] of projects.entries()) {
+    const label=(project.projectName || '旧版项目')+' · '+project.endpoint;
+    picker.append(new Option(label,String(index)));
+    const item=document.createElement('li'),button=document.createElement('button');
+    button.type='button';button.textContent='移除';button.setAttribute('aria-label','移除 '+label);
+    button.onclick=async()=>{
+      if (busy || !confirm('移除此浏览器中的「'+label+'」连接？尚未上传的任务需要重新采集。')) return;
+      setBusy(true);
+      try {
+        const changes={otherConnections:otherConnections.filter(row=>!sameProject(row,project))};
+        if (connection && sameProject(connection,project)) {
+          Object.assign(changes,{connection:null,captureOptions:{destination:'nas',metadata:preferences.metadata,
+            tags:preferences.tags,folderId:null}});
+        }
+        await writeTargets(changes);
+        if (!connection) {contextLoaded=false;clearSocialFiles();folderPicker.replaceChildren();}
+        updateDestination();say('已移除此浏览器上的项目连接。');
+      } catch(error) {say(error.message);} finally {setBusy(false);}
+    };
+    item.append(label,button);list.append(item);
+  }
+  showWarning();
+}
+async function activateProject(candidate) {
+  const context=await loadContext(candidate);
+  const project={endpoint:candidate.endpoint,token:candidate.token,projectId:context?.project.id,projectName:context?.project.name};
+  const saved=savedProjects(),previous=saved.find(row=>sameProject(row,project));
+  const folderId=previous?.folderId||null;
+  const options={destination:'nas',metadata:$('#saveMetadata').checked,tags:parseTags($('#tags').value),
+    endpoint:project.endpoint,projectId:project.projectId,projectName:project.projectName,folderId,
+    folderName:context?.folders.find(row=>row.id===folderId)?.name || ''};
+  await writeTargets({connection:project,otherConnections:saved.filter(row=>!sameProject(row,project)),captureOptions:options});
+  clearSocialFiles();form.elements.endpoint.value=connection.endpoint;form.elements.token.value='';
+  $('#destination').value='nas';renderContext(context);updateDestination();
+  say(!targetWarning.hidden?missingFolder:'连接成功，目标项目为「'+(project.projectName||project.endpoint)+'」。');
+}
+async function chooseProject(candidate) {
+  if (!candidate || busy) return;
+  setBusy(true);
+  try {await activateProject(candidate);}
+  catch (error) {
+    if (connection && sameProject(candidate,connection)) contextLoaded=false;
+    renderProjects();say(error.message);
+  } finally {setBusy(false);}
+}
+$('#targetProject').addEventListener('change',event=>{
+  if (event.target.value!=='') chooseProject(savedProjects()[Number(event.target.value)]);
+});
+$('#refreshProject').addEventListener('click',()=>chooseProject(connection));
 form.addEventListener('submit',async event=>{
   event.preventDefault();
   try {
@@ -105,15 +201,8 @@ form.addEventListener('submit',async event=>{
     const token=form.elements.token.value.trim();
     if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) throw new Error('采集密钥格式不正确');
     if (!await extension.permissions.request(permission(url))) throw new Error('未授权访问该 NAS 地址');
-    setBusy(true);const candidate={endpoint:url.origin,token};
-    const context=await loadContext(candidate);
-    if (connection?.token!==token||connection?.endpoint!==url.origin) preferences.folderId=null;
-    connection={...candidate, projectId:context?.project.id, projectName:context?.project.name};
-    renderContext(context);contextLoaded=true;
-    $('#destination').value='nas';preferences=currentOptions();
-    await extension.storage.local.set({connection,captureOptions:preferences});
-    $('#connectionDetails').open=false;say(context?'连接成功，请选择目标文件夹后采集。':'连接已保存，当前使用项目根目录。');
-  } catch(error) {say(error.message);} finally {setBusy(false);updateDestination();}
+    setBusy(true);await activateProject({endpoint:url.origin,token});
+  } catch(error) {say(error.message);} finally {setBusy(false);}
 });
 
 // Only files explicitly picked by the user. No cookies, remote fetch or URL guessing.
@@ -191,13 +280,45 @@ offlineForm.addEventListener('submit', async event => {
 
 function visibleItems() {
   const kind=$('#kindFilter').value;
-  return (pageMaterials?.items||[]).filter(item=>kind==='all'||item.kind===kind);
+  return (pageMaterials?.items||[]).filter(item=>reviewOnly ? selected.has(item.url) : kind==='all'||item.kind===kind);
+}
+function targetHistory() {
+  const result=new Map();
+  if (!contextLoaded || !connection?.projectId || folderPicker.value==='missing' || $('#destination').value!=='nas') return result;
+  const folderId=Number(folderPicker.value)||null;
+  for (const row of uploadHistory) {
+    if (!row.sourceKey || row.projectId!==connection.projectId || row.endpoint!==connection.endpoint ||
+        folderId!==row.folderId || ['failed','cancelled'].includes(row.status) || result.has(row.sourceKey)) continue;
+    result.set(row.sourceKey,row.status);
+  }
+  return result;
+}
+function updateHistory() {
+  const seen=targetHistory();
+  let matches=0;
+  for (const badge of document.querySelectorAll('.candidate .receipt')) {
+    const state=seen.get(badge.dataset.source);
+    badge.hidden=!state;
+    badge.dataset.state=state||'';
+    badge.textContent=state?'同网址 · '+uploadStates[state]:'';
+    if (state) matches++;
+  }
+  $('#selectNew').hidden=$('#historyHint').hidden=reviewOnly || !matches;
 }
 function updateSelection() {
   $('#selectionCount').textContent=`${visibleItems().length} 项 · 已选 ${selected.size} / ${maximum()}`;
   $('#saveSelection').textContent=`保存所选素材${selected.size?'（'+selected.size+'）':''}`;
   $('#saveSelection').disabled=busy||!selected.size||selected.size>maximum();
-  $('#selectVisible').textContent=`选择前 ${maximum()} 项`;
+  const remaining=maximum()-selected.size;
+  const available=visibleItems().filter(row=>!selected.has(row.url)).length;
+  $('#selectVisible').disabled=busy || !available || remaining<=0;
+  $('#selectVisible').hidden=reviewOnly;
+  $('#selectVisible').textContent=available>remaining && remaining>0?'再选前 '+remaining+' 项':'选取当前结果';
+  $('#kindFilter').disabled=busy||reviewOnly;
+  $('#reviewSelection').disabled=busy||!selected.size;
+  $('#reviewSelection').textContent=reviewOnly?'返回筛选':'查看已选';
+  $('#reviewSelection').setAttribute('aria-pressed',String(reviewOnly));
+  updateHistory();
   document.querySelectorAll('.candidate').forEach(label=>{
     const checked=selected.has(label.dataset.url);label.classList.toggle('selected',checked);label.querySelector('input').checked=checked;
   });
@@ -261,6 +382,7 @@ async function generatePrompt() {
   }catch(error){say(error.message);}finally{setBusy(false);}
 }
 function renderCandidates() {
+  if (!selected.size) reviewOnly=false;
   const container=$('#candidates');container.replaceChildren();
   const visible=visibleItems();
   for (const item of visible) {
@@ -274,7 +396,7 @@ function renderCandidates() {
       const first=visible.findIndex(row=>row.url===lastSelected),last=visible.indexOf(item);
       if (event.shiftKey&&first>=0) affected=visible.slice(Math.min(first,last),Math.max(first,last)+1);
       for (const row of affected) {if(target) selected.add(row.url);else selected.delete(row.url);}
-      lastSelected=item.url;updateSelection();
+      lastSelected=item.url;if(reviewOnly) renderCandidates();else updateSelection();
       if(selected.size>maximum()) say(`已选 ${selected.size} 项，每次最多保存 ${maximum()} 项，请减少选择。`);
     });
     label.append(input);
@@ -286,10 +408,12 @@ function renderCandidates() {
     } else {const empty=document.createElement('span');empty.className='placeholder';empty.textContent='视频';label.append(empty);}
     const name=document.createElement('span');name.className='name';name.textContent=item.name;name.title=item.name;
     const kind=document.createElement('span');kind.className='type';kind.textContent=({image:'图片',video:'视频',svg:'SVG'}[item.kind]||'素材')+' · '+new URL(item.url).hostname;
-    label.append(name,kind);
+    const receipt=document.createElement('span');receipt.className='receipt';
+    receipt.dataset.source=item.sourceKey||'';receipt.hidden=true;
+    label.append(name,kind,receipt);
     const tagLabel=document.createElement('label');tagLabel.className='candidate-tags';tagLabel.textContent='此项追加标签';
     const tags=document.createElement('textarea');tags.rows=1;tags.maxLength=900;
-    tags.setAttribute('aria-label',item.name+' 的追加标签');tags.placeholder='多个标签用逗号分隔';
+    tags.setAttribute('aria-label',item.name+' 的追加标签');tags.placeholder='用逗号分隔';
     tags.value=itemTags.get(item.url)||'';tags.disabled=busy;
     tags.addEventListener('input',()=>{
       if (tags.value.trim()) itemTags.set(item.url,tags.value);
@@ -330,6 +454,7 @@ async function collect(tab,merge=false) {
     for(const item of result.items) if(unique.size<500) unique.set(item.url,item);
     result.items=[...unique.values()];
   }
+  await Promise.all(result.items.map(async row=>{row.sourceKey??=await NASUploadQueue.sourceKey(row.url);}));
   pageMaterials=result;$('#promptOption').hidden=!result.prompt;batch.hidden=false;renderCandidates();
 }
 async function scanPage() {
@@ -383,6 +508,7 @@ async function refreshUploads() {
     return 0;
   }
   if (render !== recordsRender) return;
+  uploadHistory=rows;updateHistory();
   const active = rows.filter(row => ['queued','reading','sending'].includes(row.status)).length;
   $('#uploadCount').textContent = active ? '（处理中 '+active+'）' : rows.length ? '（'+rows.length+'）' : '';
   $('#uploadEmpty').textContent = '还没有上传记录。';
@@ -472,6 +598,7 @@ async function saveSelection(event, file=null) {
         prompt:item.prompt, tags:item.tags, author:materials.author,
       })));
       items.forEach(item=>selected.delete(item.url));
+      if (reviewOnly) renderCandidates();
       $('#uploads').open=true;
       say('已加入上传队列，共 '+items.length+' 项。');
       NASUploadQueue.kick().catch(error=>say(error.message));
@@ -489,7 +616,7 @@ async function saveSelection(event, file=null) {
       } catch(error){failures.push(`${item.name}：${error.message}`);}
     }
     say(`${stopRequested?'已停止。':''}已完成 ${saved} 项${failures.length?'，失败 '+failures.length+' 项。\n'+failures.join('\n'):''}。${options.destination==='local'?'可在浏览器下载记录中打开文件。':''}`);
-  }catch(error){say(error.message);}finally{submitting=false;setBusy(false);}
+  }catch(error){say(error.message);}finally{if (reviewOnly) renderCandidates();submitting=false;setBusy(false);}
 }
 async function captureVisibleOrPending(interactive=true) {
   try {
@@ -530,15 +657,28 @@ async function fullPage(interactive=true) {
 $('#destination').addEventListener('change',async()=>{
   updateDestination();
   try {
-    if($('#destination').value==='nas'&&connection&&!contextLoaded){renderContext(await loadContext(connection));contextLoaded=true;}
+    if($('#destination').value==='nas'&&connection&&!contextLoaded) return await chooseProject(connection);
     await remember();
   }catch(error){say(error.message);}
 });
 for(const id of ['#tags','#folder','#saveMetadata']) $(id).addEventListener('change',()=>remember().catch(error=>say(error.message)));
 $('#kindFilter').addEventListener('change',renderCandidates);
 $('#thumbnailSize').addEventListener('input',()=>$('#candidates').style.setProperty('--thumbnail-size',$('#thumbnailSize').value+'px'));
-$('#selectVisible').addEventListener('click',()=>{selected=new Set(visibleItems().slice(0,maximum()).map(item=>item.url));updateSelection();});
-$('#clearSelection').addEventListener('click',()=>{selected.clear();lastSelected=null;updateSelection();});
+function selectCandidates(newOnly) {
+  const seen=newOnly ? targetHistory() : new Map();
+  if (newOnly) selected.clear();
+  for (const row of visibleItems()) {
+    if (selected.size>=maximum()) break;
+    if (!seen.has(row.sourceKey)) selected.add(row.url);
+  }
+  lastSelected=null;updateSelection();
+}
+$('#selectVisible').addEventListener('click',()=>selectCandidates(false));
+$('#selectNew').addEventListener('click',()=>selectCandidates(true));
+$('#reviewSelection').addEventListener('click',()=>{reviewOnly=!reviewOnly;lastSelected=null;renderCandidates();});
+$('#clearSelection').addEventListener('click',()=>{
+  selected.clear();lastSelected=null;if (reviewOnly) renderCandidates();else updateSelection();
+});
 $('#stop').addEventListener('click',()=>{stopRequested=true;say('正在停止，当前素材完成后会结束。');});
 $('#scan').addEventListener('click',()=>scanPage().catch(error=>say(error.message)));
 $('#autoScroll').addEventListener('click',autoScroll);
@@ -575,7 +715,8 @@ document.querySelectorAll('[data-capture-tool]').forEach(button=>button.addEvent
 
 async function initialize() {
   refreshUploads().then(active => active && NASUploadQueue.kick()).catch(error=>say(error.message));
-  const saved=await extension.storage.local.get(['connection','captureOptions','promptSettings']);connection=saved.connection;
+  const saved=await extension.storage.local.get(['connection','otherConnections','captureOptions','promptSettings']);connection=saved.connection;
+  otherConnections=saved.otherConnections||[];
   preferences={...preferences,destination:connection?'nas':'local',...saved.captureOptions};
   if ((preferences.endpoint && preferences.endpoint !== connection?.endpoint) ||
       (preferences.projectId && connection?.projectId && preferences.projectId !== connection.projectId)) preferences.folderId=null;
@@ -583,8 +724,11 @@ async function initialize() {
   const model=saved.promptSettings||{};
   $('#promptProvider').value=model.provider==='custom'?'custom':'nas';$('#promptEndpoint').value=model.endpoint||'';$('#promptModel').value=model.model||'';$('#promptPreference').value=model.preference||'';showModelSettings();
   if(!workbench) sourceReference=(await extension.tabs.query({active:true,currentWindow:true}))[0];
-  if(connection){form.elements.endpoint.value=connection.endpoint;form.elements.token.value=connection.token;
-    if(preferences.destination==='nas')try{renderContext(await loadContext(connection));contextLoaded=true;}catch(error){say(error.message);}}
+  if(connection){form.elements.endpoint.value=connection.endpoint;
+    if(preferences.destination==='nas')try{setBusy(true);const context=await loadContext(connection);
+      if(context){connection.projectId=context.project.id;connection.projectName=context.project.name;}
+      renderContext(context);
+    }catch(error){say(error.message);}finally{setBusy(false);}}
   updateDestination();
   if(captureId){
     pending=(await pendingStorage.get(captureId))[captureId];

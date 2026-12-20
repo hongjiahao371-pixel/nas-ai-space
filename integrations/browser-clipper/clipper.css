@@ -22,3 +22,18 @@
 #socialImport input { width:100%; min-width:0; }
 #socialImport label, #socialNote { min-width:0; overflow-wrap:anywhere; }
 #socialImport small { color:#526070; }
+
+body { max-width:100%; }
+#nasSettings, #projectPicker label, #folderLabel, #configuration label, #configuration input, #nasSettings select, #socialFiles { min-width:0; }
+#projectPicker, #savedProjects li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:end; }
+#folderLabel { margin-top:10px; }
+#savedProjects { padding:0; list-style:none; }
+#savedProjects li { align-items:center; padding:7px 0; border-bottom:1px solid #e2e6ed; font-size:12px; overflow-wrap:anywhere; }
+#savedProjects button { font-size:12px; padding:3px 8px; min-height:30px; }
+#configuration small { color:#526070; }
+#targetWarning { margin:8px 0; color:#973d12; overflow-wrap:anywhere; }
+.selection-toolbar { flex-wrap:wrap; }
+#reviewSelection[aria-pressed=true] { color:#184998; background:#e6efff; border-color:#5c88d7; }
+.candidate .receipt { margin:0 9px 8px; font-size:12px; color:#165f45; }
+.candidate .receipt[data-state=unknown] { color:#874a10; }
+#historyHint { margin:0; }

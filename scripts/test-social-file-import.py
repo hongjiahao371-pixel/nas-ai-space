@@ -3,6 +3,8 @@ No external pages or user profiles are accessed. Use an isolated test workstatio
 """
 
 import argparse
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import time
 import subprocess
 import runpy
@@ -26,6 +28,7 @@ parser.add_argument("--chromium", required=True, help="Chrome for Testing execut
 parser.add_argument("--firefox", required=True)
 parser.add_argument("--geckodriver", required=True)
 parser.add_argument("--output", type=Path)
+parser.add_argument("--browser", choices=["chromium", "firefox"])
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 priv = runpy.run_path(str(root / "scripts/test-audio-review-cues.py"))["private_app"]
@@ -37,7 +40,7 @@ def wait(f, timeout=25):
         if f():
             return
         time.sleep(0.15)
-    raise ValueError("timeout")
+    raise ValueError("timeout, status: " + text("#status")[:90])
 
 
 with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib):
@@ -87,7 +90,32 @@ with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib
         ],
         check=True,
     )
-    for b in ["chromium", "firefox"]:
+    # Serve a real page and two media formats on loopback, outside of the NAS API.
+    class Gallery(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            files = {
+                "/": ("text/html", b'<title>Gallery</title><img src="frame.jpg?qa=signed" alt="A">'
+                      b'<img src="frame.jpg?qa=other" alt="B"><video src="scene.mp4" preload="none"></video>'),
+                "/frame.jpg": ("image/jpeg", jpg.read_bytes()),
+                "/scene.mp4": ("video/mp4", mp4.read_bytes()),
+            }
+            item = files.get(self.path.split("?")[0])
+            if not item:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", item[0])
+            self.send_header("Content-Length", str(len(item[1])))
+            self.end_headers()
+            self.wfile.write(item[1])
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Gallery)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    gallery = f"http://127.0.0.1:{server.server_port}/"
+    for b in ([args.browser] if args.browser else ["chromium", "firefox"]):
         pid = req("POST", "/api/projects", json={"name": b})["id"]
         folder = req("POST", f"/api/projects/{pid}/folders", json={"name": "作品"})["id"]
         key = req("POST", f"/api/projects/{pid}/capture-keys", json={})
@@ -246,3 +274,139 @@ with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib
                     data.append(client.get(ticket["url"]).content)
                 assert set(data) == {jpg.read_bytes(), mp4.read_bytes()}
                 print(b, site, "PASS", flush=True)
+
+            # The second connection has a different destination and a fresh project-scoped key.
+            other = req("POST", "/api/projects", json={"name": "Project B " + b})["id"]
+            other_folder = req("POST", f"/api/projects/{other}/folders", json={"name": "Other"})["id"]
+            empty = req("POST", f"/api/projects/{other}/folders", json={"name": "Empty"})["id"]
+            other_key = req("POST", f"/api/projects/{other}/capture-keys", json={})
+
+            def second():
+                return req("GET", f"/api/projects/{other}/assets")["items"]
+
+            def js(body):
+                if b == "chromium":
+                    return w.evaluate("async()=>{" + body + "}")
+                out = d.execute_async_script(
+                    "const done=arguments[arguments.length-1];(async()=>{" + body
+                    + "})().then(done, err=>done({error:String(err)}))")
+                if isinstance(out, dict) and "error" in out:
+                    raise RuntimeError(out["error"])
+                return out
+
+            def picked(folder_id):
+                return js("return document.querySelector('#folder').value") == str(folder_id)
+
+            def screen(name, selector):
+                path = str((args.output or q) / f"{name}-{b}.png")
+                if b == "chromium":
+                    el(selector).screenshot(path=path)
+                else:
+                    el(selector).screenshot(path)
+
+            click("#connectionSummary")
+            put("[name=token]", other_key.get("key") or other_key.get("token"))
+            click("#configuration button")
+            wait(lambda: "Project B" in text("#status"))
+            assert js("return document.querySelector('[name=token]').value") == ""
+            select("#folder", other_folder)
+            click("#socialFiles summary")
+            select("#targetProject", 1)
+            wait(lambda: picked(folder))
+            select("#targetProject", 1)
+            wait(lambda: picked(other_folder))
+            print(b, "switch project and restore each folder PASS", flush=True)
+
+            if b == "chromium":
+                tab = js("return (await chrome.tabs.create({active:false,url:" + json.dumps(gallery) + "})).id")
+            elif js("return !!window.browser?.tabs"):
+                tab = js("return (await window.browser.tabs.create({active:false,url:" + json.dumps(gallery) + "})).id")
+            else:
+                # WebDriver's isolated script realm sometimes has no browser.tabs binding.
+                addon = d.current_window_handle
+                d.switch_to.new_window("tab")
+                d.get(gallery)
+                with d.context(d.CONTEXT_CHROME):
+                    tab = d.execute_script(
+                        "const ext=WebExtensionPolicy.getByID('clipper@nas-ai-space.local').extension;"
+                        "return ext.tabManager.getWrapper(gBrowser.selectedTab).id;")
+                d.switch_to.window(addon)
+            time.sleep(0.4)
+            url = (w.url if b == "chromium" else d.current_url) + f"?tool=batch&tab={tab}"
+            if b == "chromium":
+                w.goto(url)
+            else:
+                d.get(url)
+            wait(lambda: "3 项" in text("#selectionCount"))
+            assert picked(other_folder)
+            select("#kindFilter", "image")
+            click(".candidate:first-child input")
+            select("#kindFilter", "video")
+            click("#selectVisible")
+            click("#reviewSelection")
+            assert js("return document.querySelectorAll('.candidate.selected').length") == 2
+            print(b, "scan, filter, keep checked items, review PASS", flush=True)
+            # Hold only the test profile's queue lock until a different project becomes active.
+            js("return new Promise(start=>{navigator.locks.request('nas-capture-upload-worker',"
+               "()=>new Promise(release=>{document.addEventListener('qa-drain',release,{once:true});start(true)}))})")
+            click("#saveSelection")
+            wait(lambda: "已加入上传队列" in text("#status"))
+            select("#targetProject", 1)
+            wait(lambda: picked(folder))
+            js("document.dispatchEvent(new Event('qa-drain'))")
+            wait(lambda: len(second()) == 2)
+            assert len(listing()) == 20
+            for row in second():
+                detail = req("GET", f"/api/assets/{row['id']}")
+                assert detail["folder_id"] == other_folder
+            print(b, "pending uploads keep original project and folder PASS", flush=True)
+            select("#kindFilter", "all")
+            assert js("return document.querySelectorAll('.receipt:not([hidden])').length") == 0
+            select("#targetProject", 1)
+            wait(lambda: picked(other_folder))
+            wait(lambda: js("return document.querySelectorAll('.receipt[data-state=saved]').length") == 2)
+            click("#selectNew")
+            assert js("return document.querySelector('.candidate.selected').dataset.url").endswith("?qa=other")
+            assert js("return document.querySelectorAll('.candidate.selected').length") == 1
+            screen("selection", "#batch")
+            click("#clearSelection")
+            select("#folder", empty)
+            wait(lambda: js("return document.querySelectorAll('.receipt:not([hidden])').length") == 0)
+            print(b, "same URL hints scoped to project and folder PASS", flush=True)
+            req("DELETE", f"/api/projects/{other}/folders/{empty}")
+            click("#refreshProject")
+            wait(lambda: picked("missing"))
+            assert "不可用" in text("#targetWarning")
+            screen("missing", "#nasSettings")
+            click(".candidate:first-child input")
+            click("#saveSelection")
+            wait(lambda: "不可用" in text("#status"))
+            assert len(second()) == 2
+            select("#folder", other_folder)
+            wait(lambda: js("return document.querySelector('#targetWarning').hidden"))
+            screen("projects", "#nasSettings")
+            print(b, "removed folder blocks upload until chosen again PASS", flush=True)
+
+            # Re-authorizing an existing project replaces its key without duplicating the project.
+            new_key = req("POST", f"/api/projects/{other}/capture-keys", json={})
+            click("#connectionSummary")
+            put("[name=token]", new_key.get("key") or new_key.get("token"))
+            click("#configuration button")
+            wait(lambda: "连接成功" in text("#status"))
+            assert picked(other_folder) and js("return document.querySelector('#targetProject').length") == 2
+            assert js("return document.querySelector('[name=token]').value") == ""
+            # Only the local profile is removed. No assets or server-side keys are deleted.
+            click("#connectionSummary")
+            if b == "chromium":
+                w.once("dialog", lambda dialog: dialog.accept())
+            click("#savedProjects li:first-child button")
+            if b == "firefox":
+                d.switch_to.alert.accept()
+            wait(lambda: "已移除" in text("#status"))
+            assert js("return document.querySelector('#targetProject').value") == ""
+            select("#targetProject", 0)
+            wait(lambda: picked(folder))
+            assert len(second()) == 2
+            print(b, "renew key, remove local connection, recover prior project PASS", flush=True)
+    server.shutdown()
+    server.server_close()

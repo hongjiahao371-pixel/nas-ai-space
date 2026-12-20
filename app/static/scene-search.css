@@ -1,0 +1,23 @@
+#view-search .large-search { max-width:none; margin-bottom:10px; }
+#view-search .visual-search-tools { justify-content:flex-start; gap:8px; margin-bottom:16px; }
+.search-strategy { display:inline-flex; align-items:center; gap:2px; padding:3px; background:var(--field); border:1px solid var(--line); border-radius:10px; }
+.search-strategy button, #visualProjectFilter {
+  font:inherit; font-size:var(--fs-sm); color:var(--text-soft); cursor:pointer;
+  border:0; background:transparent; padding:6px 12px; border-radius:7px;
+}
+.search-strategy button:hover { color:var(--text); background:var(--wash-2); }
+.search-strategy button[aria-pressed=true] { color:var(--accent-ink); background:var(--accent-soft); font-weight:650; }
+#visualProjectFilter { margin-left:auto; min-width:116px; max-width:min(280px, 100%); height:36px; border:1px solid var(--line); background:var(--field); }
+#visualProjectFilter:has(option:checked:not([value=""])) { border-color:var(--accent); color:var(--accent-ink); }
+#projectAssetSearch #searchProjectScene { color:var(--accent-ink); white-space:nowrap; padding-left:9px; border-left:1px solid var(--line); }
+#kindFilters button:disabled, #saveSmartAlbum:disabled, #searchRail .precision-toggle:has(input:disabled) { opacity:.5; cursor:default; }
+@media (max-width:720px) {
+  #view-search .visual-search-tools { gap:6px; }
+  #view-search .visual-search-tools > .secondary, .search-strategy button { font-size:12px; padding:6px 8px; min-height:30px; }
+  #visualProjectFilter { flex:1 1 130px; min-width:0; max-width:100%; margin-left:0; }
+}
+#minimumMatch { max-width:100%; padding:0 10px; height:36px; color:var(--text-soft); border:1px solid var(--line); border-radius:7px; background:var(--field); font:inherit; font-size:var(--fs-sm); }
+#minimumMatch:has(option:checked:not([value=""])) { border-color:var(--accent); color:var(--accent-ink); }
+@media (max-width:720px) {
+  #minimumMatch { max-width:44%; padding-inline:4px; }
+}

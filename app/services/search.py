@@ -746,12 +746,12 @@ class SearchService:
 
     def visual_results(self,hits,kind,limit,library_ids=None,exclude_id=None,*,reference=None):
         candidates = self.database.allowed_index_files([int(h.get('payload',{}).get('file_id',0)) for h in hits])
-        files=self._files_by_ids(candidates,'*')
+        files=self._files_by_ids(candidates,'id,name,kind,mime_type,size,mtime_ns,width,height,duration,relative_path,ai_caption,library_id,status,path')
         results=[];seen=set()
         enabled_libraries={row['id'] for row in self.database.fetchall('SELECT id FROM libraries WHERE enabled=1')}
         for hit in sorted(hits,key=lambda h:float(h['score']),reverse=True):
             payload=hit.get('payload') or {};file_id=int(payload.get('file_id') or 0);row=files.get(file_id)
-            if not row or file_id==exclude_id or file_id in seen or row['library_id'] not in enabled_libraries:continue
+            if not row or row['status']=='missing' or file_id==exclude_id or file_id in seen or row['library_id'] not in enabled_libraries:continue
             if library_ids is not None and row['library_id'] not in library_ids:continue
             if kind != "audio" and payload.get("source_label") == "视频音轨":
                 continue
@@ -783,11 +783,22 @@ class SearchService:
         kind: str = "",
         limit: int = 20,
         library_ids: list[int] | None = None,
+        file_ids: list[int] | None = None,
     ) -> dict[str, Any]:
         vector = None if self.database.ai_excluded(file_id) else self.vectors.representative_vector(file_id)
         if not vector:
             return {"file_id": file_id, "semantic": False, "total": 0, "results": []}
-        hits = self.vectors.search(vector, max(80, limit * 5), kind, library_ids)
+        window = max(80, limit * 5)
+        permitted = set(file_ids) if file_ids is not None else None
+        if file_ids is None:
+            hits = self.vectors.search(vector, window, kind, library_ids)
+        else:
+            hits = []
+            for start in range(0, len(file_ids), 2000):
+                hits.extend(self.vectors.search(vector, window, kind, library_ids, file_ids[start:start+2000]))
+                hits.sort(key=lambda hit: hit["score"], reverse=True)
+                del hits[window:]
+        enabled = {r["id"] for r in self.database.fetchall("SELECT id FROM libraries WHERE enabled=1")}
         # 候选一次批量取回（SELECT * 保持原有完整字段），替代逐条 get_file 的 N+1
         prefetched = self._files_by_ids(
             self.database.allowed_index_files([
@@ -805,7 +816,13 @@ class SearchService:
             if not candidate_id or candidate_id in seen:
                 continue
             row = prefetched.get(candidate_id)
-            if not row:
+            if not row or row["status"] == "missing" or row["library_id"] not in enabled:
+                continue
+            if permitted is not None and candidate_id not in permitted:
+                continue
+            if library_ids is not None and row["library_id"] not in library_ids:
+                continue
+            if kind and row["kind"] != kind:
                 continue
             seen.add(candidate_id)
             rows.append((row, max(0.0, min(1.0, float(hit.get("score") or 0))), payload))

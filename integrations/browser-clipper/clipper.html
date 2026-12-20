@@ -10,14 +10,21 @@
     <label>保存位置<select id="destination"><option value="local">这台电脑</option><option value="nas">NAS 项目</option></select></label>
     <p id="localHint" class="hint">保存到浏览器下载目录的 NAS AI Space 文件夹。</p>
     <div id="nasSettings" hidden>
+      <div id="projectPicker" hidden>
+        <label>目标项目<select id="targetProject"></select></label>
+        <button type="button" id="refreshProject">刷新文件夹</button>
+      </div>
+      <label id="folderLabel" hidden>目标文件夹<select id="folder"><option value="">项目根目录</option></select></label>
+      <p id="targetWarning" role="alert" hidden></p>
       <details id="connectionDetails"><summary id="connectionSummary">连接 NAS 项目</summary>
         <form id="configuration">
           <label>工作台地址<input name="endpoint" type="url" placeholder="http://nas.local:8766" required></label>
           <label>项目采集密钥<input name="token" type="password" autocomplete="off" required></label>
+          <small>项目密钥仅保存在此浏览器。再次连接同一项目会更新密钥。</small>
           <button type="submit">连接并验证</button>
         </form>
+        <ul id="savedProjects"></ul>
       </details>
-      <label>目标文件夹<select id="folder"><option value="">项目根目录</option></select></label>
       <details id="socialFiles">
         <summary>用原帖链接和本机文件入库</summary>
         <form id="socialImport">
@@ -76,7 +83,14 @@
       <button id="autoScroll" type="button">自动滚动收集</button>
       <button id="stop" type="button" hidden>停止</button>
     </div>
-    <div class="selection-toolbar"><span id="selectionCount"></span><button id="selectVisible" type="button">选择当前结果</button><button id="clearSelection" type="button">清空</button></div>
+    <div class="selection-toolbar">
+      <span id="selectionCount" aria-live="polite"></span>
+      <button id="selectVisible" type="button">选取当前结果</button>
+      <button id="selectNew" type="button" hidden>只选新网址</button>
+      <button id="reviewSelection" type="button" aria-pressed="false">查看已选</button>
+      <button id="clearSelection" type="button">清空</button>
+    </div>
+    <p class="hint" id="historyHint" hidden>按当前项目和文件夹对照本机队列及最近 100 条上传记录。只选新网址会替换全部勾选，网址相同的内容也可能已变化。</p>
     <div id="candidates" class="candidate-list"></div>
     <p class="hint">按住 Shift 可连续选择。滚动收集最多 30 屏、500 项，完成后恢复原来的位置。</p>
     <label id="promptOption" class="check" hidden><input name="include_prompt" type="checkbox">一并保存网页标示的提示词</label>

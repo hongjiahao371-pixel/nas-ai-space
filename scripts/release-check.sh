@@ -10,6 +10,7 @@ required=(
   scripts/nas-ai scripts/manage.py scripts/setup-web.py scripts/setup.html scripts/media_cache.py install.sh
   compose.backups.yml scripts/backup-location-copy.py
   app/static/source-setup.js app/static/source-setup.css
+  app/static/scene-search.css app/static/project-organizer.css app/static/guest-review.css app/static/file-navigation.css
   compose.media.yml docker/multimodal-runtime.Dockerfile docker/prepare-multimodal.py
 )
 for path in "${required[@]}"; do
@@ -75,9 +76,10 @@ style = re.search(r'/assets/styles\.css\?v=(\d+)', index)
 script = re.search(r'/assets/app\.js\?v=(\d+)', index)
 if not style or not script or style.group(1) != script.group(1):
     raise SystemExit("Frontend asset versions are missing or inconsistent")
-for asset in ("source-setup.js", "source-setup.css"):
+for asset in ("source-setup.js", "source-setup.css", "scene-search.css",
+              "project-organizer.css", "guest-review.css", "file-navigation.css"):
     if f'/assets/{asset}?v={script.group(1)}"' not in index:
-        raise SystemExit(f"Missing or mismatched source selection asset {asset}")
+        raise SystemExit(f"Missing or mismatched frontend asset {asset}")
 
 expected = {
     "models/face_detection_yunet_2023mar.onnx": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",

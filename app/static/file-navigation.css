@@ -1,0 +1,43 @@
+.file-viewer-heading { display: contents; }
+.file-modal-card:has(#fileNavigation:not([hidden])) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.file-modal-card:has(#fileNavigation:not([hidden])) .file-viewer-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.file-viewer-heading:has(#fileNavigation:not([hidden])) {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 8px 12px;
+  background: var(--modal-bg);
+  border-bottom: 1px solid var(--line-soft);
+}
+.file-viewer-heading:has(#fileNavigation:not([hidden])) .modal-close {
+  order: 1;
+  position: static;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+#fileNavigation {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  overflow: visible;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+#fileNavigation button { padding: 0 10px; min-height: 32px; }
+#fileNavigation button:disabled { opacity: .45; cursor: default; }
+#filePosition { text-align: center; min-width: 55px; font-variant-numeric: tabular-nums; }
+@media (max-width: 540px) {
+  #fileNavigation { gap: 4px; }
+  #fileNavigation button { padding: 0 7px; min-height: 36px; }
+  .file-viewer-heading:has(#fileNavigation:not([hidden])) { padding: 6px 8px; }
+}
