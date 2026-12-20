@@ -7,12 +7,12 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=148">
-  <link rel="stylesheet" href="/assets/scene-search.css?v=148">
-  <link rel="stylesheet" href="/assets/source-setup.css?v=148">
-  <link rel="stylesheet" href="/assets/guest-review.css?v=148">
-  <link rel="stylesheet" href="/assets/file-navigation.css?v=148">
-  <link rel="stylesheet" href="/assets/project-organizer.css?v=148">
+  <link rel="stylesheet" href="/assets/styles.css?v=149">
+  <link rel="stylesheet" href="/assets/scene-search.css?v=149">
+  <link rel="stylesheet" href="/assets/source-setup.css?v=149">
+  <link rel="stylesheet" href="/assets/guest-review.css?v=149">
+  <link rel="stylesheet" href="/assets/file-navigation.css?v=149">
+  <link rel="stylesheet" href="/assets/project-organizer.css?v=149">
 </head>
 <body>
   <div class="app-shell">
@@ -448,13 +448,13 @@
 
         <!-- 阶段三（布局重构）：搜索视图改为三栏工作台（筛选轨 / 结果区+工具栏 / 检查器） -->
         <section class="view workbench-view" id="view-search">
-          <form class="large-search" data-search-form><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input name="q" id="mainSearchInput" placeholder="输入自然语言，例如“去年在海边拍的日落”…" autocomplete="off"><button>搜索</button></form>
+          <form class="large-search" data-search-form><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input name="q" id="mainSearchInput" title="支持粘贴或拖入一张参考图片" placeholder="输入自然语言，例如“去年在海边拍的日落”…" autocomplete="off"><button>搜索</button></form>
           <div class="visual-search-tools">
             <div class="search-strategy" role="group" aria-label="搜索方式">
               <button id="searchMixed" type="button" aria-pressed="true">综合搜索</button>
               <button id="searchScene" type="button" aria-pressed="false" title="按描述匹配图片、视频帧和文档页面">AI 搜画面</button>
             </div>
-            <button class="secondary" id="openImageSearch">以图搜图 / 框选局部</button>
+            <button class="secondary" id="openImageSearch" title="也可以将图片粘贴或拖到搜索框，确认后再检索">以图搜图 / 框选局部</button>
             <button class="secondary" id="clearVisualSearch" hidden>退出参考搜索</button>
             <select id="minimumMatch" aria-label="最低相似度" title="按相似度分数筛选，分数不代表准确率" hidden>
               <option value="">不限相似度</option>
@@ -463,6 +463,7 @@
               <option value="0.9">相似度 ≥ 90%</option>
             </select>
             <select id="visualProjectFilter" aria-label="按项目当前版本筛选" title="只搜索所选项目的当前版本"><option value="">不限项目</option></select>
+            <button type="button" id="clearProjectRules" class="secondary" hidden>取消项目筛选</button>
             <button type="button" id="returnToSearchProject" class="secondary" hidden>返回项目</button>
           </div>
           <div class="workbench" id="searchWorkbench">
@@ -485,6 +486,7 @@
                 <label>事件<select id="searchEvent"><option value="">全部事件</option></select></label>
                 <label>标签<select id="searchTag"><option value="">全部标签</option></select></label>
                 <label class="check-row filter-check"><input id="searchFavorite" type="checkbox"><span>仅收藏</span></label>
+                <details class="media-criteria" id="searchCriteria"><summary>媒体筛选</summary></details>
               </div>
               <div class="rail-block rail-actions">
                 <label class="precision-toggle"><input id="precisionSearch" type="checkbox" checked><span>精准重排</span></label>
@@ -539,6 +541,7 @@
                 <label>索引状态<select id="libraryStatus"><option value="">全部状态</option><option value="ready">完整</option><option value="partial">部分完成</option><option value="pending">待处理</option><option value="error">失败</option></select></label>
                 <label>标签<select id="libraryTag"><option value="">全部标签</option></select></label>
                 <label class="check-row filter-check personal-only"><input id="libraryFavorite" type="checkbox"><span>仅收藏</span></label>
+                <details class="media-criteria" id="libraryCriteria"><summary>媒体筛选</summary></details>
               </div>
               <div class="rail-block rail-actions">
               </div>
@@ -1297,7 +1300,7 @@
   <div class="modal" role="dialog" aria-modal="true" id="fileModal"><div class="modal-card file-modal-card">
     <div class="file-viewer-heading">
       <button class="modal-close" data-close aria-label="关闭">×</button>
-      <nav id="fileNavigation" aria-label="浏览已加载的文件" hidden>
+      <nav id="fileNavigation" aria-label="连续浏览文件" hidden>
         <button type="button" id="previousFile" class="secondary" title="上一项（←）" aria-keyshortcuts="ArrowLeft">‹ 上一项</button>
         <span id="filePosition" aria-live="polite" aria-atomic="true"></span>
         <button type="button" id="nextFile" class="secondary" title="下一项（→）" aria-keyshortcuts="ArrowRight">下一项 ›</button>
@@ -1369,7 +1372,7 @@
     <p>工具只生成新文件。请在支持 JSX 的 Premiere 环境中核对脚本并确认关联，保存前检查结果。旧代理仍可手动关联。</p><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
   <script type="module" src="/assets/audio-waveform.js?v=1"></script>
-  <script src="/assets/source-setup.js?v=148"></script>
-  <script src="/assets/app.js?v=148"></script>
+  <script src="/assets/source-setup.js?v=149"></script>
+  <script src="/assets/app.js?v=149"></script>
 </body>
 </html>

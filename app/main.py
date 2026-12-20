@@ -76,7 +76,7 @@ from app.services.watermark_delivery import watermark_progress
 from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
 from app.services.cloud_inventory import delete_idle_object, list_cloud_objects
 from app.services.project_colors import coverage as project_color_coverage
-from app.services.project_file_filters import ProjectFileFilters
+from app.services.project_file_filters import ProjectFileFilters, MediaCriteria
 from app.services.project_tags import TagConflict, list_project_tags, manage_project_tag
 from app.services.workspaces import share_expiry_utc, share_expires_in_ms, share_is_active
 from app.services.workspaces import COMMENT_ROLES, EDIT_ROLES, MANAGE_ROLES, WorkspaceService, normalize_project_tags, shared_versions as _shared_versions
@@ -354,6 +354,18 @@ class AssetBatchUpdate(BaseModel):
     folder_id: Optional[int] = Field(default=None, gt=0)
 
 
+class SearchMediaCriteria(MediaCriteria):
+    project_rules: str = Field(default="", max_length=4000)
+
+
+class ProjectSearchRules(ProjectFileFilters):
+    model_config = {"extra": "forbid"}
+    folder_id: int | None = Field(default=None, gt=0, lt=2**63)
+    status: str = Field(default="", max_length=40)
+    min_rating: int | None = Field(default=None, ge=1, le=5)
+    tags: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=12)
+
+
 class SmartFolderRules(ProjectFileFilters):
     folder_id: Optional[int] = Field(default=None, gt=0)
     query: str = Field(default="", max_length=250)
@@ -512,6 +524,8 @@ class FolderShareCreate(ShareCreate):
 
 
 class PublicShareAccess(BaseModel):
+    pick: Literal["", "unrated", "rated", "4", "5"] = ""
+    loaded_ids: list[Annotated[int, Field(gt=0, lt=2**63)]] = Field(default_factory=list, max_length=20000)
     reviewer_key: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
     access_code: str = Field(default="", max_length=120)
     limit: int = Field(default=200, ge=1, le=200)
@@ -2419,7 +2433,8 @@ def _minimum_match(value):
 
 
 def _visual_page(principal, scope, libraries, project_id, kind, limit, offset, *,
-                 reference=None, scene=None, exclude_id=None, similar=False, min_score=0):
+                 reference=None, scene=None, exclude_id=None, similar=False, min_score=0,
+                 source_file=None, source_page=None):
     """Apply the same scope to description, reference image and similar searches."""
     size = offset + limit + 1
     ids = _visual_candidates(scope, libraries)
@@ -2428,7 +2443,18 @@ def _visual_page(principal, scope, libraries, project_id, kind, limit, offset, *
         result = state.search.similar(exclude_id, vector_kind, size, libraries, file_ids=ids)
     else:
         model = state.search.multimodal
-        if scene is not None:
+        vector = None
+        if source_file is not None:
+            try:
+                path = model.source_path(source_file)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise HTTPException(409, "参考素材已变化或不可读，请检查来源并重新扫描") from exc
+            vector = model.indexed_reference(source_file, source_page)
+            if vector is None:
+                reference = page_thumbnail(settings, source_file, source_page) if source_page else path
+        if vector is not None:
+            hits = model.visual_hits(vector, max(80, size * 3), vector_kind, libraries, ids)
+        elif scene is not None:
             hits = model.scene_search(scene, max(80, size * 3), vector_kind, libraries, ids)
         else:
             hits = model.image_search(MultimodalService.image_input(reference),
@@ -2438,7 +2464,12 @@ def _visual_page(principal, scope, libraries, project_id, kind, limit, offset, *
         _search_project(project_id, principal)
         ids = _visual_candidates(scope, libraries)
     if exclude_id is not None:
-        _visible_file(exclude_id, principal)
+        current = _visible_file(exclude_id, principal)
+        if current["status"] == "missing" or not _visible_library(current["library_id"], principal)["enabled"]:
+            raise HTTPException(409, "参考素材已失效，请刷新后重试")
+        if source_file is not None and any(current.get(k) != source_file.get(k)
+                                           for k in ("path", "library_id", "mtime_ns", "size", "kind")):
+            raise HTTPException(409, "素材已更改，请刷新后重试")
         if state.database.ai_excluded(exclude_id):
             raise HTTPException(409, "该素材已从 AI 索引和搜索中排除")
     permitted = set(ids) if ids is not None else None
@@ -2479,6 +2510,7 @@ async def search_image(
     min_score: Annotated[float, Query(ge=0, le=1)] = 0,
     project_id: int | None = None, date_from: str = "", date_to: str = "", person_id: int | None = None, place_id: int | None = None,
     event_id: int | None = None, favorite: bool = False, tag: str = "",
+    media: Annotated[SearchMediaCriteria, Depends()] = None,
 ):
     if kind not in {'','image','video','audio','visual','document'}:raise HTTPException(400,'检索类型无效')
     if not 0<=left<right<=1 or not 0<=top<bottom<=1:raise HTTPException(400,'框选范围无效')
@@ -2488,7 +2520,7 @@ async def search_image(
     if not state.search.multimodal.enabled:raise HTTPException(409,'素材语义模型尚未启用')
     scope = _search_filter_sql(
         principal, None, date_from, date_to, person_id, place_id, event_id, favorite, tag,
-        library_scope_downstream=True, project_id=project_id,
+        library_scope_downstream=True, project_id=project_id, media=media,
     )
 
     def retrieve(target):
@@ -2527,8 +2559,11 @@ def visual_similar(
     project_id: int | None = None, library_id: int | None = None, kind: str = "",
     date_from: str = "", date_to: str = "", person_id: int | None = None, place_id: int | None = None,
     event_id: int | None = None, favorite: bool = False, tag: str = "",
+    media: Annotated[SearchMediaCriteria, Depends()] = None,
 ):
     file = _visible_file(file_id, principal)
+    if file["status"] == "missing" or not _visible_library(file["library_id"], principal)["enabled"]:
+        raise HTTPException(409, "参考素材已失效，请刷新后重试")
     if kind not in {"", "visual", "image", "video", "document", "audio"}:
         raise HTTPException(400, "检索类型无效")
     if state.database.ai_excluded(file_id):
@@ -2536,14 +2571,13 @@ def visual_similar(
     if page is not None and not supports_pages(file):
         raise HTTPException(400, "当前文件不支持按页检索")
     scope = _search_filter_sql(principal, library_id, date_from, date_to, person_id, place_id,
-                               event_id, favorite, tag, library_scope_downstream=True, project_id=project_id)
+                               event_id, favorite, tag, library_scope_downstream=True, project_id=project_id, media=media)
     args = (principal, scope, _library_ids(principal), project_id, kind, limit, offset)
     if page and (not state.search.multimodal.enabled or kind == "audio"):
         raise HTTPException(409, "按页检索需要启用素材语义模型并选择画面类型")
     if state.search.multimodal.enabled and (file["kind"] == "image" or page) and kind != "audio":
         try:
-            path = page_thumbnail(settings, file, page) if page else state.search.multimodal.source_path(file)
-            return _visual_page(*args, reference=path, exclude_id=file_id, min_score=min_score)
+            return _visual_page(*args, source_file=file, source_page=page, exclude_id=file_id, min_score=min_score)
         except (httpx.HTTPError, ValueError, OSError, RuntimeError) as exc:
             if page:
                 raise HTTPException(409, "无法读取该页画面，请重新打开预览") from exc
@@ -5103,6 +5137,14 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
     protected = bool(share["options"].get("file_watermark"))
     limit = min(24, payload.limit) if protected else payload.limit
     scope = state.workspaces.share_asset_filters(share)
+    personal = bool(payload.reviewer_key and "rating" in share["options"].get("editable_fields", []))
+    if payload.pick and (not personal or payload.asset_id is not None):
+        raise HTTPException(403, "当前链接未启用个人选片")
+    if payload.loaded_ids and not payload.pick:
+        raise HTTPException(400, "仅选片筛选支持跳过已加载素材")
+    if personal and payload.asset_id is None:
+        scope.update(reviewer_vote=(share["id"], _reviewer(share, payload.reviewer_key)),
+                     pick=payload.pick, loaded_ids=payload.loaded_ids)
     offset = payload.offset
     if payload.asset_id is not None:
         if not state.workspaces.share_allows_asset(share, payload.asset_id):
@@ -5176,6 +5218,7 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
         },
         "assets": assets,
         "pagination": {
+            **({"pick_counts": page.get("pick_counts", [0] * 6)} if personal and payload.asset_id is None else {}),
             "total": total,
             "limit": limit,
             "offset": offset,
@@ -5905,9 +5948,15 @@ def list_files(
     sort: str = "newest",
     limit: int = Query(default=60, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    media: Annotated[MediaCriteria, Depends()] = None,
 ) -> dict[str, Any]:
     clauses: list[str] = []
     params: list[Any] = []
+    if media:
+        try:
+            media.apply(clauses, params)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if kind:
         clauses.append("kind = ?")
         params.append(kind)
@@ -5958,9 +6007,9 @@ def list_files(
         "largest": "size DESC, id",
         "name": "name COLLATE NOCASE, id",
     }.get(sort, f"{time_value} DESC, id DESC")
-    total = state.database.fetchone(f"SELECT COUNT(*) AS count FROM files{where}", params) or {"count": 0}
+    total = state.database.fetchone(f"SELECT COUNT(*) AS count FROM files f{where}", params) or {"count": 0}
     rows = state.database.fetchall(
-        f"SELECT * FROM files{where} ORDER BY {order} LIMIT ? OFFSET ?",
+        f"SELECT * FROM files f{where} ORDER BY {order} LIMIT ? OFFSET ?",
         [*params, limit, offset],
     )
     items = [_public_file(row) for row in rows]
@@ -6625,6 +6674,29 @@ def list_smart_albums(principal: Auth) -> list[dict[str, Any]]:
     return state.database.list_smart_albums(_personal_user_id(principal))
 
 
+def _album_criteria(filters, principal, kind):
+    try:
+        media = SearchMediaCriteria.model_validate(filters)
+        media.apply([], [])
+    except ValueError as exc:
+        raise HTTPException(400, "请检查格式、方向、分辨率、时长和大小筛选") from exc
+    _project_rule_sql(filters.get("project_id"), media.project_rules)
+    source = filters.get("source_id")
+    page = filters.get("source_page")
+    if source is not None or page is not None:
+        if (type(source) is not int or not 0 < source < 2**63 or filters.get("scene") or
+                kind not in ("", "image", "video", "audio", "document")):
+            raise HTTPException(400, "相似素材条件无效")
+        row = _visible_file(source, principal)
+        if (row["status"] == "missing" or not _visible_library(row["library_id"], principal)["enabled"]
+                or state.database.ai_excluded(source)):
+            raise HTTPException(409, "参考素材不可用于检索")
+        if page is not None and (type(page) is not int or not 1 <= page <= PAGE_LIMIT or
+                                 not supports_pages(row) or kind == "audio"):
+            raise HTTPException(400, "参考页无效")
+    return media
+
+
 @app.post("/api/smart-albums", status_code=201)
 def create_smart_album(payload: SmartAlbumCreate, principal: Auth) -> dict[str, Any]:
     if payload.kind not in INDEX_KINDS:
@@ -6633,6 +6705,7 @@ def create_smart_album(payload: SmartAlbumCreate, principal: Auth) -> dict[str, 
         raise HTTPException(status_code=400, detail="智能相册需要保存一个搜索条件")
     _search_project(payload.filters.get("project_id"), principal)
     _minimum_match(payload.filters.get("min_score", 0))
+    _album_criteria(payload.filters, principal, payload.kind)
     if payload.filters.get("scene") and payload.kind not in ("", "image", "video", "document"):
         raise HTTPException(400, "画面检索仅支持图片、视频和文档")
     return state.database.create_smart_album(
@@ -6655,14 +6728,19 @@ def smart_album_items(
     if not album:
         raise HTTPException(status_code=404, detail="智能相册不存在")
     filters = album.get("filters") or {}
-    result = search(
-        principal=principal, q=str(album["query"]), kind=str(album["kind"]), precise=False,
+    common = dict(
+        principal=principal, kind=str(album["kind"]), media=_album_criteria(filters, principal, album["kind"]),
         limit=limit, offset=offset, library_id=filters.get("library_id"), project_id=filters.get("project_id"),
         date_from=str(filters.get("date_from") or ""), date_to=str(filters.get("date_to") or ""),
         person_id=filters.get("person_id"), place_id=filters.get("place_id"), event_id=filters.get("event_id"),
         favorite=bool(filters.get("favorite")), tag=str(filters.get("tag") or ""),
-        scene=bool(filters.get("scene")), min_score=_minimum_match(filters.get("min_score", 0)),
+        min_score=_minimum_match(filters.get("min_score", 0)),
     )
+    if filters.get("source_id") is not None:
+        result = visual_similar(file_id=filters["source_id"], page=filters.get("source_page"),
+                                **{**common, "kind": album["kind"] or "visual"})
+    else:
+        result = search(q=str(album["query"]), precise=False, scene=bool(filters.get("scene")), **common)
     result["album"] = album
     return result
 
@@ -6862,6 +6940,34 @@ def file_thumbnail(file_id: int, principal: Auth, page: int | None = Query(None,
     return FileResponse(destination, media_type="image/jpeg")
 
 
+def _project_rule_sql(project_id: int | None, raw: str) -> tuple[list[str], list[Any]]:
+    """Apply project-only criteria to one current asset, even when several use the same source."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if not raw:
+        return clauses, params
+    if not project_id:
+        raise HTTPException(400, "请先选择对应的项目，或清除项目筛选")
+    try:
+        rules = ProjectSearchRules.model_validate_json(raw).normalized()
+        if rules.creator_id is not None and rules.creator_id >= 2**63:
+            raise ValueError("创建人无效")
+        if rules.min_rating is not None and rules.max_rating is not None and rules.min_rating > rules.max_rating:
+            raise ValueError("最低评级不能高于最高评级")
+        rules.apply(clauses, params, external_comments_only=False)
+        for field, op, value in (("folder_id", "=", rules.folder_id), ("status", "=", rules.status),
+                                 ("rating", ">=", rules.min_rating)):
+            if value:
+                clauses.append(f"a.{field} {op} ?")
+                params.append(value)
+        for key in normalize_project_tags(rules.tags):
+            clauses.append("EXISTS (SELECT 1 FROM project_asset_tags t WHERE t.asset_id=a.id AND t.tag_key=?)")
+            params.append(key)
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(400, "项目筛选无效，请返回项目调整筛选条件") from exc
+    return clauses, params
+
+
 def _search_filter_sql(
     principal: dict[str, Any],
     library_id: int | None = None,
@@ -6874,17 +6980,26 @@ def _search_filter_sql(
     tag: str = "",
     library_scope_downstream: bool = False,
     project_id: int | None = None,
+    media: SearchMediaCriteria | None = None,
 ) -> tuple[str, list[Any]] | None:
     # 过滤条件以 SQL 片段（作用于 files 别名 f）返回，由搜索侧下推为 JOIN/子查询，
     # 不再物化全量 id 拼巨型 IN 列表。
     clauses: list[str] = []
     params: list[Any] = []
+    if media:
+        try:
+            media.apply(clauses, params)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    project_terms, project_params = _project_rule_sql(project_id, media.project_rules if media else "")
     if project_id is not None:
         _search_project(project_id, principal)
-        clauses.append("""f.id IN (SELECT v.file_id FROM assets a JOIN asset_versions v
-                         ON v.id=a.cover_version_id AND v.asset_id=a.id
-                         WHERE a.project_id=? AND v.archived_at IS NULL)""")
-        params.append(project_id)
+        criteria = "".join(f" AND ({term})" for term in project_terms)
+        clauses.append(f"""f.id IN (SELECT av.file_id FROM assets a JOIN asset_versions av
+                         ON av.id=a.cover_version_id AND av.asset_id=a.id
+                         JOIN files f ON f.id=av.file_id
+                         WHERE a.project_id=? AND av.archived_at IS NULL{criteria})""")
+        params.extend([project_id, *project_params])
     allowed = _library_ids(principal)
     if library_id is not None:
         _visible_library(library_id, principal)
@@ -7008,6 +7123,7 @@ def search(
     project_id: int | None = None,
     scene: bool = False,
     min_score: Annotated[float, Query(ge=0, le=1)] = 0,
+    media: Annotated[SearchMediaCriteria, Depends()] = None,
 ) -> dict[str, Any]:
     effective_query = q.strip()
     inferred_from = inferred_to = ""
@@ -7016,7 +7132,7 @@ def search(
         date_from, date_to = inferred_from, inferred_to
     filter_sql = _search_filter_sql(
         principal, library_id, date_from, date_to, person_id, place_id, event_id, favorite, tag,
-        library_scope_downstream=True, project_id=project_id,
+        library_scope_downstream=True, project_id=project_id, media=media,
     )
     libraries = _library_ids(principal)
     if scene:

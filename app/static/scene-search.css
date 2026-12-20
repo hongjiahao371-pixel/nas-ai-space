@@ -21,3 +21,17 @@
 @media (max-width:720px) {
   #minimumMatch { max-width:44%; padding-inline:4px; }
 }
+
+.media-criteria { min-width:0; margin-top:6px; border-top:1px solid var(--line); padding-top:8px; }
+.media-criteria summary { color:var(--text-soft); font-size:var(--fs-sm); cursor:pointer; padding:5px 0; }
+.media-criteria[open] summary { color:var(--accent-ink); }
+.media-criteria label, .media-criteria fieldset { display:block; margin:8px 0; padding:0; border:0; min-width:0; font-size:var(--fs-xs); color:var(--muted); }
+.media-criteria legend { padding:0; margin-bottom:5px; }
+.media-criteria fieldset div { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:4px; align-items:center; }
+.media-criteria fieldset input { min-width:0; width:100%; padding:5px; }
+.media-criteria button { width:100%; }
+
+.media-criteria label input { display:block; margin-top:5px; width:100%; }
+[data-search-form].reference-over { outline:2px dashed var(--accent); outline-offset:3px; }
+img[data-thumbnail]:not([src]) { visibility:hidden; }
+.result-thumb:has(.thumbnail-error:not([src]))::before { content:"暂无预览"; font-size:var(--fs-sm); color:var(--muted); }

@@ -316,6 +316,87 @@ class ApiImprovementsTests(unittest.TestCase):
   self.assertEqual(get('&scene=true').status_code,409)
   self.assertEqual(get('&semantic=false&precise=false').status_code,409)
 
+ def test_indexed_similarity_skips_pixels_and_rechecks_metadata(self):
+  model=self.main.state.search.multimodal
+  source,other=self.files
+  url=f"/api/files/{source['id']}/visual-similar"
+  def get(**params):
+   return self.client.get(url,headers=self.headers,params=params)
+  with patch.object(model,'indexed_reference',return_value=[1.0]),patch.object(model,'embed') as embed,patch.object(
+      model,'visual_hits',return_value=[self.hit(source),self.hit(other)]) as hits,patch.object(type(model),'image_input') as pixels:
+   self.assertEqual([r['id'] for r in get(file_extensions='.JPG').json()['results']],[other['id']])
+   self.assertFalse(get(file_extensions='png').json()['results'])
+   pixels.assert_not_called()
+   embed.assert_not_called()
+   def removed(*args):
+    self.db.execute("UPDATE files SET status='missing' WHERE id=?",(source['id'],))
+    return [self.hit(other)]
+   hits.side_effect=removed
+   self.assertEqual(get().status_code,409)
+   self.assertEqual(get().status_code,409)
+
+ def test_missing_reference_never_uses_an_old_index(self):
+  source=self.files[0]
+  with patch.object(self.main.state.search.multimodal,'indexed_reference') as reuse:
+   self.db.execute("UPDATE libraries SET enabled=0 WHERE id=?",(source['library_id'],))
+   result=self.client.get(f"/api/files/{source['id']}/visual-similar",headers=self.headers)
+   self.assertEqual(result.status_code,409)
+   self.db.execute("UPDATE libraries SET enabled=1 WHERE id=?",(source['library_id'],))
+   Path(source["path"]).unlink()
+   result=self.client.get(f"/api/files/{source['id']}/visual-similar",headers=self.headers)
+   self.assertEqual(result.status_code,409)
+   reuse.assert_not_called()
+
+ def test_media_filters_apply_to_library_and_search(self):
+  first,second=self.files
+  self.db.execute('UPDATE files SET width=2560,height=1440 WHERE id=?',(first['id'],))
+  self.db.execute("UPDATE files SET width=1080,height=1920,kind='video',duration=12.5 WHERE id=?",(second['id'],))
+  for path,key in [('/api/files','items'),('/api/search?q=IMG&semantic=false&precise=false','results')]:
+   def get(**params):
+    from urllib.parse import urlencode
+    return self.client.get(path+('&' if '?' in path else '?')+urlencode(params),headers=self.headers)
+   def ids(**params):return [row['id'] for row in get(**params).json()[key]]
+   self.assertEqual(ids(orientation='landscape',min_short_edge=1440,file_extensions='.JPG，png'),[first['id']])
+   self.assertEqual(ids(orientation='portrait',min_duration=12.5,max_duration=12.5),[second['id']])
+   self.assertFalse(ids(max_size_mib=0))
+   self.assertFalse(ids(min_size_mib=1))
+   self.assertFalse(ids(max_duration=10))
+   self.assertFalse(ids(orientation='square'))
+   for bad in [dict(min_size_mib=2,max_size_mib=1),dict(file_extensions='*'),dict(orientation='invalid')]:
+    self.assertEqual(get(**bad).status_code,400)
+
+ def test_project_rules_constrain_one_current_asset_for_search_and_similarity(self):
+  first,second=self.files
+  ws=self.main.state.workspaces
+  pid=ws.create_project('初选','','#123456',None)['id']
+  folder=ws.create_folder(pid,"入围",None)['id']
+  a=ws.create_asset(pid,first,folder,'A',None)
+  b=ws.create_asset(pid,second,None,'B',None)
+  # Same file in another folder with no rating must not satisfy a mixed rule.
+  ws.create_asset(pid,first,None,'A2',None)
+  ws.batch_update_assets(pid,[a["id"]],None,['红色','图片'],rating=5)
+  ws.batch_update_assets(pid,[b["id"]],None,['图片'],rating=3)
+  rules=dict(folder_id=folder,min_rating=5,tags=['红色','图片'])
+  def query(project=pid,**filters):
+   params=dict(q='IMG',semantic=False,precise=False,project_rules=json.dumps(filters))
+   if project:params['project_id']=project
+   return self.client.get('/api/search',params=params,headers=self.headers)
+  self.assertEqual([r["id"] for r in query(**rules).json()["results"]],[first["id"]])
+  self.assertEqual(query(None,**rules).status_code,400)
+  self.assertEqual(query(folder_id=2**80).status_code,400)
+  self.assertEqual(query(unknown='tag').status_code,400)
+  self.assertEqual(query(min_rating=5,max_rating=2).status_code,400)
+  self.assertFalse(query(folder_id=folder,max_rating=3).json()['results'])
+  self.assertFalse(query(tags=['不存在']).json()['results'])
+  with patch.object(self.main.state.search.multimodal,'indexed_reference',return_value=[1.0]),patch.object(
+    self.main.state.search.multimodal,'visual_hits',return_value=[self.hit(first),self.hit(second)]):
+   def similar():
+    return self.client.get(f"/api/files/{second['id']}/visual-similar",params={
+      'project_id':pid,'project_rules':json.dumps(rules)},headers=self.headers)
+   self.assertEqual([r['id'] for r in similar().json()['results']],[first['id']])
+   ws.batch_update_assets(pid,[a['id']],None,[],rating=2)
+   self.assertFalse(similar().json()['results'])
+
  def test_similarity_fallback_filters_without_leaking_other_projects(self):
   state=self.main.state
   source,other=self.files

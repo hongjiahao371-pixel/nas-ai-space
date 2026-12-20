@@ -544,6 +544,35 @@ class MultimodalTests(unittest.TestCase):
             service.index_file(self.file)
         service.embed.assert_not_called()
 
+    def test_indexed_reference_verifies_source_model_page_and_vector(self):
+        media = MultimodalService(self.cfg)
+        media._http = Mock()
+        media.vectors._ensure_collection = Mock()
+        vector = validate_embedding([1.] * DIMENSION)
+        media.embed = Mock(return_value=vector)
+        self.assertIsNone(media.indexed_reference(self.file))
+        media.index_file(self.file)
+        point = media._http.put.call_args.kwargs["json"]["points"][0]
+        response = media._http.post.return_value.json
+        response.return_value = {"result": [point]}
+        self.assertAlmostEqual(media.indexed_reference(self.file)[0], vector[0])
+        self.assertEqual(media._http.post.call_args.kwargs["json"]["ids"], [point["id"]])
+        self.assertIsNone(media.indexed_reference(self.file, 1))
+        self.assertIsNone(media.indexed_reference({**self.file, "mtime_ns": 1}))
+        for key in ("file_id", "library_id", "signature", "mtime_ns", "size", "model_revision", "kind", "page_number"):
+            response.return_value = {"result": [{**point, "payload": {**point["payload"], key: -1}}]}
+            self.assertIsNone(media.indexed_reference(self.file), key)
+        for broken in ([], [0.] * DIMENSION, [float("nan")] * DIMENSION, [1e300] * DIMENSION):
+            response.return_value = {"result": [{**point, "vector": broken}]}
+            self.assertIsNone(media.indexed_reference(self.file))
+        response.return_value = {"result": []}
+        self.assertIsNone(media.indexed_reference(self.file))
+        response.return_value = {"result": [point]}
+        with media._state() as db:
+            db.execute("UPDATE media_index SET status='pending'")
+        self.assertIsNone(media.indexed_reference(self.file))
+        media.embed.assert_called_once()
+
     def test_optional_video_audio_failure_publishes_visual_points_with_warning(self):
         service = MultimodalService(self.cfg)
         video = {**self.file, 'kind':'video'}

@@ -110,9 +110,13 @@ def verify(client, base, library, options):
             progress = mobile.locator("#publicPickProgress")
             expect(progress).to_contain_text("已加载 1/2")
             mobile.locator("#publicPickFilter").select_option("5")
-            expect(progress).to_contain_text("可加载更多")
+            expect(progress).to_contain_text("没有符合筛选的素材")
+            expect(mobile.locator("#publicLoadMore")).to_be_hidden()
+            mobile.locator("#publicPickFilter").select_option("all")
             mobile.locator("#publicLoadMore").click()
+            expect(mobile.locator("[data-public-asset]")).to_have_count(2)
             expect(progress).to_contain_text("已评 0/2")
+            mobile.locator("#publicPickFilter").select_option("5")
             expect(mobile.locator("[data-public-asset]:visible")).to_have_count(0)
             mobile.locator("#publicPickFilter").select_option("unrated")
             item.locator('[data-public-rate="5"]').click()
@@ -121,6 +125,42 @@ def verify(client, base, library, options):
             expect(mobile.locator("[data-public-asset]:visible")).to_have_count(1)
             mobile.locator("#publicPickFilter").select_option("5")
             expect(item).to_be_visible()
+            separate = api("POST", "/api/projects", name="翻页 " + engine)["id"]
+            for title in ("A", "B"):
+                api("POST", f"/api/projects/{separate}/assets", file_id=fid, title=title)
+            across = api("POST", f"/api/projects/{separate}/shares", name="翻页", sort="name",
+                         visible_fields=["rating"], editable_fields=["rating"])
+            endpoint = "/api/public/shares/" + across["token"]
+            mobile.route("**" + endpoint, lambda route:
+                         route.continue_(post_data=json.dumps({**route.request.post_data_json, "limit": 1})))
+            mobile.goto(base + across["url"])
+            expect(progress).to_contain_text("已加载 1/2")
+            loaded = mobile.locator("[data-public-asset]")
+            rate(loaded.first, 4)
+            expect(progress).to_contain_text("已评 1/2")
+            mobile.locator("#publicNextPick").click()
+            expect(loaded).to_have_count(2)
+            expect(loaded.last.locator('[data-public-rate="1"]')).to_be_focused()
+            rate(loaded.last, 5)
+            expect(progress).to_contain_text("已评 2/2")
+            mobile.reload()
+            expect(progress).to_contain_text("已加载 1/2 · 已评 2/2")
+            expect(mobile.locator("#publicNextPick")).to_be_disabled()
+            mobile.locator("#publicPickFilter").select_option("5")
+            expect(loaded).to_have_count(2)
+            expect(loaded.last).to_be_visible()
+            expect(loaded.first).to_be_hidden()
+            other_key = secrets.token_hex(32)
+            fresh = api("POST", endpoint, reviewer_key=other_key, pick="rated")
+            assert not fresh["assets"] and fresh["pagination"]["pick_counts"] == [2, 0, 0, 0, 0, 0]
+            assert client.post(endpoint, json={"pick": "rated"}).status_code == 403
+            assert client.post("/api/public/shares/" + readonly["token"],
+                               json={"reviewer_key": other_key, "pick": "unrated"}).status_code == 403
+            mobile.locator("#publicPickFilter").select_option("all")
+            rate(loaded.first, 0)
+            rate(loaded.last, 0)
+            expect(progress).to_contain_text("已评 0/2")
+            print(engine, "PASS whole-share progress, cross-page next and five-star picks, voter privacy")
             folder = api("POST", f"/api/projects/{pid}/smart-folders", name="精选 " + engine, filters={"min_rating": 4})
             live = link(smart_folder_id=folder["id"], visible_fields=["rating"], editable_fields=["rating"])
             mobile.goto(base + live["url"])

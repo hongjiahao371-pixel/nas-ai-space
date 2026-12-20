@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import fcntl
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 import base64
 import hashlib
@@ -35,6 +35,10 @@ MODEL_REVISION = "embeddinggemma2-q8-v1"
 DIMENSION = 768
 
 
+def media_point_id(file_id: int, signature: str, index: int) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"nas-ai:{file_id}:{signature}:{index}"))
+
+
 def validate_embedding(value: Any) -> list[float]:
     if not isinstance(value, list) or len(value) != DIMENSION:
         raise ValueError("多模态向量必须为 768 维")
@@ -42,7 +46,7 @@ def validate_embedding(value: Any) -> list[float]:
     if not all(math.isfinite(x) for x in vector):
         raise ValueError("多模态向量包含非有限值")
     norm = math.sqrt(sum(x * x for x in vector))
-    if norm < 1e-9:
+    if not math.isfinite(norm) or norm < 1e-9:
         raise ValueError("多模态向量为空")
     return [x / norm for x in vector]
 
@@ -241,6 +245,41 @@ class MultimodalService:
         except (httpx.HTTPError,ValueError,KeyError,RuntimeError) as exc:
             return {'enabled':True,'reachable':False,'error':type(exc).__name__}
 
+    def indexed_reference(self, file: dict, page: int | None = None) -> list[float] | None:
+        """Reuse the exact indexed image/page, never an average of a document's pages."""
+        if not self.enabled or not self.state_path.is_file():
+            return None
+        if not (file["kind"] == "image" and page is None or
+                file["kind"] == "document" and type(page) is int and 1 <= page <= PAGE_LIMIT):
+            return None
+        signature = self.signature(file)
+        index = (page or 1) - 1
+        try:
+            # A pending retry or a reset of the same generation invalidates its points.
+            with closing(sqlite3.connect(self.state_path.resolve().as_uri() + "?mode=ro",
+                                         uri=True, timeout=.15)) as db:
+                ready = db.execute("""SELECT 1 FROM media_index WHERE file_id=? AND signature=?
+                                    AND status='ready' AND points>?""",
+                                   (file["id"], signature, index)).fetchone()
+            if not ready:
+                return None
+            point_id = media_point_id(file["id"], signature, index)
+            url = f"{self.settings.qdrant_url}/collections/{self.settings.multimodal_collection}/points"
+            response = self._http.post(url, json={"ids": [point_id], "with_payload": True,
+                                                  "with_vector": True}, timeout=2)
+            response.raise_for_status()
+            point, = response.json()["result"]
+            payload = point["payload"]
+            if (not isinstance(payload, dict) or point["id"] != point_id or payload["signature"] != signature or
+                    payload["model_revision"] != MODEL_REVISION or payload.get("page_number") != page or
+                    any(payload[key] != file[key] for key in ("library_id", "kind", "size", "mtime_ns")) or
+                    payload["file_id"] != file["id"]):
+                return None
+            return validate_embedding(point["vector"])
+        except (httpx.HTTPError, sqlite3.Error, TypeError, ValueError, KeyError, OverflowError, OSError):
+            # Old collections, incomplete restores and missing points still have the pixel path.
+            return None
+
     def image_search(self, content: dict, limit: int, kind='', library_ids=None, file_ids=None) -> list[dict]:
         if not self.enabled:
             raise ValueError('请先启用素材语义模型')
@@ -260,7 +299,7 @@ class MultimodalService:
                 if len(self._cache) >= 128:
                     self._cache.pop(next(iter(self._cache)))
                 self._cache[key] = (time.monotonic(), vector)
-        return self._visual_hits(vector, limit, kind, library_ids, file_ids)
+        return self.visual_hits(vector, limit, kind, library_ids, file_ids)
 
     def scene_search(self, query: str, limit: int, kind="", library_ids=None, file_ids=None):
         """Search only visual points. Never substitute filenames, captions or soundtracks."""
@@ -270,10 +309,10 @@ class MultimodalService:
             raise ValueError("画面检索仅支持图片、视频和文档")
         if library_ids == [] or file_ids == []:
             return []
-        hits = self._visual_hits(self.query_embedding(query), limit, kind, library_ids, file_ids)
+        hits = self.visual_hits(self.query_embedding(query), limit, kind, library_ids, file_ids)
         return [hit for hit in hits if float(hit["score"]) >= self.settings.multimodal_min_score]
 
-    def _visual_hits(self, vector, limit, kind, library_ids, file_ids):
+    def visual_hits(self, vector, limit, kind, library_ids, file_ids):
         if file_ids is None:
             return self.vectors.search(vector, limit, kind, library_ids, visual_only=kind != "audio")
         hits = []
@@ -497,7 +536,7 @@ class MultimodalService:
                                "mtime_ns": int(file["mtime_ns"]), "size": int(file["size"]), "signature": signature,
                                "source_label": label, "content": label, "page_number": page,
                                "model_revision": MODEL_REVISION}
-                    pending.append({"id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"nas-ai:{fid}:{signature}:{page-1}")),
+                    pending.append({"id": media_point_id(fid, signature, page - 1),
                                     "vector": vector, "payload": payload})
             finally:
                 if pending:
@@ -552,7 +591,7 @@ class MultimodalService:
                            "model_revision": MODEL_REVISION}
                 if file['kind'] == 'video':
                     payload['sampling_revision'] = 'boundary-v3'
-                points.append({"id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"nas-ai:{file['id']}:{signature}:{index}")),
+                points.append({"id": media_point_id(file["id"], signature, index),
                                "vector": vector, "payload": payload})
         if not points:
             raise ValueError("未提取到可索引的素材内容")

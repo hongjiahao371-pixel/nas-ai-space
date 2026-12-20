@@ -1150,6 +1150,9 @@ class WorkspaceService:
         folder_selection: tuple[list[int], list[int]] | None = None,
         file_filters: ProjectFileFilters | None = None,
         external_comments_only: bool = False,
+        reviewer_vote: tuple[int, str] | None = None,
+        pick: str = "",
+        loaded_ids: list[int] | None = None,
     ) -> dict[str, Any]:
         clauses = ["a.project_id = ?"]
         params: list[Any] = [project_id]
@@ -1224,6 +1227,26 @@ class WorkspaceService:
         with self.database.connect() as connection:
             # Keep totals, the page and its tags on one read snapshot.
             connection.execute("BEGIN")
+            progress = {}
+            if reviewer_vote:
+                # Derive counts from exactly the same share/smart-folder scope as this page.
+                # Never expose a different visitor's rating or the project's team score.
+                source += """ LEFT JOIN reviewer_votes mine ON mine.asset_id=a.id
+                              AND mine.share_id=? AND mine.reviewer=?"""
+                params = [*reviewer_vote, *params]
+                counts = [0] * 6
+                for value, count in connection.execute(
+                    f"SELECT COALESCE(mine.rating,0), count(*) {source} WHERE {where} GROUP BY 1", params
+                ):
+                    counts[value] = count
+                progress = {"pick_counts": counts}
+                if pick:
+                    where += " AND " + {"unrated": "COALESCE(mine.rating,0)=0",
+                                        "rated": "mine.rating>0", "4": "mine.rating>=4",
+                                        "5": "mine.rating=5"}[pick]
+                    if loaded_ids:
+                        where += " AND a.id NOT IN (SELECT value FROM json_each(?))"
+                        params.append(json.dumps(loaded_ids))
             total = connection.execute(f"SELECT COUNT(*) {source} WHERE {where}", params).fetchone()[0]
             rows = [dict(row) for row in connection.execute(
                 f"""SELECT a.*, av.id AS version_id, av.version_number, av.file_id, av.file_name,
@@ -1251,7 +1274,7 @@ class WorkspaceService:
                     tuple(by_id),
                 ):
                     by_id[tag["asset_id"]]["tags"].append(tag["name"])
-        return {"total": total, "items": rows}
+        return {"total": total, "items": rows, **progress}
 
     def asset_creators(self, project_id: int) -> list[dict[str, Any]]:
         return self.database.fetchall(

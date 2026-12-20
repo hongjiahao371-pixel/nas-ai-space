@@ -4,6 +4,7 @@ Real media and responses, with deterministic time/page annotations added to
 the search response. Does not require embedding, OCR or speech services.
 """
 import argparse
+import re
 from pathlib import Path
 import runpy
 import secrets
@@ -111,6 +112,58 @@ def verify(client, base, lib, browser, output):
     expect(title).to_have_text(files[ids[-2]])
     close.click()
     print("Library grid, boundaries, keyboard, drafts and delayed response OK", flush=True)
+    delayed = []
+    failed = []
+
+    def small_pages(route):
+        url = re.sub(r"limit=60\b", "limit=2", route.request.url)
+        if "offset=2" in url and not failed:
+            failed.append(url)
+            route.fulfill(status=503, json={"detail": "稍后重试"})
+        elif "offset=4" in url:
+            delayed.append((route, url))
+        else:
+            route.continue_(url=url)
+
+    page.route("**/api/files?*", small_pages)
+    page.reload()
+    expect(rows).to_have_count(2)
+    page.locator("#libraryCriteria summary").click()
+    formats = page.locator("#libraryCriteria [data-media-field=file_extensions]")
+    formats.fill(".png")
+    formats.press("Tab")
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("nav-photo.png")
+    page.locator("#libraryCriteria button").click()
+    expect(rows).to_have_count(2)
+    if output:
+        page.screenshot(path=output / "library-filters.png")
+    page.locator("#libraryCriteria summary").click()
+    rows.last.locator("h3").dblclick()
+    expect(active).to_have_text("2 / 2+")
+    tags.fill("新草稿")
+    nxt.click()
+    expect(page.locator("#toast")).to_contain_text("稍后重试")
+    expect(active).to_have_text("2 / 2+")
+    expect(tags).to_have_value("新草稿")
+    nxt.click()
+    page.locator("#dialogCancel").click()
+    expect(tags).to_have_value("新草稿")
+    expect(active).to_have_text("2 / 4+")
+    nxt.click()
+    page.locator("#dialogConfirm").click()
+    expect(active).to_have_text("3 / 4+")
+    nxt.click()
+    expect(active).to_have_text("4 / 4+")
+    nxt.click()
+    expect(active).to_have_text("加载中…")
+    close.click()
+    assert len(delayed) == 1
+    delayed[0][0].continue_(url=delayed[0][1])
+    expect(rows).to_have_count(6)
+    expect(page.locator("#fileModal")).to_be_hidden()
+    page.unroute("**/api/files?*", small_pages)
+    print("Library format, page retry, drafts, cancel and late response after closing OK", flush=True)
     page.locator('#libraryWorkbench [data-wb-layout="list"]').click()
     rows.nth(2).click()
     page.locator("#libraryWorkbench [data-inspector-detail]").click()

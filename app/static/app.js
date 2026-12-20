@@ -57,6 +57,7 @@ const state = {
   projectSelectedAssets: new Set(),
   projectBatchBusy: false,
   projectFolderId: null,
+  projectSearchRules: null,
   projectSmartFolderId: null,
   shareSelection: [],
   assetLayout: 'grid',
@@ -1496,8 +1497,46 @@ async function openOriginalFileById(fileId) {
   }
 }
 
+function mediaValues(scope) {
+  const fields = $$('[data-media-field]', $('#' + scope + 'Criteria'));
+  return Object.fromEntries(fields.filter(field => field.value.trim()).map(field =>
+    [field.dataset.mediaField, field.type === 'number' ? Number(field.value) : field.value.trim()]));
+}
+
+function restoreMediaValues(scope, values = {}) {
+  const box = $('#' + scope + 'Criteria');
+  for (const field of $$('[data-media-field]', box)) field.value = values[field.dataset.mediaField] ?? '';
+  const count = Object.keys(mediaValues(scope)).length;
+  $('summary', box).textContent = count ? `媒体筛选 · ${count}` : '媒体筛选';
+}
+
+for (const scope of ['library', 'search']) {
+  const box = $('#' + scope + 'Criteria');
+  const range = (label, key) => `<fieldset><legend>${label}</legend><div>
+      <input aria-label="最低${label}" data-media-field="min_${key}" placeholder="最小" type="number" min="0" step="any">
+      <span>至</span><input aria-label="最高${label}" data-media-field="max_${key}" placeholder="最大" type="number" min="0" step="any">
+    </div></fieldset>`;
+  box.insertAdjacentHTML('beforeend', `
+    <label>画面方向<select data-media-field="orientation"><option value="">不限</option><option value="landscape">横屏</option><option value="portrait">竖屏</option><option value="square">方形</option></select></label>
+    <label>最短边（像素）<input type="number" min="1" max="1000000" step="1" placeholder="如 1080" data-media-field="min_short_edge"></label>
+    <label>文件格式<input data-media-field="file_extensions" placeholder="如 jpg, png, mov" maxlength="200"></label>
+    ${range('时长（秒）', 'duration')}${range('大小（MiB）', 'size_mib')}
+    <button class="secondary" type="button">重置媒体筛选</button>`);
+  const apply = () => {
+    const values = mediaValues(scope);
+    restoreMediaValues(scope, values);
+    if (scope === 'library') return loadLibraryFiles(true);
+    if (state.visualQuery) return refreshVisualSearch();
+    if (state.searchQuery) return runSearch(state.searchQuery);
+  };
+  box.addEventListener('change', apply);
+  $('button', box).onclick = () => { restoreMediaValues(scope); apply(); };
+}
+
 function searchFilterParams() {
   const values = {
+    ...mediaValues('search'),
+    ...(state.projectSearchRules ? {project_rules: JSON.stringify(state.projectSearchRules)} : {}),
     project_id: $('#visualProjectFilter').value,
     library_id: $('#searchLibrary').value,
     date_from: $('#searchDateFrom').value,
@@ -1509,7 +1548,7 @@ function searchFilterParams() {
   };
   const params = new URLSearchParams();
   Object.entries(values).forEach(([key, value]) => {
-    if (value) params.set(key, value);
+    if (value !== '') params.set(key, value);
   });
   if ($('#searchFavorite').checked) params.set('favorite', 'true');
   if (!$('#minimumMatch').hidden && $('#minimumMatch').value) params.set('min_score', $('#minimumMatch').value);
@@ -1517,9 +1556,13 @@ function searchFilterParams() {
 }
 
 function currentSmartAlbumFilters() {
+  const reference = state.visualQuery;
   return {
+    ...mediaValues('search'),
+    ...(state.projectSearchRules ? {project_rules: JSON.stringify(state.projectSearchRules)} : {}),
+    ...(reference?.sourceId ? {source_id: Number(reference.sourceId), source_page: Number(reference.page) || null} : {}),
     scene: state.sceneSearch,
-    min_score: state.sceneSearch ? Number($('#minimumMatch').value) : 0,
+    min_score: state.sceneSearch || reference ? Number($('#minimumMatch').value) : 0,
     project_id: Number($('#visualProjectFilter').value) || null,
     library_id: $('#searchLibrary').value ? Number($('#searchLibrary').value) : null,
     date_from: $('#searchDateFrom').value,
@@ -1541,9 +1584,22 @@ function syncSearchControls() {
   $('#minimumMatch').hidden = !(reference || scene);
   if ($('#minimumMatch').hidden) $('#minimumMatch').value = '';
   $('#precisionSearch').disabled = Boolean(reference || scene);
-  $('#saveSmartAlbum').disabled = Boolean(reference);
+  $('#saveSmartAlbum').disabled = Boolean(reference && !reference.sourceId);
+  $('#saveSmartAlbum').title = reference && !reference.sourceId ? '临时参考图不会保存在相册中，请选择库内素材' : '';
   $('#kindFilters [data-kind="audio"]').disabled = Boolean((reference && (!reference.sourceId || reference.page)) || scene);
   $('#returnToSearchProject').hidden = !$('#visualProjectFilter').value;
+  const button = $('#clearProjectRules');
+  button.hidden = !state.projectSearchRules;
+  if (state.projectSearchRules) {
+    const labels = {folder_id:'文件夹', status:'状态', status_is_empty:'未设状态', tags:'项目标签',
+      min_rating:'最低评级', max_rating:'最高评级', creator_id:'创建人', color_family:'色系',
+      created_from:'创建日期', created_to:'创建日期', updated_from:'修改日期', updated_to:'修改日期',
+      comment_contains:'评论', description_contains:'描述'};
+    const active = [...new Set(Object.keys(state.projectSearchRules).map(key => labels[key]).filter(Boolean))];
+    button.textContent = `项目筛选 · ${active.length} ×`;
+    button.title = `取消项目筛选（${active.join('、')}）`;
+    button.setAttribute('aria-label', button.title);
+  }
   $('#mainSearchInput').placeholder = scene ? '描述画面，例如“夕阳下的海边和帆船”' : '输入文件名、关键词或一句自然语言…';
   $$('#kindFilters [data-kind]').forEach(el => el.classList.toggle('active', el.dataset.kind === state.kind));
 }
@@ -1561,6 +1617,8 @@ function resetSearchResults() {
 }
 
 function clearCriteria() {
+  state.projectSearchRules = null;
+  restoreMediaValues('search');
   for (const name of ['Library', 'DateFrom', 'DateTo', 'Person', 'Place', 'Event', 'Tag']) {
     $('#search' + name).value = '';
   }
@@ -1699,6 +1757,7 @@ function libraryParams(offset = 0) {
   Object.entries(values).forEach(([key, value]) => {
     if (value) params.set(key, value);
   });
+  for (const [key, value] of Object.entries(mediaValues('library'))) params.set(key, value);
   if ($('#libraryFavorite').checked) params.set('favorite', 'true');
   return params;
 }
@@ -1714,8 +1773,9 @@ async function loadLibraryFiles(reset = false) {
   try {
     const data = await api(`/api/files?${libraryParams(state.libraryOffset)}`);
     if (seq !== fileListRequest || user !== state.user) return;
-    state.libraryItems.push(...data.items);
-    state.libraryOffset = state.libraryItems.length;
+    const seen = new Set(state.libraryItems.map(item => item.id));
+    state.libraryItems.push(...data.items.filter(item => !seen.has(item.id)));
+    state.libraryOffset += data.items.length;
     state.libraryTotal = Number(data.total || 0);
     $('#librarySummary').textContent = `共 ${fmtCount(data.total)} 个文件 · 已显示 ${fmtCount(state.libraryItems.length)} 个`;
     if (state.libraryItems.length) {
@@ -1723,19 +1783,26 @@ async function loadLibraryFiles(reset = false) {
     } else {
       $('#libraryResults').innerHTML = '<div class="empty-state"><span class="empty-icon">' + icon('library') + '</span><b>这个筛选下没有文件</b><p>可以调整类型、索引状态或标签。</p></div>';
     }
-    $('#libraryMore').hidden = state.libraryItems.length >= state.libraryTotal;
+    $('#libraryMore').hidden = !data.items.length || state.libraryOffset >= state.libraryTotal;
     sourceSetup.refresh();
   } catch (error) {
     if (seq !== fileListRequest || user !== state.user) return;
     toast(error.message, true);
+    if (!reset && state.libraryItems.length) {
+      $('#librarySummary').textContent = `已显示 ${fmtCount(state.libraryItems.length)} 个 · 加载失败，请重试`;
+      return;
+    }
+    $('#librarySummary').textContent = '读取失败';
+    $('#libraryMore').hidden = true;
     $('#libraryResults').innerHTML = '<div class="empty-state"><b>资料加载失败</b></div>';
   }
 }
 
 function smartAlbumCard(album) {
-  const filters = Object.entries(album.filters || {}).filter(([key, value]) => key !== 'scene' && value).length;
+  const filters = Object.entries(album.filters || {}).filter(([key, value]) =>
+    !['scene','source_id','source_page'].includes(key) && (value || value === 0 && key !== 'min_score')).length;
   const kind = {image:'图片', video:'视频', document:'文档', audio:'音频'}[album.kind] || '全部类型';
-  return `<article class="smart-album-card" data-smart-album="${album.id}"><span>${icon('album')}</span><div><h3>${esc(album.name)}</h3><p>${esc(album.query)}</p><small>${album.filters?.scene ? 'AI 搜画面 · ' : ''}${kind} · ${filters} 个筛选条件</small></div><button class="danger" data-delete-smart-album="${album.id}">删除</button></article>`;
+  return `<article class="smart-album-card" data-smart-album="${album.id}"><span>${icon('album')}</span><div><h3>${esc(album.name)}</h3><p>${esc(album.query)}</p><small>${album.filters?.source_id ? '找相似 · ' : album.filters?.scene ? 'AI 搜画面 · ' : ''}${kind} · ${filters} 个筛选条件</small></div><button class="danger" data-delete-smart-album="${album.id}">删除</button></article>`;
 }
 
 async function loadSmartAlbums() {
@@ -1777,7 +1844,7 @@ async function openSmartAlbum(albumId, offset = 0) {
     state.currentSmartAlbumId = Number(albumId);
     if (!offset) {
       detail.hidden = false;
-      detail.innerHTML = `<div class="person-detail-head"><button class="secondary" data-smart-album-back>返回智能相册</button><div><span class="eyebrow">${data.album.filters?.scene ? 'AI 搜画面' : '动态结果'}</span><h2>${esc(data.album.name)}</h2><p>${esc(data.album.query)} · <span data-album-count></span></p></div><button class="secondary" data-use-smart-album="${data.album.id}">在搜索中打开</button></div><div class="results-grid"></div><button data-album-more class="secondary load-more">加载更多</button>`;
+      detail.innerHTML = `<div class="person-detail-head"><button class="secondary" data-smart-album-back>返回智能相册</button><div><span class="eyebrow">${data.album.filters?.source_id ? '找相似' : data.album.filters?.scene ? 'AI 搜画面' : '动态结果'}</span><h2>${esc(data.album.name)}</h2><p>${esc(data.album.query)} · <span data-album-count></span></p></div><button class="secondary" data-use-smart-album="${data.album.id}">在搜索中打开</button></div><div class="results-grid"></div><button data-album-more class="secondary load-more">加载更多</button>`;
       $('#smartAlbumList').hidden = true;
     }
     const grid = $('.results-grid', detail);
@@ -1794,7 +1861,8 @@ async function openSmartAlbum(albumId, offset = 0) {
     loadResultThumbnails(detail);
   } catch (error) {
     if (state.albumRequest !== request) return;
-    resetAlbumDetail();
+    if (offset && load) load.disabled = false;
+    else resetAlbumDetail();
     toast(error.message, true);
   }
 }
@@ -2685,21 +2753,68 @@ function disposeFilePreview() {
 
 // Keep the actual order and match positions seen when this result was opened.
 // A direct workspace link or a citation does not inherit a background list.
+function navigationRows(list) {
+  return list ? $$('.result-card[data-file], .result-row[data-file]', list) : [];
+}
+
+function navigationItem(row) {
+  return {id: row.dataset.file, time: row.dataset.time ? Number(row.dataset.time) : null,
+    page: Number(row.dataset.page) || null};
+}
+
+function navigationMore(list) {
+  const button = list?.id === 'libraryResults' ? $('#libraryMore')
+    : list?.id === 'searchResults' ? $('#searchMore')
+    : list?.id === 'smartAlbumDetail' ? $('[data-album-more]', list) : null;
+  return button && !button.hidden && !button.disabled ? button : null;
+}
+
 function openFileResult(origin, fileId = origin.dataset.file) {
-  const list = origin.closest('#libraryResults, #searchResults') ||
+  const list = origin.closest('#libraryResults, #searchResults, #smartAlbumDetail') ||
     origin.closest('.workbench')?.querySelector('#libraryResults, #searchResults');
-  const rows = list ? $$('.result-card[data-file], .result-row[data-file]', list) : [];
+  const rows = navigationRows(list);
   const index = rows.indexOf(origin.closest('[data-file]'));
   const position = index >= 0 ? index : rows.findIndex(row => row.dataset.file === String(fileId));
-  if (position < 0 || rows.length < 2) {
+  if (position < 0 || (rows.length < 2 && !navigationMore(list))) {
     return openFileViewer(fileId, origin.dataset.time || null, Number(origin.dataset.page));
   }
-  const items = rows.map(row => ({
-    id: row.dataset.file, time: row.dataset.time === '' ? null : Number(row.dataset.time),
-    page: Number(row.dataset.page) || null,
-  }));
+  const items = rows.map(navigationItem);
   const item = items[position];
-  return openFileViewer(item.id, item.time, item.page, {items, position});
+  return openFileViewer(item.id, item.time, item.page, {items, position, list});
+}
+
+function showFilePosition(nav) {
+  const more = navigationMore(nav.list);
+  $('#previousFile').disabled = nav.position === 0 || !!nav.loading;
+  $('#nextFile').disabled = !!nav.loading || (nav.position === nav.items.length - 1 && !more);
+  $('#filePosition').textContent = nav.loading ? '加载中…'
+    : `${nav.position + 1} / ${nav.items.length}${more ? '+' : ''}`;
+}
+
+async function extendFileSequence(nav) {
+  const button = navigationMore(nav.list);
+  if (!button) return;
+  const current = () => fileNavigation === nav && modalStack.at(-1)?.modal === $('#fileModal');
+  const firstNew = nav.items.length;
+  nav.loading = true;
+  showFilePosition(nav);
+  try {
+    if (button.id === 'libraryMore') await loadLibraryFiles(false);
+    else if (button.id === 'searchMore') {
+      if (state.visualQuery) await refreshVisualSearch(true);
+      else await runSearch(state.searchQuery, true);
+    } else await openSmartAlbum(state.currentSmartAlbumId, Number(button.dataset.albumMore));
+    if (!current()) return;
+    const rows = navigationRows(nav.list);
+    if (nav.items.some((item, i) => rows[i]?.dataset.file !== item.id)) {
+      toast('列表已变化，请重新打开素材', true);
+      return;
+    }
+    if (rows.length > firstNew) nav.items.push(...rows.slice(firstNew).map(navigationItem));
+  } finally {
+    nav.loading = false;
+    if (fileNavigation === nav) showFilePosition(nav);
+  }
 }
 
 function hasFileEdits() {
@@ -2714,8 +2829,10 @@ function hasFileEdits() {
 
 async function stepFileViewer(delta) {
   const nav = fileNavigation;
-  if (!nav || modalStack.at(-1)?.modal !== $('#fileModal')) return;
+  if (!nav || nav.loading || modalStack.at(-1)?.modal !== $('#fileModal')) return;
   const position = nav.position + delta;
+  if (position === nav.items.length) await extendFileSequence(nav);
+  if (nav !== fileNavigation || modalStack.at(-1)?.modal !== $('#fileModal')) return;
   const item = nav.items[position];
   if (!item) return;
   if (hasFileEdits()) {
@@ -2724,7 +2841,7 @@ async function stepFileViewer(delta) {
     });
     if (!discard || fileNavigation !== nav || modalStack.at(-1)?.modal !== $('#fileModal')) return;
   }
-  return openFileViewer(item.id, item.time, item.page, {items:nav.items, position});
+  return openFileViewer(item.id, item.time, item.page, {...nav, position});
 }
 
 $('#previousFile').onclick = () => stepFileViewer(-1);
@@ -3030,12 +3147,7 @@ async function openFileViewer(fileId, matchTime = null, page = null, navigation 
   disposeFilePreview();
   fileNavigation = navigation;
   $('#fileNavigation').hidden = !navigation;
-  if (navigation) {
-    const {position, items} = navigation;
-    $('#previousFile').disabled = position === 0;
-    $('#nextFile').disabled = position === items.length - 1;
-    $('#filePosition').textContent = `${position + 1} / ${items.length}`;
-  }
+  if (navigation) showFilePosition(navigation);
   const fragment = Number.isInteger(page) && page > 0 ? `#page=${page}` : '';
   currentMomentRevision = ''; $('#confirmedMomentTime').value = '';
   const request = ++fileViewerRequest;
@@ -4371,9 +4483,7 @@ function showProjectSmartFolder(folder) {
   return loadProjectAssets(0);
 }
 
-async function saveCurrentProjectSmartFolder() {
-  const query = readProjectAssetFilters();
-  if (!query) return;
+function currentProjectRules(query) {
   const filters = Object.fromEntries(query);
   delete filters.sort;
   delete filters.tag;
@@ -4385,6 +4495,13 @@ async function saveCurrentProjectSmartFolder() {
   const saved = state.projectDetails.smart_folders.find(folder => folder.id === state.projectSmartFolderId);
   const folderId = state.projectFolderId || saved?.filters.folder_id;
   if (folderId) filters.folder_id = folderId;
+  return filters;
+}
+
+async function saveCurrentProjectSmartFolder() {
+  const query = readProjectAssetFilters();
+  if (!query) return;
+  const filters = currentProjectRules(query);
   if (!Object.keys(filters).length) return toast('请先填写至少一个筛选条件或选择文件夹', true);
   const projectId = state.currentProjectId;
   const name = await openDialog({title: '保存团队智能文件夹', body: '成员打开时会看到当前符合规则的素材。', label: '名称', input: true});
@@ -8347,25 +8464,85 @@ function updatePublicPicks() {
     if (match) renderPublicPins(card);
     else for (const player of $$('video, audio', card)) player.pause();
   }
-  const loading = state.publicShareHasMore ? `已加载 ${ratings.size}/${data.pagination.total} · ` : '';
-  const count = shown ? `显示 ${shown} 项` : state.publicShareHasMore ? '暂无匹配，可加载更多' : '没有符合筛选的素材';
-  $('#publicPickProgress').textContent = `${loading}已评 ${rated}/${ratings.size} · ${count}`;
-  $('#publicNextPick').disabled = rated === ratings.size;
+  const counts = data.pagination?.pick_counts;
+  const total = counts ? counts.reduce((sum, n) => sum + n, 0) : ratings.size;
+  if (counts) rated = total - counts[0];
+  const matched = !counts || filter === 'all' ? total : filter === 'rated' ? rated :
+    filter === 'unrated' ? counts[0] : counts.slice(Number(filter)).reduce((sum, n) => sum + n, 0);
+  const more = counts ? total > ratings.size : state.publicShareHasMore;
+  const extra = counts && filter !== 'all' && matched > shown;
+  const loading = more ? `已加载 ${ratings.size}/${data.pagination.total} · ` : '';
+  const count = extra ? `符合 ${matched} 项 · 已显示 ${shown} 项` : shown ? `显示 ${shown} 项`
+    : more && !counts ? '暂无匹配，可加载更多' : '没有符合筛选的素材';
+  $('#publicPickProgress').textContent = `${loading}已评 ${rated}/${total} · ${count}`;
+  $('#publicNextPick').disabled = !!pickLoading || rated >= total;
+  const load = $('#publicLoadMore');
+  load.hidden = !more || (!!counts && filter !== 'all' && !extra);
+  load.textContent = extra ? '加载更多符合条件的素材' : '加载更多素材';
+  load.dataset.pick = extra ? filter : '';
 }
 
 function refreshPublicThreads() {
   for (const asset of state.publicShareData.assets) displayCommentList(asset);
 }
 
-$('#publicPickFilter').addEventListener('change', updatePublicPicks);
+let pickLoading = false;
+let pickChanges = 0;
+// Read only the next matching items, without fetching every intervening preview.
+// Keep the ordinary page cursor independent of these targeted requests.
+async function loadMatchingPicks(filter) {
+  const data = state.publicShareData;
+  if (!data || publicShareRefreshing || pickLoading || !data.pagination?.pick_counts) return;
+  if (data.assets.length > 20000) return loadPublicShare(state.publicAccessCode, state.publicShareNextOffset, true);
+  const token = location.pathname.split('/')[2];
+  const changes = pickChanges;
+  const button = $('#publicLoadMore');
+  pickLoading = true;
+  button.disabled = $('#publicNextPick').disabled = true;
+  button.textContent = '正在加载…';
+  try {
+    const response = await guestRequest(`/api/public/shares/${token}`, {
+      json: { access_code: state.publicAccessCode, reviewer_key: reviewer.key, limit: 24, pick: filter,
+        loaded_ids: data.assets.map(item => item.id) },
+    });
+    if (!response || state.publicShareData !== data || changes !== pickChanges) return;
+    const counts = response.pagination.pick_counts;
+    if (!counts) return;
+    const existing = new Set(data.assets.map(item => item.id));
+    const items = response.assets.filter(item => !existing.has(item.id));
+    const total = counts.reduce((sum, n) => sum + n, 0);
+    renderPublicShare({...response, assets: items, pagination: {...data.pagination, total, pick_counts: counts,
+      has_more: total > existing.size + items.length}}, true);
+  } catch (error) {
+    if (data === state.publicShareData) toast(error.message || '暂时无法读取选片', true);
+  } finally {
+    pickLoading = false;
+    button.disabled = false;
+    updatePublicPicks();
+  }
+}
+
+$('#publicPickFilter').addEventListener('change', () => {
+  updatePublicPicks();
+  const filter = $('#publicLoadMore').dataset.pick;
+  if (filter && !$('#publicAssets [data-public-asset]:not([hidden])')) loadMatchingPicks(filter);
+});
 $('#publicReviewFilters').addEventListener('change', refreshPublicThreads);
 
 let publicPickCursor = 0;
-$('#publicNextPick').addEventListener('click', () => {
-  const items = state.publicShareData?.assets;
-  if (!items?.length) return;
-  const start = items.findIndex(item => item.id === publicPickCursor) + 1;
-  const next = [...items.slice(start), ...items.slice(0, start)].find(item => !item.rating);
+$('#publicNextPick').addEventListener('click', async () => {
+  const find = () => {
+    const items = state.publicShareData?.assets || [];
+    const start = items.findIndex(item => item.id === publicPickCursor) + 1;
+    return [...items.slice(start), ...items.slice(0, start)].find(item => !item.rating);
+  };
+  let next = find();
+  if (!next && state.publicShareHasMore) {
+    const before = publicShareRevision, filter = $('#publicPickFilter').value;
+    await loadMatchingPicks('unrated');
+    if (before !== publicShareRevision || filter !== $('#publicPickFilter').value) return;
+    next = find();
+  }
   if (!next) return;
   publicPickCursor = next.id;
   const card = $(`[data-public-asset="${next.id}"]`);
@@ -8401,6 +8578,12 @@ async function savePublicPick(card, rating) {
       try { localStorage.setItem(reviewer.slot + '-name', name); } catch {}
     }
     publicPickCursor = asset.id;
+    pickChanges++;
+    const counts = state.publicShareData.pagination?.pick_counts;
+    if (counts) {
+      counts[asset.rating || 0] = Math.max(0, counts[asset.rating || 0] - 1);
+      counts[rating]++;
+    }
     asset.rating = rating;
     editor.elements.rating.value = String(rating);
     $('.public-visible-fields', card).innerHTML = publicAssetFields(asset, publicDisplayVersion(asset));
@@ -8583,6 +8766,7 @@ function clearGuestView(message = '') {
   $('#publicReviewTools').reset();
   $('#publicReviewTools').hidden = true;
   $('#publicPickProgress').textContent = '';
+  $('#publicLoadMore').dataset.pick = '';
   $('#publicAccessForm').hidden = Boolean(message);
   $('#publicLoadMore').hidden = true;
   $('#publicShareTitle').textContent = '素材审阅';
@@ -8614,7 +8798,7 @@ async function loadPublicShare(accessCode = '', offset = 0, append = false) {
         if (!existing.has(item.id)) assets.set(item.id, item);
       }
       next += data.assets.length;
-    } while (data.assets.length && data.pagination?.has_more && next < loaded);
+    } while (data.assets.length && data.pagination?.has_more && (next < loaded || (append && !assets.size)));
     if (performance.now() >= guestDeadline) return clearGuestView(guestExpired);
     state.publicAccessCode = accessCode;
     $('#publicAccessForm').hidden = true;
@@ -8670,11 +8854,7 @@ document.addEventListener('change', event => {
 });
 
 document.addEventListener('click', async event => {
-  if (event.target.closest('#openImageSearch')) {
-    $('#visualKind').value = ['image', 'video', 'document'].includes(state.kind) ? state.kind : 'visual';
-    updateVisualProjects($('#visualProject'), $('#visualProjectFilter').value);
-    return openModal($('#imageSearchModal'));
-  }
+  if (event.target.closest('#openImageSearch')) return openReferencePicker();
   if(event.target.closest('[data-inspector-toggle]')){event.target.closest('.workbench').classList.toggle('inspector-open');return;}
   const clip=event.target.closest('[data-export-clip]');if(clip){event.stopPropagation();return openClipModal(clip.dataset.exportClip,clip.dataset.time||0);}
   const clipDownload=event.target.closest('[data-clip-download]');if(clipDownload)return downloadAuthenticated(`/api/clips/${clipDownload.dataset.clipDownload}/download`,`视频片段-${clipDownload.dataset.clipDownload}.mp4`);
@@ -8729,17 +8909,17 @@ document.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('#saveSmartAlbum')) {
-    if (!state.searchQuery) return toast('请先执行一次搜索', true);
-    const name = await promptDialog({ title: '保存为智能相册', label: '相册名称', value: state.searchQuery.slice(0, 30) });
+    const query = state.visualQuery?.sourceId ? state.visualQuery.label : state.searchQuery;
+    if (!query) return toast('请先执行一次搜索', true);
+    const kind = state.kind, filters = currentSmartAlbumFilters();
+    const name = await promptDialog({ title: '保存为智能相册', label: '相册名称', value: query.slice(0, 30) });
     if (!name?.trim()) return;
     try {
       await api('/api/smart-albums', {
         method: 'POST',
         body: JSON.stringify({
           name: name.trim(),
-          query: state.searchQuery,
-          kind: state.kind,
-          filters: currentSmartAlbumFilters(),
+          query, kind, filters,
         }),
       });
       toast('智能相册已保存');
@@ -8770,6 +8950,8 @@ document.addEventListener('click', async event => {
     state.kind = album.kind || '';
     $$('[data-kind]').forEach(element => element.classList.toggle('active', element.dataset.kind === state.kind));
     const filters = album.filters || {};
+    state.projectSearchRules = filters.project_rules ? JSON.parse(filters.project_rules) : null;
+    restoreMediaValues('search', filters);
     restoreSearchOption($('#searchLibrary'), filters.library_id, '资料来源');
     $('#searchDateFrom').value = filters.date_from || '';
     $('#searchDateTo').value = filters.date_to || '';
@@ -8782,6 +8964,8 @@ document.addEventListener('click', async event => {
     restoreSearchOption($('#minimumMatch'), filters.min_score, '相似度 ' + Math.round(filters.min_score * 100) + '%');
     updateVisualProjects($('#visualProjectFilter'), String(filters.project_id || ''));
     renderLibTrees();
+    if (filters.source_id) return runVisualSearch(null, {sourceId: filters.source_id, page: filters.source_page,
+      label: album.query, kind: state.kind || 'visual'});
     return runSearch(album.query);
   }
   if (event.target.closest('#newConversation')) {
@@ -9299,6 +9483,14 @@ document.addEventListener('click', async event => {
   if (findSimilar) {
     event.stopPropagation();
     const card = findSimilar.closest('[data-file]');
+    if (card?.closest('#libraryResults')) {
+      clearCriteria();
+      restoreMediaValues('search', mediaValues('library'));
+      restoreSearchOption($('#searchLibrary'), $('#librarySource').value, '资料来源');
+      restoreSearchOption($('#searchTag'), $('#libraryTag').value, '标签');
+      $('#searchFavorite').checked = $('#libraryFavorite').checked;
+      renderLibTrees();
+    }
     return runSimilarSearch(findSimilar.dataset.findSimilar, card?.querySelector('h3, .row-body b')?.textContent || '当前文件', card?.dataset.page);
   }
   if (event.target.closest('#favoriteFile') && state.currentFile) {
@@ -12021,6 +12213,7 @@ $('#publicAccessForm').addEventListener('submit', event => {
 $('#publicLoadMore').addEventListener('click', async event => {
   const button = event.currentTarget;
   if (!state.publicShareHasMore || button.disabled) return;
+  if (button.dataset.pick) return loadMatchingPicks(button.dataset.pick);
   button.disabled = true;
   button.textContent = '正在加载…';
   try {
@@ -12028,6 +12221,7 @@ $('#publicLoadMore').addEventListener('click', async event => {
   } finally {
     button.disabled = false;
     button.textContent = '加载更多素材';
+    updatePublicPicks();
   }
 });
 
@@ -12505,11 +12699,50 @@ $('#imageSearchModal').ondrop = event => {
   event.stopPropagation();
   chooseReference(event.dataTransfer.files[0]);
 };
+function openReferencePicker(fromHome = false) {
+  $('#imageSearchModal').fromHome = fromHome;
+  $('#visualKind').value = !fromHome && ['image', 'video', 'document'].includes(state.kind) ? state.kind : 'visual';
+  updateVisualProjects($('#visualProject'), fromHome ? '' : $('#visualProjectFilter').value);
+  openModal($('#imageSearchModal'));
+}
+
+// Keep text paste native. Only an explicit search field or the picker accepts an image.
+function previewSearchImage(form, file) {
+  openReferencePicker(!form.contains($('#mainSearchInput')));
+  chooseReference(file);
+}
 document.addEventListener('paste', event => {
-  if (!$('#imageSearchModal').classList.contains('open') || !event.clipboardData?.files.length) return;
+  const file = Array.from(event.clipboardData?.files || []).find(item => item.type.startsWith('image/'));
+  if (!file) return;
+  if ($('#imageSearchModal').classList.contains('open')) {
+    event.preventDefault();
+    return chooseReference(file);
+  }
+  const form = event.target.closest?.('[data-search-form]');
+  if (!form || modalStack.length) return;
   event.preventDefault();
-  chooseReference(event.clipboardData.files[0]);
+  previewSearchImage(form, file);
 });
+for (const form of $$('[data-search-form]')) {
+  form.addEventListener('dragover', event => {
+    if (!event.dataTransfer?.types.includes('Files') || modalStack.length) return;
+    event.preventDefault();
+    form.classList.add('reference-over');
+  });
+  form.addEventListener('dragleave', event => {
+    if (!form.contains(event.relatedTarget)) form.classList.remove('reference-over');
+  });
+  form.addEventListener('drop', event => {
+    form.classList.remove('reference-over');
+    const files = event.dataTransfer?.files;
+    if (!files?.length || modalStack.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (files.length !== 1) return toast('请一次拖入一张参考图片', true);
+    previewSearchImage(form, files[0]);
+  });
+}
+
 async function updateVisualProjects(select, current) {
   function populate(projects) {
     const options = [new Option('不限项目', '')];
@@ -12544,8 +12777,15 @@ $('#searchMixed').onclick = $('#clearVisualSearch').onclick = () => selectTextMo
 $('#searchProjectScene').onclick = () => {
   if (!state.currentProject || state.projectDetails?.nas?.exclude_ai) return;
   const form = $('#projectAssetSearch');
+  const query = readProjectAssetFilters();
+  if (!query) return;
+  const rules = currentProjectRules(query);
   clearCriteria();
   const kind = $('#projectKindFilter').value;
+  restoreMediaValues('search', rules);
+  // The description becomes the AI query. Media criteria remain individually editable.
+  for (const key of ['query', 'kind', ...Object.keys(mediaValues('search'))]) delete rules[key];
+  if (Object.keys(rules).length) state.projectSearchRules = rules;
   if (['image','video','document'].includes(kind)) state.kind = kind;
   updateVisualProjects($('#visualProjectFilter'), String(state.currentProject.id));
   showView('search');
@@ -12555,7 +12795,9 @@ $('#returnToSearchProject').onclick = () => {
   const id = Number($('#visualProjectFilter').value);
   if (id) openProject(id);
 };
-$('#minimumMatch').onchange = $('#visualProjectFilter').onchange = () => {
+$('#clearProjectRules').onclick = () => $('#visualProjectFilter').dispatchEvent(new Event('change'));
+$('#minimumMatch').onchange = $('#visualProjectFilter').onchange = event => {
+  if (event.target.id === 'visualProjectFilter') state.projectSearchRules = null;
   syncSearchControls();
   if (state.visualQuery) return refreshVisualSearch();
   if (state.searchQuery) runSearch(state.searchQuery);
@@ -12585,7 +12827,10 @@ async function runVisualSearch(file, {crop = null, kind = 'visual', project = $(
     state.visualQuery = {file, crop, label, project, sourceId, page};
     state.kind = kind === 'visual' ? '' : kind;
     const picker = $('#visualProjectFilter');
-    if (picker.value !== project) updateVisualProjects(picker, project);
+    if (picker.value !== project) {
+      state.projectSearchRules = null;
+      updateVisualProjects(picker, project);
+    }
     syncSearchControls();
     showView('search');
     $('#mainSearchInput').value = label;
@@ -12613,6 +12858,7 @@ async function runVisualSearch(file, {crop = null, kind = 'visual', project = $(
 $('#submitVisualSearch').addEventListener('click', () => {
   if (!visualFile) return;
   const file = visualFile, crop = visualCrop, kind = $('#visualKind').value;
+  if ($('#imageSearchModal').fromHome) clearCriteria();
   closeModal($('#imageSearchModal'));
   runVisualSearch(file, {crop, kind, project: $('#visualProject').value});
 });

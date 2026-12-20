@@ -8,6 +8,51 @@ from pydantic import BaseModel, Field
 from app.services.project_colors import CURRENT_PALETTE, FAMILIES
 
 
+def normalize_extensions(value: str) -> str:
+    parts = [part.removeprefix(".").lower() for part in re.split(r"[,，;；\s]+", value.strip()) if part]
+    if len(parts) > 20 or any(not re.fullmatch(r"[a-z0-9][a-z0-9_+-]*(?:\.[a-z0-9][a-z0-9_+-]*)*", p) for p in parts):
+        raise ValueError("请填写最多 20 个文件扩展名，用逗号分隔")
+    return ",".join(dict.fromkeys(parts))
+
+
+class MediaCriteria(BaseModel):
+    """Shared filters for the library, search, visual results and saved albums."""
+    orientation: str = Field(default="", max_length=12)
+    min_short_edge: int | None = Field(default=None, ge=1, le=1000000)
+    min_duration: float | None = Field(default=None, ge=0, le=1e9, allow_inf_nan=False)
+    max_duration: float | None = Field(default=None, ge=0, le=1e9, allow_inf_nan=False)
+    min_size_mib: float | None = Field(default=None, ge=0, le=2**32, allow_inf_nan=False)
+    max_size_mib: float | None = Field(default=None, ge=0, le=2**32, allow_inf_nan=False)
+    file_extensions: str = Field(default="", max_length=200)
+
+    def apply(self, clauses: list[str], params: list[Any]) -> None:
+        if self.orientation:
+            op = {"landscape": ">", "portrait": "<", "square": "="}.get(self.orientation)
+            if not op:
+                raise ValueError("请选择横屏、竖屏或方形")
+            clauses.append(f"f.width > 0 AND f.height > 0 AND f.width {op} f.height")
+        if self.min_short_edge is not None:
+            clauses.append("MIN(f.width, f.height) >= ?")
+            params.append(self.min_short_edge)
+        for field, low, high, scale, label in (
+            ("duration", self.min_duration, self.max_duration, 1, "时长"),
+            ("size", self.min_size_mib, self.max_size_mib, 1024**2, "文件大小"),
+        ):
+            if low is not None and high is not None and low > high:
+                raise ValueError(f"{label}下限不能高于上限")
+            if field == "duration" and (low is not None or high is not None):
+                clauses.append("f.duration > 0 AND f.kind IN ('video','audio')")
+            for op, bound in ((">=", low), ("<=", high)):
+                if bound is not None:
+                    clauses.append(f"f.{field} {op} ?")
+                    params.append(bound * scale)
+        extensions = normalize_extensions(self.file_extensions)
+        if extensions:
+            terms = extensions.split(",")
+            clauses.append("(" + " OR ".join("lower(f.name) GLOB ?" for _ in terms) + ")")
+            params.extend("*." + ext for ext in terms)
+
+
 class ProjectFileFilters(BaseModel):
     status_is_empty: bool = False
     max_rating: int | None = Field(default=None, ge=0, le=5)
@@ -27,9 +72,7 @@ class ProjectFileFilters(BaseModel):
     def normalized(self) -> "ProjectFileFilters":
         if self.color_family and self.color_family not in FAMILIES:
             raise ValueError("请选择有效的画面色系")
-        parts = [part.removeprefix(".").lower() for part in re.split(r"[,，;；\s]+", self.file_extensions.strip()) if part]
-        if len(parts) > 20 or any(not re.fullmatch(r"[a-z0-9][a-z0-9_+-]*(?:\.[a-z0-9][a-z0-9_+-]*)*", p) for p in parts):
-            raise ValueError("请填写最多 20 个文件扩展名，用逗号分隔")
+        extensions = normalize_extensions(self.file_extensions)
         if self.min_size_mib is not None and self.max_size_mib is not None and self.min_size_mib > self.max_size_mib:
             raise ValueError("最小文件不能大于最大文件")
         for start, end in ((self.created_from, self.created_to), (self.updated_from, self.updated_to)):
@@ -37,7 +80,7 @@ class ProjectFileFilters(BaseModel):
                 raise ValueError("开始日期不能晚于结束日期")
         zone = self.date_timezone if any((self.created_from, self.created_to, self.updated_from, self.updated_to)) else "UTC"
         return self.model_copy(update={
-            "file_extensions": ",".join(dict.fromkeys(parts)), "date_timezone": zone,
+            "file_extensions": extensions, "date_timezone": zone,
             "description_contains": self.description_contains.strip(), "comment_contains": self.comment_contains.strip(),
         })
 
