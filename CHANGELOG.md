@@ -3,6 +3,13 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.20.0] - 2026-12-21
+
+- Reuse verified image and document page embeddings for similarity search.
+- Carry project and media filters into search and save library references in personal smart albums.
+- Accept pasted and dropped image references and continue previewing across pages without losing edits.
+- Count personal ratings across the entire share and jump to unloaded picks.
+
 ## [1.19.0] - 2026-12-20
 
 - Search visual content by description, filter by project and similarity, and page through saved albums.

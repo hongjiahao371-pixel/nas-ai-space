@@ -12,7 +12,7 @@
 
 ## 从零到第一次搜索
 
-### v1.19.0
+### v1.20.0
 
 - 安装向导里选好文件夹后，点「选择当前文件夹」。向导按设备内存推荐检索方案，端口和下载代理可在下方展开设置。需要改选时，旧路径会清空。安装时还没有开始扫描。默认部署用只读挂载扫描和浏览，另有维护用的可写挂载，供管理员回收、恢复文件或显式启用在原片旁写入代理等操作。
 - 创建管理员后，工作台会显示已授权目录。点「扫描」加入整个目录，或点「只选部分文件夹」展开并勾选子目录。选中上级就包括其下的全部文件。你可以改显示名称，原文件夹名保持不变。
@@ -73,9 +73,11 @@
 ### 搜索与日常操作
 
 - 找素材时，在项目的关键词输入框里写下画面，再选「AI 搜画面」。默认范围是整个项目的当前版本，项目目录和工作流状态只用于原项目列表。需要查文件名或正文时切换到「综合搜索」。查图片细节时可选「以图搜图 / 框选局部」。如果画面索引尚未完成，先查看索引管理。
-- 找到合适的结果后，可以按相似度缩小范围，或用「找相似」继续检索。双击打开详情，按左右键在已加载的结果里切换。要保留按描述搜索的组合条件，点击「保存为智能相册」。以后在「相册与发现」打开它，随当前权限和项目版本重新检索。
+- 找到合适的结果后，可以按相似度缩小范围。素材库和搜索的「媒体筛选」支持方向、短边像素、格式、时长和大小。项目里点「AI 搜画面」会带入目录、标签和评级等条件，点「项目筛选」可取消这些限制。
+- 点击库内图片「找相似」或文档「按此页找相似」可复用有效索引。点「保存为智能相册」留存参考来源和条件，之后按当前权限重新搜索。也可把一张参考图片直接拖入或粘贴到搜索框，确认后搜索。临时图片不会写入相册。
+- 双击打开详情，按左右键连续浏览。数量后的加号表示可以继续翻页。切换前会提醒处理未保存的修改。
 - 整理文件夹时可先搜索名称，再核对完整路径。只有空目录才能删除。项目归档只改变列表分类，需要停止客户访问时请另行停用分享。
-- 客户链接创建或重新核验后，点「复制审阅说明」，检查截止时间和下载权限再发送。访问码请单独告知。允许选片时，访客可以按星级筛选，点「下一项未评」继续。
+- 客户链接创建或重新核验后，点「复制审阅说明」，检查截止时间和下载权限再发送。访问码请单独告知。允许选片时，访客可以按星级筛选，点「下一项未评」跨页继续。进度统计当前访客在整条链接可见范围内的评分。
 - 采集扩展 0.8.6 可连接多个项目。选择目标项目和文件夹后再上传。已有任务会保留入队时的目标。如果文件夹已删除，先重新选择有效目录再发起新的采集。
 
 [逐项实测与限制](ACCEPTANCE-seek-daily.md)
@@ -132,13 +134,13 @@
 
 ### 安装网页采集扩展
 
-v1.19.0 内置扩展 0.8.6。打开具体作品或商品页面再采集。受限视频可选择自己有权使用的本机文件。淘宝、天猫的商品编号保留需要新版服务与扩展一起使用。
+v1.20.0 内置扩展 0.8.6。打开具体作品或商品页面再采集。受限视频可选择自己有权使用的本机文件。淘宝、天猫的商品编号保留需要新版服务与扩展一起使用。
 
 可在项目「网页采集」下载 0.8.6，解压后重新加载扩展。
 
 如果 NAS 使用 v1.14.5，项目「网页采集」里的下载按钮提供内置版 0.6.1。要使用独立版 **0.8.2**，请从下面的发行包开始。服务器可以继续使用 v1.14.5。[Chrome / Edge 包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-0.8.2.zip) · [Firefox 临时测试包](https://github.com/hongjiahao371-pixel/nas-ai-space/releases/download/clipper-v0.8.2/nas-ai-space-clipper-firefox-0.8.2.xpi)
 
-- **Chrome / Edge**：把 ZIP 解压到长期保留的文件夹。在 Chrome 打开 `chrome://extensions`，或在 Edge 打开 `edge://extensions`，开启「开发者模式／开发人员模式」。Edge 窗口较窄时，先点左上角「扩展」菜单。点「加载已解压的扩展程序／加载解压缩的扩展」，选择含有 `manifest.json` 的 `nas-ai-space-clipper` 文件夹。确认扩展卡片显示 **0.8.2** 且已开启。扩展放在外置盘时，使用前请挂载该盘。[微软安装说明](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading)
+- **Chrome / Edge**：把 ZIP 解压到长期保留的文件夹。在 Chrome 打开 `chrome://extensions`，或在 Edge 打开 `edge://extensions`，开启「开发者模式／开发人员模式」。Edge 窗口较窄时，先点左上角「扩展」菜单。点「加载已解压的扩展程序／加载解压缩的扩展」，选择含有 `manifest.json` 的 `nas-ai-space-clipper` 文件夹。确认扩展卡片显示 **0.8.6** 且已开启。扩展放在外置盘时，使用前请挂载该盘。[微软安装说明](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading)
 - **更新已加载的扩展**：保留原文件夹位置，将新版内容放入其中，再到扩展管理页点「重新加载」，核对卡片版本。
 - Firefox 提供 XPI 测试包，可从 `about:debugging` 的「此 Firefox」临时加载。浏览器重启后需要重新加载。长期安装需要 Mozilla 签名。 [Mozilla 临时安装指南](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 - Safari 提供 Web Extension 源码 ZIP。用 Xcode 的 Safari Web Extension Packager 生成 macOS 宿主应用。宿主与扩展的标识应一致，例如应用为 `org.nasaispace.NAS-AI-Space-Clipper`、扩展为 `org.nasaispace.NAS-AI-Space-Clipper.Extension`。正式分发使用 Apple 的签名流程。 [Apple 打包指南](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)

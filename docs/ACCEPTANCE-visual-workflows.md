@@ -1,6 +1,6 @@
 # 找相似、项目筛选与跨页操作验收
 
-2026-12-21 候选，基线为 v1.19.0。以下对照使用 Seek 的公开资料。速度对比的两端都是 NAS AI Space。测试使用本机临时用户、素材、索引和浏览器配置，未改动 NAS 生产库。
+v1.20.0 发布前隔离实测，基线为 v1.19.0。以下对照使用 Seek 的公开资料。速度对比的两端都是 NAS AI Space。测试使用本机临时用户、素材、索引和浏览器配置，未改动 NAS 生产库。
 
 ## 操作对照
 
@@ -50,4 +50,4 @@ python scripts/test-guest-picks.py --chromium "$CHROME" --firefox --output /tmp/
 
 ## 验证边界
 
-本轮尚未在正式 Intel NAS 上测量端到端延迟，也未合并、部署或发布。与 [Seek 公开的专业格式范围](https://fnnas.com/seek/features/file-management) 相比，X-OCN、部分 RED 原生解码仍缺少可核验的完整支持。桌面剪辑软件导入、受登录限制网站的原件采集也不能由本轮脚本推断通过。
+本页仅记录隔离测试，不能由此推算正式 NAS 的耗时。与 [Seek 公开的专业格式范围](https://fnnas.com/seek/features/file-management) 相比，X-OCN、部分 RED 原生解码仍缺少可核验的完整支持。桌面剪辑软件导入、受登录限制网站的原件采集也不能由本轮脚本推断通过。
