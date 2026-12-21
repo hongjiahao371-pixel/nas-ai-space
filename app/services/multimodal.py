@@ -28,7 +28,7 @@ from app.config import Settings
 from app.services.design_search import MEDIA_SQL, PAGE_BATCH, PAGE_LIMIT, document_pdf, page_count, render_page
 from app.services.local_ai import LocalAIClient
 from app.services.scanner import indexed_source_path
-from app.services.vectors import VectorStore
+from app.services.vectors import VectorStore, similarity_hit_key
 
 logger = logging.getLogger(__name__)
 MODEL_REVISION = "embeddinggemma2-q8-v1"
@@ -319,7 +319,7 @@ class MultimodalService:
         for start in range(0, len(file_ids), 2000):
             hits.extend(self.vectors.search(vector, limit, kind, library_ids, file_ids[start:start+2000],
                                             visual_only=kind != "audio"))
-            hits.sort(key=lambda hit: hit["score"], reverse=True)
+            hits.sort(key=similarity_hit_key)
             del hits[limit:]
         return hits
 

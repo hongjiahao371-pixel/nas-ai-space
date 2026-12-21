@@ -316,6 +316,39 @@ class ApiImprovementsTests(unittest.TestCase):
   self.assertEqual(get('&scene=true').status_code,409)
   self.assertEqual(get('&semantic=false&precise=false').status_code,409)
 
+ def test_similarity_pages_are_stable_when_equal_scores_arrive_in_reverse_order(self):
+  for i in range(9):
+   Image.new("RGB",(40,30),"blue").save(self.library/f"tie-{i}.jpg")
+  scan_library(self.db,self.lib,lambda *_:None,lambda:False)
+  source,*others=self.db.fetchall("SELECT * FROM files ORDER BY id")
+  # Equal fifth and sixth scores straddle the page boundary. Higher scores win over lower IDs.
+  expected=list(reversed(others[6:]))+others[:2]+list(reversed(others[2:6]))
+  hits=[self.hit(source,1)]+[self.hit(row,score) for row,score in zip(expected,[.99,.96,.94,.90,.8,.8,.75,.7,.6,.5])]
+  shuffled=hits.copy()
+  shuffled[5],shuffled[6]=shuffled[6],shuffled[5]
+  url=f"/api/files/{source['id']}/visual-similar"
+  search=self.main.state.search
+  model=search.multimodal
+  for indexed,backend in ((True,model.vectors),(False,search.vectors)):
+   with self.subTest(indexed=indexed),patch.object(model,'enabled',indexed),patch.object(
+       model,'indexed_reference',return_value=[1.0]),patch.object(search.vectors,'representative_vector',return_value=[1.0]),patch.object(
+       backend,'search',side_effect=[shuffled,hits]):
+    ids=[]
+    for offset in (0,5):
+     response=self.client.get(url,headers=self.headers,params={'kind':'image','limit':5,'offset':offset})
+     self.assertEqual(response.status_code,200,response.text)
+     ids.extend(item['id'] for item in response.json()['results'])
+    self.assertEqual(ids,[row['id'] for row in expected])
+
+ def test_visual_ties_sorted_before_trimming_merged_batches(self):
+  service=self.main.state.search.multimodal
+  ids=list(range(2,2002))+[1]
+  hits=[[{'score':.9,'payload':{'file_id':3}},{'score':.8,'payload':{'file_id':2}}],
+        [{'score':.8,'payload':{'file_id':1}}]]
+  with patch.object(service.vectors,'search',side_effect=hits):
+   result=service.visual_hits([1.],2,'image',None,ids)
+  self.assertEqual([hit['payload']['file_id'] for hit in result],[3,1])
+
  def test_indexed_similarity_skips_pixels_and_rechecks_metadata(self):
   model=self.main.state.search.multimodal
   source,other=self.files

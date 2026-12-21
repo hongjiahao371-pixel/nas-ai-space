@@ -11,6 +11,12 @@ import httpx
 from app.config import Settings
 
 
+def similarity_hit_key(hit: dict[str, Any]) -> tuple[float, int, str]:
+    """Keep tied files and their matching points stable across independent page requests."""
+    payload = hit.get("payload") or {}
+    return (-float(hit.get("score") or 0), int(payload.get("file_id") or 0), str(hit.get("id", "")))
+
+
 class VectorStore:
     def __init__(self, settings: Settings):
         self.settings = settings

@@ -3,6 +3,10 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.20.1] - 2026-12-21
+
+- Keep equal-score visual search results in a consistent order when moving between pages.
+
 ## [1.20.0] - 2026-12-21
 
 - Reuse verified image and document page embeddings for similarity search.

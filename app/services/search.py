@@ -12,7 +12,7 @@ from typing import Any
 from app.services.design_search import PAGE_LIMIT, supports_pages
 from app.database import Database
 from app.services.local_ai import LocalAIClient
-from app.services.vectors import VectorStore
+from app.services.vectors import VectorStore, similarity_hit_key
 
 logger = logging.getLogger(__name__)
 
@@ -749,7 +749,7 @@ class SearchService:
         files=self._files_by_ids(candidates,'id,name,kind,mime_type,size,mtime_ns,width,height,duration,relative_path,ai_caption,library_id,status,path')
         results=[];seen=set()
         enabled_libraries={row['id'] for row in self.database.fetchall('SELECT id FROM libraries WHERE enabled=1')}
-        for hit in sorted(hits,key=lambda h:float(h['score']),reverse=True):
+        for hit in sorted(hits, key=similarity_hit_key):
             payload=hit.get('payload') or {};file_id=int(payload.get('file_id') or 0);row=files.get(file_id)
             if not row or row['status']=='missing' or file_id==exclude_id or file_id in seen or row['library_id'] not in enabled_libraries:continue
             if library_ids is not None and row['library_id'] not in library_ids:continue
@@ -791,12 +791,12 @@ class SearchService:
         window = max(80, limit * 5)
         permitted = set(file_ids) if file_ids is not None else None
         if file_ids is None:
-            hits = self.vectors.search(vector, window, kind, library_ids)
+            hits = sorted(self.vectors.search(vector, window, kind, library_ids), key=similarity_hit_key)
         else:
             hits = []
             for start in range(0, len(file_ids), 2000):
                 hits.extend(self.vectors.search(vector, window, kind, library_ids, file_ids[start:start+2000]))
-                hits.sort(key=lambda hit: hit["score"], reverse=True)
+                hits.sort(key=similarity_hit_key)
                 del hits[window:]
         enabled = {r["id"] for r in self.database.fetchall("SELECT id FROM libraries WHERE enabled=1")}
         # 候选一次批量取回（SELECT * 保持原有完整字段），替代逐条 get_file 的 N+1
