@@ -1,4 +1,5 @@
 """Admin cache inventory against an isolated database and an offline S3 client."""
+import io
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -52,6 +53,77 @@ class CloudInventoryTests(unittest.TestCase):
         self.enterContext(patch.dict(main.app.dependency_overrides, {main.require_auth: lambda: self.actor}))
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
+
+    def test_probe_requires_admin_and_configuration_and_no_overlap(self):
+        path = "/api/settings/cloud-cache/probe"
+        with patch.dict(self.actor, role="member"):
+            self.assertEqual(self.client.post(path).status_code, 403)
+        with self.cache._testing:
+            self.assertEqual(self.client.post(path).status_code, 409)
+        self.cache.settings = replace(self.cache.settings, share_cache_access_key="")
+        self.assertEqual(self.client.post(path).status_code, 409)
+        self.assertIn("访问凭据", self.client.get("/api/settings/cloud-cache").json()["setup_hint"])
+        self.cache.client.put_object.assert_not_called()
+
+    def test_probe_reads_exact_bytes_removes_only_temporary_version_and_protects_data(self):
+        path = "/api/settings/cloud-cache/probe"
+        old = self.register()
+        store = self.cache.client
+        store.put_object.return_value = {"VersionId": "own-test-version"}
+        store.get_object.side_effect = lambda **kw: {"Body": io.BytesIO(store.put_object.call_args.kwargs["Body"])}
+        with patch.object(self.cache, "_anonymous_denied", return_value=True):
+            report = self.client.post(path).json()
+        self.assertTrue(report["ok"])
+        params = store.put_object.call_args.kwargs
+        self.assertEqual(len(params["Body"]), 32)
+        self.assertEqual(params["IfNoneMatch"], "*")
+        self.assertTrue(params["Key"].startswith(PREFIX + "access-check-"))
+        self.assertNotEqual(params["Key"], old)
+        self.assertNotIn(params["Key"], str(report))
+        store.delete_object.assert_called_once_with(Bucket="private", Key=params["Key"], VersionId="own-test-version")
+        self.assertEqual(self.cache.summary()["objects"], 1)
+
+    def test_failed_probe_reports_sanitized_stage_and_never_deletes_unconfirmed_writes(self):
+        path = "/api/settings/cloud-cache/probe"
+        store = self.cache.client
+        store.put_object.side_effect = RuntimeError("secret-url")
+        response = self.client.post(path)
+        self.assertNotIn("secret-url", response.text)
+        self.assertEqual(response.json()["stage"], "write")
+        store.delete_object.assert_not_called()
+        store.put_object.side_effect = None
+        store.get_object.return_value = {"Body": io.BytesIO(b"wrong")}
+        self.assertEqual(self.client.post(path).json()["stage"], "read")
+        store.delete_object.assert_called_once()
+        store.get_object.side_effect = lambda **kw: {"Body": io.BytesIO(store.put_object.call_args.kwargs["Body"])}
+        with patch.object(self.cache, "_anonymous_denied", return_value=False):
+            self.assertEqual(self.client.post(path).json()["stage"], "privacy")
+        store.delete_object.side_effect = RuntimeError("secret-url")
+        with patch.object(self.cache, "_anonymous_denied", return_value=True):
+            response = self.client.post(path)
+        self.assertNotIn("secret-url", response.text)
+        self.assertEqual(response.json()["stage"], "cleanup")
+        self.assertEqual(store.delete_object.call_count, 3)
+
+    def test_limits_require_admin_and_apply_without_purging_existing_objects(self):
+        url = "/api/settings/cloud-cache"
+        path = url + "/limits"
+        mib = 1024 * 1024
+        self.register()
+        limits = {"max_assets": 3, "max_object_bytes": 50*mib, "max_share_bytes": 80*mib}
+        self.assertEqual(self.client.get(url).json()["limits"], {
+            "max_assets": 20, "max_object_bytes": 512*mib, "max_share_bytes": 4096*mib,
+        })
+        with patch.dict(self.actor, role="member"):
+            self.assertEqual(self.client.put(path, json=limits).status_code, 403)
+        for update in ({"max_assets": True}, {"max_assets": 101}, {"max_object_bytes": 0},
+                       {"max_share_bytes": 49*mib}, {"max_object_bytes": 51*mib+1}, {"max_share_bytes": 65536*mib}):
+            self.assertEqual(self.client.put(path, json=limits | update).status_code, 422)
+        self.assertEqual(self.client.put(path, json=limits).json(), limits)
+        report = self.client.get(url).json()
+        self.assertEqual(report["limits"], limits)
+        self.assertEqual(report["objects"], 1)
+        self.cache.client.delete_object.assert_not_called()
 
     def register(self, name="Camera", *, size=100, ready=1, backend=None, key=None):
         asset = self.ws.create_asset(self.project, self.file, None, name, self.owner)

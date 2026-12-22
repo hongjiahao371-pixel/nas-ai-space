@@ -75,7 +75,7 @@ function createSourceSetup() {
 
   function newPicker(host, first) {
     const selected = new Map(), tree = [], expanded = new Set();
-    let busy = false, message = '', mode = 'loading';
+    let busy = false, message = '', mode = 'loading', editing = false;
     const session = {added:[]};
     const current = () => session === (first ? homePicker : picker);
     const contains = (parent,child) => parent === child || child.startsWith(parent.replace(/\/$/,'') + '/');
@@ -86,22 +86,34 @@ function createSourceSetup() {
     const button = (cmd,title,cls='text-button',disabled=false) =>
       `<button type="button" data-pick="${cmd}" class="${cls}" ${disabled || busy ? 'disabled':''}>${esc(title)}</button>`;
 
-    async function browse(parent,offset=0) {
+    async function browse(parent,offset=0,query=parent?.filter || '') {
       const page = parent || session;
       if (page.loading) return;
       page.loading = true;
+      page.retry = {offset,query};
       page.error = '';
+      if (parent && !offset) {
+        // Results from another filter must not be offered on failure or while searching.
+        parent.children = [];
+        parent.more = null;
+        for (const path of expanded) if (path !== parent.path && contains(parent.path,path)) expanded.delete(path);
+      }
       render();
       try {
         const params = new URLSearchParams({path:parent?.path || '',offset});
+        if (query) params.set('q',query);
         const data = await api('/api/libraries/folders?'+params);
         if (!current()) return;
         const nodes = parent ? (parent.children ??= []) : tree;
         if (!offset) nodes.length = 0;
+        const seen = new Set(nodes.map(row=>row.path));
         for (const f of data.folders) {
+          if (seen.has(f.path)) continue;
           nodes.push({...f, trail:parent ? parent.trail+' / '+f.name : label(f)});
         }
         page.more = data.next_offset;
+        page.filter = page.term = query;
+        if (parent && (query || nodes.length > 8 || page.more!=null)) page.searchable=true;
         if (!parent) mode = tree.length === 1 && first && tree[0].readable !== false ? 'quick' : 'choose';
       } catch(error) {
         page.error = error.message;
@@ -112,14 +124,35 @@ function createSourceSetup() {
       }
     }
 
-    function toggle(node,on) {
+    function toggle(node,on,redraw=true) {
       if (on) {
         if (conflict(node.path) || node.readable === false || checked(node.path)) return;
         for (const k of selected.keys()) if (contains(node.path,k)) selected.delete(k);
         selected.set(node.path,{...node, display:label(node).slice(0,80)});
       } else selected.delete(node.path);
+      if (!selected.size) editing=false;
       message = '';
-      render();
+      if (redraw) render();
+    }
+
+    // Selecting a filtered batch must never widen a previously chosen subfolder.
+    function available(node) {
+      return node.children.filter(child => child.readable !== false && !conflict(child.path) &&
+        !checked(child.path) && ![...selected.keys()].some(k=>contains(child.path,k)));
+    }
+
+    function searchRow(node,id) {
+      if (!node.searchable) return '';
+      const pending = node.loading || busy;
+      const candidates = node.filter && !pending && !node.error ? available(node) : [];
+      return `<div class="source-filter">
+        <input type="search" data-find-folder="${id}" autocomplete="off" maxlength="255"
+         placeholder="搜索本层文件夹" aria-label="在${esc(label(node))}中查找子文件夹"
+         value="${esc(node.term || '')}" ${pending?'disabled':''}>
+        ${button('find-'+id,'搜索','text-button',pending)}
+        ${node.filter || node.error ? button('clear-'+id,'清除','text-button',pending) : ''}
+        ${candidates.length>1?button('batch-'+id,'勾选下方 '+candidates.length+' 个可选文件夹','text-button',node.term.trim()!==node.filter):''}
+      </div>`;
     }
 
     let visible;
@@ -136,14 +169,17 @@ function createSourceSetup() {
           <span title="${esc(node.trail)}">${esc(label(node))}</span></label>
           ${hint?`<small>${hint}</small>`:''}
           ${unavailable||existing?'':button('expand-'+id,open?'收起':'展开')}</div>
-          ${open ? `<div class="source-children">${folderRows(node.children || [],depth+1)}
-            ${node.loading?'<small>正在读取…</small>':node.error?`<small>${esc(node.error)} ${button('more-'+id,'重试')}</small>`:
-              node.more!=null?button('more-'+id,'更多文件夹'):node.children?.length?'':'<small>没有子文件夹，可勾选当前目录。</small>'}</div>`:''}`;
+          ${open ? `<div class="source-children">${searchRow(node,id)}${folderRows(node.children || [],depth+1)}
+            ${node.loading?'<small>正在读取…</small>':node.error?`<small>${esc(node.error)} ${button('retry-'+id,'重试')}</small>`:
+              node.more!=null?button('more-'+id,'更多文件夹'):node.children?.length?'':node.filter?'<small>本层没有匹配项，请更换关键词。</small>':'<small>没有子文件夹，可勾选当前目录。</small>'}</div>`:''}`;
       }).join('');
     }
 
     function render() {
       const scroll = host.querySelector('.source-tree')?.scrollTop || 0;
+      const chosenScroll = host.querySelector('.source-selection')?.scrollTop || 0;
+      const rename = host.contains(document.activeElement) ? document.activeElement.dataset.rename : null;
+      const cursor = rename!=null ? document.activeElement.selectionStart : null;
       const quick = mode === 'quick', root = tree[0];
       visible = [];
       let content, title;
@@ -151,9 +187,9 @@ function createSourceSetup() {
         title = '正在检查资料位置';
         content = '<p>只查看已授权的文件夹。</p>';
       } else if (quick) {
-        title = '把这个文件夹加入素材库？';
-        content = `<p>这是安装时授权的目录，也可以只选其中一部分。</p>
-          <div class="source-root"><div>${folderIcon}<div><b>${esc(label(root))}</b><small>NAS 资料目录 · 只读扫描</small></div><span>可读取</span></div>
+        title = '确认扫描范围';
+        content = `<p>已带入安装时授权的目录。扫描后就能按文件名查找，AI 分析可稍后开启。</p>
+          <div class="source-root"><div>${folderIcon}<div><b>${esc(label(root))}</b><small>只读扫描 · 原件保留在原处</small></div><span>可读取</span></div>
           <footer><small>包含所有子文件夹</small>${button('partial','只选部分文件夹 ›')}</footer></div>`;
       } else if (!tree.length || tree.every(n=>n.readable===false)) {
         title = '还没有可读取的资料目录';
@@ -164,22 +200,39 @@ function createSourceSetup() {
         const chosen = [...selected.values()];
         content = `<p>勾选目录会包含其子文件夹，展开只用于浏览。</p>
           <div class="source-tree">${folderRows(tree)}</div>
-          ${chosen.length?`<div class="source-selection">${chosen.map((node,i)=>`<div><div>${esc(node.trail)}</div>
+          ${chosen.length?`<div class="source-summary">
+            <b>已选 ${chosen.length} 个文件夹</b>
+            ${button('edit',editing?'完成改名':'修改显示名称')}
+          </div>
+          <div class="source-selection" ${editing?'':'hidden'}>${chosen.map((node,i)=>`<div><div>${esc(node.trail)}</div>
             <label>显示名称<input type="text" data-rename="${i}" required maxlength="80" value="${esc(node.display)}" ${busy?'disabled':''}></label>
-            ${button('remove-'+i,'移除')}</div>`).join('')}</div>`:'<small>尚未选择文件夹，不会自动扫描根目录。</small>'}`;
+            ${button('remove-'+i,'移除')}</div>`).join('')}</div>
+            ${editing?'':`<div class="source-tags">${chosen.map((node,i)=>`<button type="button"
+              title="${esc(node.trail)}" aria-label="移除 ${esc(node.trail)}"
+              data-pick="untag-${i}" ${busy?'disabled':''}>${esc(node.display || node.trail)} <span>×</span></button>`).join('')}</div>`}`:
+            '<small>尚未选择文件夹，不会自动扫描根目录。</small>'}`;
       }
       const noDirs = !tree.length || tree.every(n=>n.readable===false);
+      const labelSave = quick ? '扫描整个目录' :
+        (session.retryPending ? '重试添加' : '扫描所选文件夹') + (selected.size?'（'+selected.size+'）':'');
       host.innerHTML = `<span class="eyebrow">${first?'首次使用 · 管理员已就绪':'资料来源'}</span>
         <h2>${title}</h2>${content}
-        ${noDirs?'':'<p class="source-note">原件不会移动或改名。成员的访问权限单独设置。</p>'}
+        ${noDirs?'':`<p class="source-note">${quick?'':'原件不会移动或改名。'}成员的访问权限单独设置。</p>`}
         <div class="source-message" role="status">${esc(message)}</div>
         <footer class="source-actions">
-        ${button('cancel',first?'稍后再说':'取消')}
+        ${session.added.length && !session.reloadOnly ? button('done','查看已添加的素材') : button('cancel',first?'稍后再说':'取消')}
         ${session.reloadOnly?button('reload','重新检查','primary'):mode==='loading'?'':noDirs?button('check','重新检查','primary'):
-          button('save',busy?'正在添加…':quick?'扫描「'+label(root)+'」':'扫描所选文件夹'+(selected.size?'（'+selected.size+'）':''),'primary',!quick&&!selected.size)}
+          button('save',busy?'正在添加…':labelSave,'primary',!quick&&!selected.size)}
         </footer>`;
       const box=host.querySelector('.source-tree');
       if (box) box.scrollTop=scroll;
+      const selection = host.querySelector('.source-selection');
+      if (selection) selection.scrollTop=chosenScroll;
+      if (rename!=null && !busy) {
+        const field = host.querySelector(`[data-rename="${rename}"]`);
+        field?.focus({preventScroll:true});
+        field?.setSelectionRange(cursor,cursor);
+      }
       for (const el of host.querySelectorAll('[data-folder]')) {
         const path = visible[Number(el.dataset.folder)].path;
         el.indeterminate = !el.checked && [...selected.keys()].some(k=>contains(path,k));
@@ -190,7 +243,15 @@ function createSourceSetup() {
       if (busy || awaiting || !current() || !isAdmin()) return;
       const batch = mode==='quick' ? [{...tree[0],display:label(tree[0]).slice(0,80)}] : [...selected.values()];
       if (!batch.length) return;
-      if (batch.some(x => !x.display.trim())) { message='请填写显示名称'; return render(); }
+      const invalid=batch.findIndex(x=>!x.display.trim());
+      if (invalid>=0) {
+        editing=true;
+        message='请填写显示名称';
+        render();
+        host.querySelector(`[data-rename="${invalid}"]`)?.focus();
+        return;
+      }
+      message='';
       const user = state.user, created = session.added, failed = [];
       busy = awaiting = true;
       render();
@@ -225,8 +286,25 @@ function createSourceSetup() {
       }
     }
     host.oninput = event => {
+      if (event.target.hasAttribute('data-find-folder')) {
+        const index = event.target.dataset.findFolder, node=visible[Number(index)];
+        node.term=event.target.value;
+        const batch = host.querySelector(`[data-pick="batch-${index}"]`);
+        if (batch) batch.disabled=node.term.trim()!==node.filter;
+      }
       if (event.target.hasAttribute('data-rename')) {
         [...selected.values()][Number(event.target.dataset.rename)].display=event.target.value;
+        if (message==='请填写显示名称' && [...selected.values()].every(x=>x.display.trim())) {
+          message='';
+          host.querySelector('.source-message').textContent='';
+        }
+      }
+    };
+    host.onkeydown = event => {
+      const key=event.target.dataset.findFolder;
+      if (key!=null && event.key==='Enter' && !event.isComposing) {
+        event.preventDefault();
+        host.querySelector(`[data-pick="find-${key}"]`)?.click();
       }
     };
     host.onchange = event => {
@@ -243,6 +321,24 @@ function createSourceSetup() {
       const node=visible[Number(index)];
       if (cmd==='cancel') return first ? dismissal() : closeModal(modal);
       if (cmd==='save') return save();
+      if (cmd==='done') {
+        session.retryPending=false;
+        if (first) renderFirst();
+        else closeModal(modal);
+        return enterLibrary(session.added,true);
+      }
+      if (cmd==='edit') {
+        editing=!editing;
+        render();
+        if (editing) host.querySelector('[data-rename]')?.focus();
+        return;
+      }
+      if (cmd==='find' || cmd==='clear') return browse(node,0,cmd==='clear'?'':(node.term || '').trim());
+      if (cmd==='retry') return browse(node,node.retry.offset,node.retry.query);
+      if (cmd==='batch' && node.filter && node.term.trim()===node.filter && !node.loading && !node.error) {
+        for (const folder of available(node)) toggle(folder,true,false);
+        return render();
+      }
       if (cmd==='check') return browse();
       if (cmd==='reload') {
         if (!await loadLibraries()) return;
@@ -252,7 +348,7 @@ function createSourceSetup() {
         if (!first && current()) closeModal(modal);
         return enterLibrary(session.added,true);
       }
-      if (cmd==='remove') return toggle([...selected.values()][Number(index)],false);
+      if (cmd==='remove' || cmd==='untag') return toggle([...selected.values()][Number(index)],false);
       if (cmd==='more') return browse(node,node.more || 0);
       if (cmd==='partial') {
         mode='choose';
@@ -277,6 +373,8 @@ function createSourceSetup() {
     $('#librarySource').value = ids.length===1 ? String(ids[0]) : '';
     for (const name of ['libraryKind','libraryStatus','libraryTag']) $('#'+name).value='';
     $('#libraryFavorite').checked=false;
+    restoreMediaValues('library');
+    $('#libraryCriteria').open=false;
     renderLibTrees();
     showView('library');
   }
@@ -394,7 +492,7 @@ function createSourceSetup() {
     status.innerHTML=lines.join('');
     status.hidden=!lines.length;
     if (!state.libraryItems.length && lines.length && !hasFiles && !$('#libraryKind').value &&
-        !$('#libraryStatus').value && !$('#libraryTag').value && !$('#libraryFavorite').checked) {
+        !$('#libraryStatus').value && !$('#libraryTag').value && !$('#libraryFavorite').checked && !Object.keys(mediaValues('library')).length) {
       $('#libraryResults').replaceChildren();
     }
   }

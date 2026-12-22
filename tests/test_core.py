@@ -5532,7 +5532,6 @@ class PreviewSecurityTests(unittest.TestCase):
         self.assertFalse(destination.exists())
 
     def test_psd_index_prefills_thumbnail_cache(self) -> None:
-        import hashlib
 
         _, library_path, database, library = self._temp_db("nas-ai-psd-cache-")
         psd_path = library_path / "art.psd"
@@ -5548,16 +5547,14 @@ class PreviewSecurityTests(unittest.TestCase):
             def composite():
                 return Image.new("RGB", (1024, 512), "#7a3bd0")
 
-        key = hashlib.sha256(
-            f"{file['path']}:{file['mtime_ns']}:{settings.thumbnail_size}".encode()
-        ).hexdigest()
-        cache_file = settings.cache_dir / "thumbnails" / key[:2] / f"{key}.jpg"
-        cache_file.unlink(missing_ok=True)
-        self.addCleanup(lambda: cache_file.unlink(missing_ok=True))
-        local_settings = replace(settings, cache_dir=Path(tempfile.mkdtemp(prefix="nas-ai-psd-cache-dir-")))
+        from app.services.thumbnails import cached
+        local_settings = replace(settings, cache_dir=library_path.parent / "local-cache")
+        local_settings.cache_dir.mkdir(exist_ok=True)
         with patch("psd_tools.PSDImage.open", return_value=FakePsd()):
             result, _ = index_file(file, local_settings, LocalAIClient(local_settings))
         self.assertEqual(result["metadata"]["decoder"], "psd-tools")
+        cache_file = cached(local_settings, file, local_settings.thumbnail_size, "image",
+                            lambda *_: self.fail("cached PSD should not be rendered twice"))
         self.assertTrue(cache_file.is_file())
         with Image.open(cache_file) as cached:
             self.assertLessEqual(max(cached.size), settings.thumbnail_size)

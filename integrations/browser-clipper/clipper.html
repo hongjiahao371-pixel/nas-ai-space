@@ -41,9 +41,31 @@
   </section>
   <details id="uploads">
     <summary>上传队列<span id="uploadCount" aria-live="polite"></span></summary>
+    <label class="check" id="problemsLabel" hidden><input id="problems" type="checkbox">只看失败和待核对</label>
+    <p class="hint" id="repairHint" hidden>最近 100 条记录中可补传的来源、标签和提示词保存在本机。放弃此项即可清除补传信息。</p>
+    <p id="queueNote" role="status" aria-live="polite"></p>
     <p class="hint" id="uploadEmpty">还没有上传记录。</p>
     <ul id="uploadList"></ul>
   </details>
+  <dialog id="repairDialog" aria-labelledby="repairHeading">
+    <form id="repairForm">
+      <header>
+        <h2 id="repairHeading">补传本机原件</h2>
+        <p id="repairTarget"></p>
+        <p id="repairSource"></p>
+      </header>
+      <label>选择有权使用的文件，可多选
+        <input id="repairFiles" type="file" multiple accept=".jpg,.jpeg,.png,.gif,.webp,.svg,.mp4">
+      </label>
+      <p class="hint">只预选名称和类型唯一匹配的文件。请逐项核对，未配对的留到下次。每批最多 20 个文件，共 200 MB。</p>
+      <div id="repairRows"></div>
+      <div id="repairFooter">
+        <span id="repairNote" role="status" aria-live="polite"></span>
+        <button type="button" id="repairClose">取消</button>
+        <button type="submit" class="primary" id="repairSend" disabled>确认补传</button>
+      </div>
+    </form>
+  </dialog>
   <div class="tools">
     <button id="scan" type="button">查找本页素材</button>
     <button id="capture" type="button">可见区域截图</button>

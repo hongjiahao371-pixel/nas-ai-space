@@ -7,7 +7,7 @@ import time
 from contextlib import closing
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from threading import RLock
+from threading import Lock, RLock
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from pathlib import Path
@@ -32,12 +32,20 @@ SIGNED_URL_SECONDS = 300
 OBJECT_PREFIX = "nas-ai-space/video-cache/"
 
 
+def cache_limits(database: Database) -> dict[str, int]:
+    # One settings row keeps all three ceilings consistent during updates.
+    return database.get_setting("share_cache_limits") or {
+        "max_assets": MAX_ASSETS, "max_object_bytes": MAX_OBJECT_BYTES, "max_share_bytes": MAX_SHARE_BYTES,
+    }
+
+
 class ShareCloudCache:
     def __init__(self, database: Database, settings: Settings):
         self.database = database
         self.settings = settings
         self.workspaces = WorkspaceService(database)
         self._lock = RLock()
+        self._testing = Lock()
         self.origin = self._origin(settings.share_cache_endpoint)
         self.backend = hashlib.sha256(
             f"{self.origin}\n{settings.share_cache_bucket}\n{settings.share_cache_region}".encode(),
@@ -226,13 +234,14 @@ class ShareCloudCache:
             raise ValueError("核对期间交付内容已更新，请刷新后重试")
         return result
 
-    def video_scope(self, share):
+    def video_scope(self, share, limits=None):
         """Bound the snapshot by both assets and video versions, without loading comments."""
+        max_assets = (limits or cache_limits(self.database))["max_assets"]
         page = self.workspaces.list_assets(
-            share["project_id"], **self.workspaces.share_asset_filters(share), limit=MAX_ASSETS + 1,
+            share["project_id"], **self.workspaces.share_asset_filters(share), limit=max_assets + 1,
         )
-        if page["total"] > MAX_ASSETS:
-            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 项交付素材，请缩小分享范围")
+        if page["total"] > max_assets:
+            raise ValueError(f"一次最多缓存 {max_assets} 项交付素材，请缩小分享范围")
         pinned = share["options"].get("version_id")
         history = bool(share["can_view_versions"] and pinned is None)
         selected = {item["id"]: pinned or item["version_id"] for item in page["items"]}
@@ -245,11 +254,11 @@ class ShareCloudCache:
                 FROM asset_versions av LEFT JOIN files f ON f.id=av.file_id
                 WHERE {field} IN ({','.join('?' for _ in selected)}) AND av.archived_at IS NULL AND av.kind='video'
                 ORDER BY av.asset_id, av.version_number DESC LIMIT ?""",
-            [*(selected if history else selected.values()), MAX_ASSETS + 1],
+            [*(selected if history else selected.values()), max_assets + 1],
         )
         videos = [v for v in rows if history or selected.get(v["asset_id"]) == v["id"]]
-        if len(videos) > MAX_ASSETS:
-            raise ValueError(f"一次最多缓存 {MAX_ASSETS} 个视频版本，请缩小范围或仅分享当前版")
+        if len(videos) > max_assets:
+            raise ValueError(f"一次最多缓存 {max_assets} 个视频版本，请缩小范围或仅分享当前版")
         return page, videos
 
     def _delivery_videos(self, share_id: int):
@@ -349,7 +358,9 @@ class ShareCloudCache:
         quality = share["options"].get("cloud_quality")
         if quality not in LOW_BITRATE_PROFILES:
             raise ValueError("此分享没有选择云缓存画质")
-        _, videos = self.video_scope(share)
+        limits = cache_limits(self.database)
+        _, videos = self.video_scope(share, limits)
+        max_object, max_share = limits["max_object_bytes"], limits["max_share_bytes"]
         if repair_version is not None:
             videos = [v for v in videos if v["id"] == repair_version]
             if not videos:
@@ -396,8 +407,10 @@ class ShareCloudCache:
                 missing += 1
                 continue
             size, fingerprint = self._fingerprint(path)
-            if not 0 < size <= MAX_OBJECT_BYTES or total_size + size > MAX_SHARE_BYTES:
-                raise ValueError("云缓存达到单文件 512 MB 或单分享 4 GB 限制")
+            if not 0 < size <= max_object:
+                raise ValueError(f"请检查视频代理，单个文件须在 {max_object // 1048576} MiB 以内")
+            if total_size + size > max_share:
+                raise ValueError(f"云缓存达到单分享 {max_share // 1048576} MiB 限制")
             total_size += size
             with self._lock:
                 self._share(share_id, revision)
@@ -409,8 +422,8 @@ class ShareCloudCache:
                              AND julianday(l.expires_at)>julianday('now')""",
                         (share_id, self.backend, repair_version),
                     )
-                    if used["bytes"] + size > MAX_SHARE_BYTES:
-                        raise ValueError("云缓存达到单分享 4 GB 限制")
+                    if used["bytes"] + size > max_share:
+                        raise ValueError(f"云缓存达到单分享 {max_share // 1048576} MiB 限制")
                 object_row = self.database.fetchone(
                     """SELECT object_key, ready FROM cloud_cache_objects
                        WHERE backend = ? AND version_id = ? AND quality = ? AND fingerprint = ?""",
@@ -480,20 +493,84 @@ class ShareCloudCache:
         with httpx.stream("GET", url, headers={"Range": "bytes=0-0"}, timeout=8, trust_env=False) as response:
             return response.status_code in {401, 403}
 
-    def _check_bucket(self) -> None:
-        key = OBJECT_PREFIX + "access-check-" + secrets.token_hex(24)
-        bucket = self.settings.share_cache_bucket
+    def setup_hint(self) -> str:
+        if self.settings.share_cache_endpoint and not self.origin:
+            return "对象存储地址无效，请配置 HTTPS 服务地址，路径和桶名需分开填写。"
+        missing = [label for label, value in (
+            ("服务地址", self.origin), ("存储桶", self.settings.share_cache_bucket),
+            ("访问凭据", self.settings.share_cache_access_key and self.settings.share_cache_secret_key),
+        ) if not value]
+        return "请在部署配置中补充" + "、".join(missing) + "，然后重建应用容器。" if missing else ""
+
+    @staticmethod
+    def _probe_failure(error: Exception, stage: str) -> str:
+        # Do not expose raw S3 errors, URLs, object names, request headers or credentials.
+        from botocore.exceptions import ClientError, ConnectionError, ReadTimeoutError
+
+        code = error.response.get("Error", {}).get("Code", "") if isinstance(error, ClientError) else ""
+        if code == "NoSuchBucket":
+            return "找不到存储桶，请检查桶名、区域和服务地址。"
+        if code in {"InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidToken", "ExpiredToken"}:
+            return "签名验证失败，请检查访问凭据和区域。"
+        if code == "RequestTimeTooSkewed":
+            return "NAS 时间偏差过大，请同步系统时间后重试。"
+        if isinstance(error, (ConnectionError, ReadTimeoutError)):
+            return "连接失败，请检查网络、服务地址和 HTTPS 证书。"
+        return {
+            "write": "无法写入对象存储，请检查存储桶、区域和写入权限。",
+            "read": "无法读取测试对象，请检查读取权限和存储桶配置。",
+            "privacy": "无法验证私有访问，请检查网络和禁止匿名读取的策略。",
+        }[stage]
+
+    def probe(self) -> dict:
+        if not self._testing.acquire(blocking=False):
+            raise ValueError("正在检查对象存储，请稍后重试")
         try:
-            self.client.put_object(Bucket=bucket, Key=key, Body=b"0", CacheControl="no-store")
-        except Exception:
-            raise RuntimeError("无法写入对象存储，请检查存储桶和权限") from None
-        try:
-            if not self._anonymous_denied(key):
-                raise RuntimeError("对象存储允许匿名读取，或无法验证私有访问。请使用私有存储桶")
-        except httpx.HTTPError:
-            raise RuntimeError("无法验证对象存储是否禁止匿名读取") from None
+            return self._probe_bucket(read=True)
         finally:
-            self.client.delete_object(Bucket=bucket, Key=key)
+            self._testing.release()
+
+    def _check_bucket(self) -> None:
+        result = self._probe_bucket(read=False)
+        if not result["ok"]:
+            raise RuntimeError(result["message"])
+
+    def _probe_bucket(self, *, read: bool) -> dict:
+        key = OBJECT_PREFIX + "access-check-" + secrets.token_hex(24)
+        target = {"Bucket": self.settings.share_cache_bucket, "Key": key}
+        data = secrets.token_bytes(32) if read else b"0"
+        try:
+            written = self.client.put_object(**target, Body=data, CacheControl="private, no-store",
+                                             **({"IfNoneMatch": "*"} if read else {}))
+        except Exception as exc:
+            # Never delete after a failed write. The object, if any, might predate this request.
+            return {"ok": False, "stage": "write", "message": self._probe_failure(exc, "write")}
+        stage = "read" if read else "privacy"
+        error = ""
+        try:
+            if read:
+                remote = self.client.get_object(**target)
+                with closing(remote["Body"]) as stream:
+                    if stream.read(len(data) + 1) != data:
+                        error = "测试对象读回内容不一致，请检查存储服务和代理。"
+            if not error:
+                stage = "privacy"
+                if not self._anonymous_denied(key):
+                    error = "存储桶允许匿名读取或未明确拒绝访问，请改用私有存储桶。"
+        except Exception as exc:
+            error = self._probe_failure(exc, stage)
+        finally:
+            try:
+                # A bare DELETE leaves a marker and the test data behind in versioned buckets.
+                if isinstance(written, dict) and written.get("VersionId"):
+                    target["VersionId"] = written["VersionId"]
+                self.client.delete_object(**target)
+            except Exception:
+                if not error:
+                    stage = "cleanup"
+                error += "测试对象未确认清理，请检查删除权限、版本策略和 access-check- 临时对象。"
+        return {"ok": not error, "stage": stage if error else "complete",
+                "message": error or "已写入并读回测试数据，匿名访问被拒绝，测试对象已清理。"}
 
     @staticmethod
     def _check_link_revision(connection, share_id: int, revision: str, quality: str) -> None:
@@ -575,7 +652,10 @@ class ShareCloudCache:
                       coalesce(sum(idle_at IS NOT NULL),0) AS idle
                FROM cloud_cache_objects WHERE backend=? AND ready=1""", (self.backend,),
         )
-        return counts | {"configured": self.configured, "idle_days": self.retention_days()}
+        return counts | {
+            "configured": self.configured, "idle_days": self.retention_days(), "limits": cache_limits(self.database),
+            "setup_hint": self.setup_hint(),
+        }
 
     def purge(self, share_id: int | None = None) -> int:
         if not self.configured:

@@ -71,12 +71,17 @@ class Wizard:
             raise ValueError('不显示隐藏目录')
         return path
 
-    def folders(self, value):
+    def folders(self, value, *, query='', offset=None):
+        if offset is not None and not 0 <= offset <= 100000:
+            raise ValueError('分页位置无效')
         if not value:
             return {'path': '', 'parent': None, 'folders': [{'name': p.name or str(p), 'path': str(p)} for p in self.roots]}
         path = self.folder(value)
         folders = []
+        term = query.strip().casefold()
         for child in path.iterdir():
+            if term and term not in child.name.casefold():
+                continue
             if child.name.startswith('.') or child.is_symlink():
                 continue
             try:
@@ -84,10 +89,16 @@ class Wizard:
                 folders.append({'name': child.name, 'path': str(resolved)})
             except (ValueError, OSError):
                 continue
-        if len(folders) > 1000:
+        if offset is None and len(folders) > 1000:
             raise ValueError('子目录超过1000个，请在路径栏填写更具体的资料目录')
-        return {'path': str(path), 'parent': '' if path in self.roots else str(path.parent),
-                'folders': sorted(folders, key=lambda v: v['name'].casefold())}
+        folders.sort(key=lambda v: (v['name'].casefold(), v['name']))
+        result = {'path': str(path), 'parent': '' if path in self.roots else str(path.parent),
+                  'folders': folders}
+        if offset is not None:
+            result.update(total=len(folders), folders=folders[offset:offset + 100],
+                          next_offset=offset + 100 if offset + 100 < len(folders) else None,
+                          selectable=path not in ROOT.parents and os.access(path, os.R_OK | os.X_OK))
+        return result
 
     def backup_folders(self, value):
         result = self.folders(value)
@@ -170,11 +181,17 @@ class Wizard:
             mode = payload.get('mode', 'media')
             if mode not in {'media', 'text'}:
                 raise ValueError('请选择检索方案')
-            port = int(payload.get('port', 8766))
+            try:
+                port = int(payload.get('port', 8766))
+            except (ValueError, TypeError):
+                raise ValueError('请填写有效的访问端口') from None
             if not 1024 <= port <= 65535:
                 raise ValueError('请选择1024至65535之间的端口')
-            with socket.socket() as probe:
-                probe.bind(('0.0.0.0', port))
+            try:
+                with socket.socket() as probe:
+                    probe.bind(('0.0.0.0', port))
+            except OSError:
+                raise ValueError(f'端口 {port} 暂不可用，请在安装选项中更换端口后重试') from None
             commands = [['setup', '--non-interactive', '--library', str(library), '--search', mode, '--port', str(port)], ['start']]
             proxy = manage.validate_proxy(str(payload.get('proxy', '')))
             if proxy:
@@ -269,7 +286,12 @@ def handler_for(wizard):
                 if parsed.path == '/folders':
                     query = parse_qs(parsed.query)
                     browse = wizard.backup_folders if query.get('purpose') == ['backup'] else wizard.folders
-                    result = browse(query.get('path', [''])[0])
+                    path = query.get('path', [''])[0]
+                    if query.get('purpose') == ['library']:
+                        result = wizard.folders(path, query=query.get('q', [''])[0],
+                                                offset=int(query.get('offset', ['0'])[0]))
+                    else:
+                        result = browse(path)
                     if query.get('purpose') == ['models'] and result['path']:
                         directory = Path(result['path'])
                         result['packages'] = sorted(p.name for p in directory.iterdir()

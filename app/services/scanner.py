@@ -142,6 +142,9 @@ def scan_library(
     if not readable_library_root(root):
         raise FileNotFoundError("目录不存在或不可访问，请检查 NAS 挂载和目录权限")
 
+    # Files created after the scanner passed a directory belong to the next scan.
+    # AUTOINCREMENT guarantees a stable boundary even if existing rows are deleted.
+    cutoff = database.fetchone("SELECT COALESCE(MAX(id), 0) AS last_id FROM files")["last_id"]
     scan_token = uuid.uuid4().hex
     values_batch: list[dict[str, Any]] = []
     changed = 0
@@ -216,7 +219,7 @@ def scan_library(
     flush_batch(finalize=True)
     # A temporarily unreadable subtree must not erase its previous index or
     # detach assets from existing projects. Only complete scans can prune.
-    removed_ids = [] if errors else database.mark_missing_files(int(library["id"]), scan_token)
+    removed_ids = [] if errors else database.mark_missing_files(int(library["id"]), scan_token, cutoff)
     database.update_library_stats(int(library["id"]))
     progress(0.1, f"扫描完成，新增或变化 {changed:,} 个文件")
     return {

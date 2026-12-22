@@ -27,6 +27,7 @@ from app.services.braw import braw_preview_frame
 from app.services.hardware import ffmpeg_input_args
 from app.services.local_ai import LocalAIClient
 from app.services.gpr_preview import render_gpr
+from app.services.thumbnails import prefill, reduce_image
 from app.services.look_files import LUT_EXTENSIONS
 from app.services.lut_card import render_lut_card
 from app.services.scanner import RAW_IMAGE_EXTENSIONS, SVG_EXTENSIONS, is_text_source
@@ -735,14 +736,12 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
                     result["metadata"].update({"source_format": extension.lstrip("."), "decoder": decoder})
                     source_probe = _probe_media(path)
                     result["captured_at"] = source_probe.get("captured_at") or result.get("captured_at")
-                    if extension in PSD_EXTENSIONS:
-                        # 索引阶段已经完成一次全分辨率合成，直接铺好缩略图缓存，
-                        # 避免首次缩略图请求再合成一次
-                        _cache_psd_thumbnail(path, prepared_path, int(file.get("mtime_ns") or 0))
             if file["size"] > 24 * 1024 * 1024 and prepared_path == path:
                 temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-large-")
                 prepared_path = Path(temporary.name) / "resized.jpg"
                 _convert_image(path, prepared_path)
+            if prepared_path != path:
+                prefill(settings, file, prepared_path)
             if manual_caption:
                 result["caption"] = manual_caption
                 result["metadata"].update({"caption_version": 4, "caption_source": "manual"})
@@ -776,7 +775,9 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
                 duration = float(result.get("duration") or 0)
                 frame_count = min(settings.video_frame_count, max(3, math.ceil(duration / 180)))
                 visual_segments = []
-                for timestamp, frame in _extract_video_frames(path, temporary_path, duration, frame_count):
+                for number, (timestamp, frame) in enumerate(_extract_video_frames(path, temporary_path, duration, frame_count)):
+                    if number == 0:
+                        prefill(settings, file, frame)
                     try:
                         description = ai.caption_image(frame).strip()
                         if description:
@@ -874,28 +875,6 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
     return result, chunks
 
 
-def _cache_psd_thumbnail(source: Path, prepared: Path, mtime_ns: int) -> None:
-    # 与 /api/files/{id}/thumbnail 的缓存键规则保持一致（path:mtime_ns:size 的 sha256），
-    # 让索引阶段的 PSD 合成结果直接命中首次缩略图请求
-    try:
-        if not mtime_ns:
-            mtime_ns = source.stat().st_mtime_ns
-        key = hashlib.sha256(f"{source}:{mtime_ns}:{settings.thumbnail_size}".encode()).hexdigest()
-        destination = settings.cache_dir / "thumbnails" / key[:2] / f"{key}.jpg"
-        if destination.exists():
-            return
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with Image.open(prepared) as image:
-            image.thumbnail((settings.thumbnail_size, settings.thumbnail_size))
-            if image.mode not in {"RGB", "L"}:
-                image = image.convert("RGB")
-            temporary = destination.with_suffix(".tmp.jpg")
-            image.save(temporary, "JPEG", quality=82, optimize=True)
-            temporary.replace(destination)
-    except Exception as exc:
-        logger.warning("写入 PSD 缩略图缓存失败（%s）：%s", source, exc)
-
-
 def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> None:
     if path.suffix.lower() in LUT_EXTENSIONS:
         render_lut_card(path, destination, size)
@@ -914,20 +893,21 @@ def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> Non
             return
         try:
             with Image.open(path) as image:
-                image.thumbnail((size, size))
-                if image.mode not in {"RGB", "L"}:
-                    image = image.convert("RGB")
-                image.save(temporary, "JPEG", quality=82, optimize=True)
+                reduce_image(image, temporary, size)
         except (OSError, ValueError):
             _convert_image(path, temporary, size)
     elif kind == "video" and path.suffix.lower() == ".braw":
         braw_preview_frame(settings.braw_decoder, path, temporary, size)
     elif kind == "video" and shutil.which("ffmpeg"):
-        base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-        output = ["-i", str(path), "-frames:v", "1", "-vf", f"scale='min({size},iw)':-2", "-q:v", "3", str(temporary)]
-        seek = ["-ss", "00:00:01"]
-        result = subprocess.run(base + ffmpeg_input_args() + seek + output, check=False, capture_output=True, timeout=45)
-        if result.returncode != 0:
+        base = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-filter_threads", "1"]
+        output = ["-i", str(path), "-frames:v", "1", "-an", "-vf",
+                  f"scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease:flags=fast_bilinear",
+                  "-threads", "1", "-q:v", "3", str(temporary)]
+        # Grid covers only need a nearby keyframe. Frame-accurate review uses a separate path.
+        seek = ["-noaccurate_seek", "-ss", "00:00:01"]
+        hw = ffmpeg_input_args()
+        result = subprocess.run(base + hw + seek + output, check=False, capture_output=True, timeout=45)
+        if result.returncode != 0 and hw:
             result = subprocess.run(base + seek + output, check=False, capture_output=True, timeout=45)
         # Seeking beyond a short clip can return success without creating a frame.
         if result.returncode != 0 or not temporary.exists() or temporary.stat().st_size == 0:

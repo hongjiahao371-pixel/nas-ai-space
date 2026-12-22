@@ -87,10 +87,9 @@ const state = {
   inspectorRestore: null,
 };
 
-const thumbnailQueue = [];
-const thumbnailQueued = new Set();
+const thumbnailQueue = new Set();
+let thumbnailFlush = false;
 const thumbnailInFlight = new Map();
-let thumbnailActive = 0;
 const THUMBNAIL_CONCURRENCY = 5;
 const THUMBNAIL_CACHE_LIMIT = 160;
 
@@ -317,6 +316,7 @@ function closeModal(modal) {
     mediaPickers.asset.request++;
     targetRequest++;
     addSession = null;
+    resetNasIntake();
   }
   if (modal.id === 'versionModal') mediaPickers.version.request++;
   // 各弹窗的关闭清理：暂停并移除可能仍在播放的媒体
@@ -437,6 +437,7 @@ function announceSessionChange() {
 function reloadWorkspace(requireLogin = false) {
   if (state.publicMode || leavingWorkspace) return;
   leavingWorkspace = true;
+  clearThumbnailUrls();
   document.body.hidden = true;
   if (state.authReady) {
     // Only discard a previous user's route. An unauthenticated visitor may
@@ -586,6 +587,19 @@ function syncNavigation(view) {
   setSidebar(false);
 }
 
+const narrowWorkbench = matchMedia('(max-width: 1180px)');
+function setWorkbenchRail(workbench, open, focus = false) {
+  const toggle = $('[data-rail-toggle]', workbench);
+  workbench.classList.toggle('rail-open', open);
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.setAttribute('aria-controls', $('.wb-rail', workbench).id);
+  if (focus) (open ? $('[data-close-rail]', workbench) : toggle).focus({preventScroll:true});
+}
+for (const workbench of $$('.workbench')) {
+  setWorkbenchRail(workbench, false);
+  narrowWorkbench.addEventListener('change', () => setWorkbenchRail(workbench, false));
+}
+
 function showView(view, options = {}) {
   if (!knownView(view)) return;
   if (!options.fromLink && restoringWorkspaceLink) { workspaceLinkSequence++; restoringWorkspaceLink = false; }
@@ -602,11 +616,14 @@ function showView(view, options = {}) {
     history.replaceState(null, '', '#home');
     view = 'home';
   }
+  const editingFilters = view === 'search' && $('#view-search').classList.contains('active') &&
+    (document.activeElement?.closest('#searchRail, #searchActiveFilters') || $('#searchWorkbench').classList.contains('rail-open'));
   $$('.view').forEach(element => element.classList.toggle('active', element.id === `view-${view}`));
+  scheduleThumbnails();
   syncNavigation(view);
   $('#pageTitle').textContent = titles[view][0];
   $('#pageSubtitle').textContent = view === 'libraries' && !isAdmin() ? '查看获授权的文件夹' : titles[view][1];
-  $$('.workbench.rail-open').forEach(workbench => workbench.classList.remove('rail-open'));
+  if (!editingFilters) $$('.workbench.rail-open').forEach(workbench => setWorkbenchRail(workbench, false));
   if (view === 'home') {
     loadDashboard(true);
     sourceSetup.recent();
@@ -648,7 +665,7 @@ function showView(view, options = {}) {
   }
   if (view === 'ask') { loadConversations(); refreshProductivitySelects(); }
   if (view === 'search') {
-    $('#mainSearchInput').focus({preventScroll:true});
+    if (!editingFilters) $('#mainSearchInput').focus({preventScroll:true});
     const picker = $('#visualProjectFilter');
     if (!picker.projectRequest || picker.projectsUpdated < Date.now() - 15000) updateVisualProjects(picker, picker.value);
   }
@@ -658,7 +675,7 @@ function showView(view, options = {}) {
   const hash = view === 'project' && state.currentProjectId
     ? `#project?project=${state.currentProjectId}` : `#${view}`;
   if (!restoringWorkspaceLink && location.hash !== hash) history.pushState(null, '', hash);
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (!editingFilters) window.scrollTo({ top: 0, behavior: 'smooth' });
   return projectLoad;
 }
 
@@ -1070,8 +1087,13 @@ async function loadSearchFacets() {
     replaceOptions('#searchPerson', '全部人物', people.items || []);
     replaceOptions('#searchPlace', '全部地点', places.items || []);
     replaceOptions('#searchEvent', '全部事件', events.items || []);
-    replaceOptions('#searchTag', '全部标签', tags || []);
-    replaceOptions('#libraryTag', '全部标签', tags || []);
+    // Tag filters accept the tag name. Other facet APIs take numeric identifiers.
+    const tagOptions = (tags || []).map(({name, file_count}) => ({name, file_count}));
+    replaceOptions('#searchTag', '全部标签', tagOptions);
+    replaceOptions('#libraryTag', '全部标签', tagOptions);
+    for (const scope of ['search', 'library']) {
+      if (!$('#' + scope + 'ActiveFilters').hidden) renderWorkbenchFilters(scope);
+    }
   } catch {}
 }
 
@@ -1211,9 +1233,9 @@ async function loadSystem() {
   }
 }
 
-async function authenticatedBlobUrl(path) {
+async function authenticatedBlobUrl(path, signal) {
   const headers = state.token ? { Authorization: `Bearer ${state.token}` } : {};
-  const response = await fetch(path, { headers });
+  const response = await fetch(path, { headers, signal });
   if (response.status === 401) {
     requestLogin();
     const error = new Error('登录已失效，请重新登录');
@@ -1240,6 +1262,10 @@ async function downloadAuthenticated(path, filename) {
 }
 
 function clearThumbnailUrls() {
+  thumbnailQueue.clear();
+  thumbnailObserver?.disconnect();
+  thumbnailInFlight.forEach(job => job.controller.abort());
+  thumbnailInFlight.clear();
   state.thumbnailUrls.forEach(url => URL.revokeObjectURL(url));
   state.thumbnailUrls.clear();
 }
@@ -1254,65 +1280,119 @@ function touchThumbnail(path, url) {
   }
 }
 
-async function runThumbnailQueue() {
-  while (thumbnailActive < THUMBNAIL_CONCURRENCY && thumbnailQueue.length) {
-    const image = thumbnailQueue.shift();
-    const path = image?.dataset.thumbnail;
-    if (!image || !path || !image.isConnected) {
-      thumbnailQueued.delete(image);
+// An intersection can be reported just before a filter, page or route changes.
+// Group by URL and let visible cards run before the off-screen prefetch margin.
+function scheduleThumbnails() {
+  // Coalesce one observer callback. Waiting for another paint on each free slot
+  // pushes cached results one frame later per batch.
+  if (thumbnailFlush) return;
+  thumbnailFlush = true;
+  queueMicrotask(flushThumbnails);
+}
+
+function thumbnailDistance(image) {
+  if (!image.isConnected) return Infinity;
+  let r = image.getBoundingClientRect();
+  if ((!r.width || !r.height) && image.parentElement) r = image.parentElement.getBoundingClientRect();
+  if (!r.width || !r.height) return Infinity;
+  return Math.max(0, -r.bottom, r.top - innerHeight, -r.right, r.left - innerWidth);
+}
+
+function paintThumbnail(image, url) {
+  image.classList.remove('thumbnail-error', 'thumbnail-loading');
+  image.src = url;
+}
+
+function flushThumbnails() {
+  thumbnailFlush = false;
+  // Hidden views remain mounted. Observe again so returning to them still works.
+  for (const [path, job] of thumbnailInFlight) {
+    for (const image of job.images) {
+      if (image.dataset.thumbnail === path && thumbnailDistance(image) !== Infinity) continue;
+      job.images.delete(image);
+      image.classList.remove('thumbnail-loading');
+      if (image.isConnected) thumbnailObserver?.observe(image);
+    }
+    if (!job.images.size) {
+      job.controller.abort();
+      thumbnailInFlight.delete(path);
+    }
+  }
+  const pending = [...thumbnailQueue].map(image => [image, thumbnailDistance(image)]);
+  pending.sort((a, b) => a[1] - b[1]);
+  for (const [image, distance] of pending) {
+    const path = image.dataset.thumbnail;
+    if (!path || image.src || (thumbnailObserver && distance > 320) || !image.isConnected) {
+      thumbnailQueue.delete(image);
+      if (path && !image.src && image.isConnected) thumbnailObserver?.observe(image);
       continue;
     }
-    thumbnailActive += 1;
-    thumbnailQueued.delete(image);
+    const url = state.thumbnailUrls.get(path);
+    if (url) {
+      thumbnailQueue.delete(image);
+      touchThumbnail(path, url);
+      paintThumbnail(image, url);
+      continue;
+    }
+    let job = thumbnailInFlight.get(path);
+    if (!job) {
+      if (thumbnailInFlight.size >= THUMBNAIL_CONCURRENCY) continue;
+      job = {images: new Set(), controller: new AbortController()};
+      thumbnailInFlight.set(path, job);
+      fetchThumbnail(path, job);
+    }
+    job.images.add(image);
+    thumbnailQueue.delete(image);
     image.classList.add('thumbnail-loading');
-    Promise.resolve().then(async () => {
-      let url = state.thumbnailUrls.get(path);
-      if (!url) {
-        let pending = thumbnailInFlight.get(path);
-        if (!pending) {
-          pending = authenticatedBlobUrl(path);
-          thumbnailInFlight.set(path, pending);
-        }
-        try {
-          url = await pending;
-        } finally {
-          thumbnailInFlight.delete(path);
-        }
-        touchThumbnail(path, url);
-      } else {
-        touchThumbnail(path, url);
-      }
-      if (image.isConnected && image.dataset.thumbnail === path) image.src = url;
-    }).catch(() => {
-      image.classList.add('thumbnail-error');
-    }).finally(() => {
-      image.classList.remove('thumbnail-loading');
-      thumbnailActive -= 1;
-      runThumbnailQueue();
-    });
+  }
+}
+
+async function fetchThumbnail(path, job) {
+  try {
+    const url = await authenticatedBlobUrl(path, job.controller.signal);
+    if (job.controller.signal.aborted) return URL.revokeObjectURL(url);
+    touchThumbnail(path, url);
+    for (const image of job.images) {
+      if (image.isConnected && image.dataset.thumbnail === path) paintThumbnail(image, url);
+    }
+  } catch {
+    if (!job.controller.signal.aborted) {
+      for (const image of job.images) image.classList.add('thumbnail-error');
+    }
+  } finally {
+    if (thumbnailInFlight.get(path) === job) thumbnailInFlight.delete(path);
+    for (const image of job.images) image.classList.remove('thumbnail-loading');
+    if (thumbnailQueue.size) scheduleThumbnails();
   }
 }
 
 function enqueueThumbnail(image) {
-  if (!image || image.src || thumbnailQueued.has(image)) return;
-  thumbnailQueued.add(image);
-  thumbnailQueue.push(image);
-  runThumbnailQueue();
+  if (!image.isConnected || image.src || image.classList.contains('thumbnail-loading')) return;
+  thumbnailQueue.add(image);
+  scheduleThumbnails();
 }
 
 const thumbnailObserver = 'IntersectionObserver' in window
   ? new IntersectionObserver(entries => {
-      entries.forEach(entry => {
-        if (!entry.isIntersecting) return;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
         thumbnailObserver.unobserve(entry.target);
         enqueueThumbnail(entry.target);
-      });
-    }, { rootMargin: '320px 0px' })
+      }
+    }, {rootMargin:'320px 0px'})
   : null;
 
 function loadResultThumbnails(root) {
+  if (thumbnailInFlight.size) scheduleThumbnails();
   $$('img[data-thumbnail]', root).forEach(image => {
     if (image.src) return;
+    const path = image.dataset.thumbnail;
+    const cached = state.thumbnailUrls.get(path);
+    if (cached) {
+      touchThumbnail(path, cached);
+      paintThumbnail(image, cached);
+      return;
+    }
     if (thumbnailObserver) thumbnailObserver.observe(image);
     else enqueueThumbnail(image);
   });
@@ -1325,10 +1405,16 @@ function hasVisualThumbnail(item) {
 function matchPage(item) {
   return item.kind === 'document' && Number.isInteger(item.match_page) && item.match_page > 0 ? item.match_page : null;
 }
-function matchThumbnail(item) {
-  return `/api/files/${item.id}/thumbnail${matchPage(item) ? '?page=' + item.match_page : ''}`;
+function matchThumbnail(item, fileId = item.id) {
+  const params = new URLSearchParams();
+  if (matchPage(item)) params.set('page', item.match_page);
+  if (item.mtime_ns) params.set('rev', `${item.mtime_ns}-${item.size || 0}`);
+  return `/api/files/${fileId}/thumbnail${params.size ? '?' + params : ''}`;
 }
+const fileKindLabel = kind => ({image:'图片', video:'视频', audio:'音频', document:'文档', archive:'压缩包'})[kind] || kind;
 function resultCard(item) {
+  const detail = [item.snippet, item.caption, item.ai_caption, item.relative_path]
+    .find(text => text && text.trim() !== item.name) || state.libraries.find(entry => entry.id === Number(item.library_id))?.name;
   const visual = hasVisualThumbnail(item)
     ? `<img loading="lazy" data-thumbnail="${matchThumbnail(item)}" alt="${esc(item.name)}">`
     : icon({ document: 'document', audio: 'audio', archive: 'archive' }[item.kind] || 'files');
@@ -1342,7 +1428,7 @@ function resultCard(item) {
     : '';
   const clipExport = item.kind==='video' ? `<button class="find-similar" data-video-moments="${item.id}" data-time="${item.match_time ?? ''}">核对片段</button><button class="find-similar" data-export-clip="${item.id}" data-time="${item.match_time ?? 0}">导出片段</button>` : '';
   const similar = similarAction(item);
-  return `<article class="result-card" data-file="${item.id}" data-page="${matchPage(item) || ''}" data-time="${item.match_time ?? ''}" tabindex="0" role="button"><div class="result-thumb">${visual}${moment}${favorite}</div><div class="result-body"><h3>${esc(item.name)}</h3><p>${esc(item.snippet || item.caption || item.ai_caption || item.relative_path || item.path)}</p>${matched}<div class="result-meta"><span>${status}${esc(item.kind)} · ${fmtBytes(item.size)}</span><span>${similar}${clipExport}${confidence}<span class="source-tag">${esc((item.sources || []).join(' + '))}</span>${feedback}</span></div></div></article>`;
+  return `<article class="result-card" data-file="${item.id}" data-page="${matchPage(item) || ''}" data-time="${item.match_time ?? ''}" tabindex="0" role="button"><div class="result-thumb">${visual}${moment}${favorite}</div><div class="result-body"><h3>${esc(item.name)}</h3>${detail ? `<p>${esc(detail)}</p>` : ''}${matched}<div class="result-meta"><span>${status}${esc(fileKindLabel(item.kind))} · ${fmtBytes(item.size)}</span><span>${similar}${clipExport}${confidence}<span class="source-tag">${esc((item.sources || []).join(' + '))}</span>${feedback}</span></div></div></article>`;
 }
 
 // 阶段三（布局重构）：列表行模式，与网格卡片并列；缩略图复用同一条懒加载管线
@@ -1357,7 +1443,7 @@ function resultRow(item) {
   const library = state.libraries.find(entry => entry.id === Number(item.library_id));
   const moment = matchPage(item) ? ` · 第 ${item.match_page} 页` : item.match_time != null ? ` · 命中 ${fmtDuration(item.match_time)}` : '';
   const date = item.captured_at || (item.mtime_ns ? new Date(Number(item.mtime_ns) / 1e6).toISOString() : '');
-  const meta = [item.kind, fmtBytes(item.size), date ? fmtDate(date) : '', library ? library.name : '']
+  const meta = [fileKindLabel(item.kind), fmtBytes(item.size), date ? fmtDate(date) : '', library ? library.name : '']
     .filter(Boolean).join(' · ');
   const favorite = item.favorite != null ? `<button class="card-favorite ${item.favorite ? 'active' : ''}" data-favorite-card="${item.id}" data-enabled="${item.favorite ? '1' : '0'}" aria-label="${item.favorite ? '取消收藏' : '收藏'}">${icon('star')}</button>` : '';
   return `<div class="result-row" data-file="${item.id}" data-page="${matchPage(item) || ''}" data-time="${item.match_time ?? ''}" tabindex="0" role="button"><span class="row-thumb">${thumb}</span><div class="row-body"><b>${esc(item.name)}</b><small>${esc(meta)}${esc(moment)}</small></div>${similarAction(item)}${favorite}</div>`;
@@ -1380,7 +1466,11 @@ function markSelectedFile(scope = document) {
 
 // 切换网格 / 列表：写入 localStorage，重渲染两个工作台已加载的结果
 function applyBrowseLayout() {
-  $$('[data-wb-layout]').forEach(button => button.classList.toggle('active', button.dataset.wbLayout === state.browseLayout));
+  $$('[data-wb-layout]').forEach(button => {
+    const active = button.dataset.wbLayout === state.browseLayout;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
   if (state.searchResults.length) renderFileList($('#searchResults'), state.searchResults);
   if (state.libraryItems.length) renderFileList($('#libraryResults'), state.libraryItems);
 }
@@ -1510,6 +1600,128 @@ function restoreMediaValues(scope, values = {}) {
   $('summary', box).textContent = count ? `媒体筛选 · ${count}` : '媒体筛选';
 }
 
+// Chips describe applied values. A project can have separate unapplied draft fields.
+function renderFilterChips(scope, entries) {
+  const bar = $('#' + scope + 'ActiveFilters');
+  const list = $('.filter-chips', bar);
+  const focusIndex = [...list.children].indexOf(document.activeElement);
+  const toggle = scope === 'project' ? $('#toggleProjectAssetFilters') : $('[data-rail-toggle]', bar.closest('.workbench'));
+  bar.hidden = !entries.length;
+  if (scope !== 'project') toggle.dataset.count = entries.length || '';
+  list.replaceChildren(...entries.map(({key, label, remove}) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.removeFilter = key;
+    button.title = '移除' + label;
+    button.setAttribute('aria-label', button.title);
+    const text = document.createElement('span');
+    text.textContent = label;
+    button.append(text);
+    button.onclick = remove;
+    return button;
+  }));
+  if (focusIndex >= 0) {
+    const next = list.children[Math.min(focusIndex, entries.length - 1)];
+    (next || filterFocusTarget(scope)).focus({preventScroll:true});
+  }
+}
+
+function filterFocusTarget(scope) {
+  if (scope === 'project') return $('#toggleProjectAssetFilters');
+  const toggle = $('[data-rail-toggle]', $('#' + scope + 'Workbench'));
+  return toggle.getClientRects().length ? toggle : (scope === 'search' ? $('#mainSearchInput') : $('#libraryKind'));
+}
+
+function filterFieldLabel(key, value, field) {
+  const option = field?.tagName === 'SELECT' ? [...field.options].find(opt => opt.value === String(value)) : null;
+  const text = option?.textContent || String(value);
+  switch (key) {
+    case 'status_is_empty': return '无状态';
+    case 'favorite': return '仅收藏';
+    case 'min_duration': return '时长 ≥ ' + value + ' 秒';
+    case 'max_duration': return '时长 ≤ ' + value + ' 秒';
+    case 'min_size_mib': return '大小 ≥ ' + value + ' MiB';
+    case 'max_size_mib': return '大小 ≤ ' + value + ' MiB';
+    case 'min_short_edge': return '短边 ≥ ' + value + ' px';
+    case 'min_rating': return '评级 ≥ ' + value + ' 星';
+    case 'max_rating': return Number(value) ? '评级 ≤ ' + value + ' 星' : '未评级';
+    case 'creator_id': return '创建人 ' + (option ? text : Number(value) ? '#' + value : '未署名');
+    case 'tag': return '标签 ' + text;
+  }
+  const title = {q:'关键词', folder_id:'文件夹', library_id:'来源', project_id:'项目', tags:'项目标签',
+    file_extensions:'格式', comment_contains:'评论', description_contains:'描述', date_from:'起自', date_to:'截至',
+    created_from:'创建自', created_to:'创建至', updated_from:'修改自', updated_to:'修改至'}[key];
+  return title ? title + ' ' + text : text;
+}
+
+function refreshSearchFilters() {
+  if (state.visualQuery) return refreshVisualSearch();
+  if (state.searchQuery) return runSearch(state.searchQuery);
+  syncSearchControls();
+}
+
+function renderWorkbenchFilters(scope) {
+  const search = scope === 'search';
+  const controls = search
+    ? {library_id:'searchLibrary', date_from:'searchDateFrom', date_to:'searchDateTo', person_id:'searchPerson',
+       place_id:'searchPlace', event_id:'searchEvent', tag:'searchTag', favorite:'searchFavorite',
+       project_id:'visualProjectFilter', min_match:'minimumMatch'}
+    : {library_id:'librarySource', kind:'libraryKind', status:'libraryStatus', tag:'libraryTag', favorite:'libraryFavorite'};
+  const entries = [];
+  const add = (key, label, remove) => entries.push({key, label, remove});
+  if (search && state.kind) {
+    const kind = $$('#kindFilters [data-kind]').find(el => el.dataset.kind === state.kind);
+    add('kind', kind?.textContent || state.kind, () => { state.kind = ''; refreshSearchFilters(); });
+  }
+  for (const [key, id] of Object.entries(controls)) {
+    const field = $('#' + id);
+    const value = field.type === 'checkbox' ? field.checked : field.value;
+    if (!value) continue;
+    add(key, filterFieldLabel(key, value, field), () => {
+      if (field.type === 'checkbox') field.checked = false;
+      else field.value = '';
+      if (key === 'library_id') renderLibTrees();
+      field.dispatchEvent(new Event('change'));
+    });
+  }
+  const box = $('#' + scope + 'Criteria');
+  for (const field of $$('[data-media-field]', box)) {
+    const key = field.dataset.mediaField;
+    if (field.value.trim()) add(key, filterFieldLabel(key, field.value, field), () => {
+      field.value = '';
+      field.dispatchEvent(new Event('change', {bubbles:true}));
+    });
+  }
+  if (search && state.projectSearchRules) {
+    const matchingProject = Number($('#visualProjectFilter').value) === state.currentProjectId;
+    for (const [key, raw] of Object.entries(state.projectSearchRules)) {
+      if (key === 'date_timezone') continue;
+      for (const value of Array.isArray(raw) ? raw : [raw]) {
+        const field = matchingProject || !['creator_id','status'].includes(key) ? $('#projectAssetSearch').elements[key] : null;
+        const folder = matchingProject && key === 'folder_id' && state.projectDetails?.folders.find(item => item.id === Number(value));
+        add('project-' + key, filterFieldLabel(key, folder?.name ?? value, field), () => {
+          const rules = {...state.projectSearchRules};
+          if (Array.isArray(raw) && raw.length > 1) rules[key] = raw.filter(item => item !== value);
+          else delete rules[key];
+          if (!projectDateFields.some(name => rules[name])) delete rules.date_timezone;
+          state.projectSearchRules = Object.keys(rules).length ? rules : null;
+          refreshSearchFilters();
+        });
+      }
+    }
+  }
+  renderFilterChips(scope, entries);
+}
+
+$('#libraryActiveFilters [data-clear-filters]').onclick = () => {
+  for (const name of ['Source', 'Kind', 'Status', 'Tag']) $('#library' + name).value = '';
+  $('#libraryFavorite').checked = false;
+  restoreMediaValues('library');
+  renderLibTrees();
+  loadLibraryFiles(true);
+  filterFocusTarget('library').focus({preventScroll:true});
+};
+
 for (const scope of ['library', 'search']) {
   const box = $('#' + scope + 'Criteria');
   const range = (label, key) => `<fieldset><legend>${label}</legend><div>
@@ -1526,8 +1738,7 @@ for (const scope of ['library', 'search']) {
     const values = mediaValues(scope);
     restoreMediaValues(scope, values);
     if (scope === 'library') return loadLibraryFiles(true);
-    if (state.visualQuery) return refreshVisualSearch();
-    if (state.searchQuery) return runSearch(state.searchQuery);
+    return refreshSearchFilters();
   };
   box.addEventListener('change', apply);
   $('button', box).onclick = () => { restoreMediaValues(scope); apply(); };
@@ -1601,7 +1812,11 @@ function syncSearchControls() {
     button.setAttribute('aria-label', button.title);
   }
   $('#mainSearchInput').placeholder = scene ? '描述画面，例如“夕阳下的海边和帆船”' : '输入文件名、关键词或一句自然语言…';
-  $$('#kindFilters [data-kind]').forEach(el => el.classList.toggle('active', el.dataset.kind === state.kind));
+  $$('#kindFilters [data-kind]').forEach(el => {
+    el.classList.toggle('active', el.dataset.kind === state.kind);
+    el.setAttribute('aria-pressed', String(el.dataset.kind === state.kind));
+  });
+  renderWorkbenchFilters('search');
 }
 
 function resetSearchResults() {
@@ -1765,6 +1980,7 @@ function libraryParams(offset = 0) {
 let fileListRequest = 0;
 async function loadLibraryFiles(reset = false) {
   const seq = ++fileListRequest, user = state.user;
+  renderWorkbenchFilters('library');
   if (reset) {
     state.libraryItems = [];
     state.libraryOffset = 0;
@@ -1916,7 +2132,7 @@ async function openConversation(conversationId) {
 
 function timelineCard(item) {
   const visual = hasVisualThumbnail(item)
-    ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
+    ? `<img loading="lazy" data-thumbnail="${matchThumbnail(item)}" alt="${esc(item.name)}">`
     : `<span class="timeline-file-icon">${icon({ document: 'document', audio: 'audio' }[item.kind] || 'files')}</span>`;
   const duration = item.duration ? `<span>${fmtDuration(item.duration)}</span>` : '';
   return `<article class="timeline-card" data-file="${item.id}" tabindex="0" role="button"><div class="timeline-thumb">${visual}${duration}</div><div><b>${esc(item.name)}</b><small>${esc(item.kind)} · ${fmtBytes(item.size)}</small></div></article>`;
@@ -1966,7 +2182,7 @@ async function loadTimeline(reset = false) {
 
 function organizerItem(item, mode) {
   const visual = ['image', 'video'].includes(item.kind)
-    ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
+    ? `<img loading="lazy" data-thumbnail="${matchThumbnail(item)}" alt="${esc(item.name)}">`
     : icon('files');
   const distance = item.distance != null ? `<span class="distance-tag">差异 ${item.distance}</span>` : '';
   const recycle = mode === 'duplicates' && isAdmin()
@@ -2253,7 +2469,7 @@ async function loadPeople(reset = false) {
 
 function curationFileCard(item, mode) {
   const visual = ['image', 'video'].includes(item.kind)
-    ? `<img loading="lazy" data-thumbnail="/api/files/${item.id}/thumbnail" alt="${esc(item.name)}">`
+    ? `<img loading="lazy" data-thumbnail="${matchThumbnail(item)}" alt="${esc(item.name)}">`
     : icon('files');
   const value = mode === 'person' ? item.face_id : item.id;
   return `<article class="timeline-card curation-file" data-file="${item.id}" tabindex="0" role="button"><div class="timeline-thumb">${visual}<label class="card-select admin-only"><input type="checkbox" data-curation-item="${value}"><span></span></label></div><div><b>${esc(item.name)}</b><small>${esc(item.kind)} · ${fmtBytes(item.size)}</small></div></article>`;
@@ -3454,7 +3670,7 @@ const supportsCardThumbnail = item => (
 
 const assetCardPreview = item => (
   item.file_id && supportsCardThumbnail(item)
-    ? `<img data-thumbnail="/api/files/${item.file_id}/thumbnail" alt="">`
+    ? `<img data-thumbnail="${matchThumbnail(item, item.file_id)}" alt="">`
     : `<span class="asset-file-icon">${icon(item.kind === 'audio' ? 'audio' : item.kind === 'archive' ? 'archive' : 'document')}</span>`
 );
 
@@ -3657,6 +3873,7 @@ async function openProject(projectId, folderId = null, fromLink = false) {
   state.projectSmartFolderId = null;
   state.projectSelectedAssets = new Set();
   state.projectAssetFilters = new URLSearchParams();
+  $('#projectActiveFilters').hidden = true;
   $('#projectAssetSearch').reset();
   for (const group of $$('.project-filter-group')) group.open = false;
   $('#projectFilterPreferences').open = false;
@@ -4442,6 +4659,10 @@ function readProjectAssetFilters() {
 function applyProjectAssetFilters() {
   const filters = readProjectAssetFilters();
   if (!filters) return;
+  return commitProjectAssetFilters(filters);
+}
+
+function commitProjectAssetFilters(filters) {
   if (!state.projectSmartFolderId && filters.toString() === state.projectAssetFilters.toString()) return loadProjectAssets();
   if (state.projectSmartFolderId) {
     const saved = state.projectDetails.smart_folders.find(folder => folder.id === state.projectSmartFolderId);
@@ -4452,6 +4673,37 @@ function applyProjectAssetFilters() {
   updateProjectFolderSelection();
   clearProjectAssetSelection();
   return loadProjectAssets(0);
+}
+
+function renderProjectFilters() {
+  // Derive chips from the applied query, never from unapplied edits in the panel.
+  const filters = new URLSearchParams(state.projectAssetFilters);
+  const saved = state.projectDetails.smart_folders.find(folder => folder.id === state.projectSmartFolderId);
+  for (const [key, value] of Object.entries(saved?.filters || {})) {
+    if (key === 'folder_id') continue;
+    if (key === 'tags') value.forEach(tag => filters.append('tag', tag));
+    else filters.set(key === 'query' ? 'q' : key, value);
+  }
+  if (saved && projectDateFields.some(key => filters.has(key))) filters.set('date_timezone', projectFilterTimezone());
+  const entries = [];
+  for (const [key, value] of filters) {
+    if (key === 'date_timezone' || key === 'sort') continue;
+    const name = key === 'status_is_empty' ? 'status' : key === 'tag' ? 'tags' : key;
+    const field = $('#projectAssetSearch').elements[name];
+    entries.push({key, label:filterFieldLabel(key, value, field), remove:() => {
+      const next = new URLSearchParams(filters);
+      if (key === 'tag') {
+        next.delete(key, value);
+        field.value = field.value.split(/[,，]/).filter(tag => tag.trim() !== value).join('，');
+      } else {
+        next.delete(key);
+        if (field && field.value.trim() === (key === 'status_is_empty' ? NO_STATUS_FILTER : value)) field.value = '';
+      }
+      if (!projectDateFields.some(key => next.has(key))) next.delete('date_timezone');
+      commitProjectAssetFilters(next);
+    }});
+  }
+  renderFilterChips('project', entries);
 }
 
 function updateProjectFolderSelection() {
@@ -4524,6 +4776,7 @@ function projectAssetQuery() {
 
 async function loadProjectAssets(page = state.projectAssetPage) {
   if (!state.currentProjectId || !state.projectDetails) return;
+  renderProjectFilters();
   const projectId = state.currentProjectId;
   const request = ++state.projectAssetRequest;
   const params = projectAssetQuery();
@@ -4637,6 +4890,11 @@ async function saveCardField(control) {
   }
 }
 
+function projectCardDescription(item) {
+  const description = [item.caption, item.file_name].find(value => value && value.trim() !== item.title);
+  return description ? `<p>${esc(description)}</p>` : '';
+}
+
 function renderProjectAssets() {
   const items = state.projectAssets;
   const folder = state.projectDetails?.folders?.find(item => item.id === Number(state.projectFolderId));
@@ -4652,11 +4910,11 @@ function renderProjectAssets() {
   grid.classList.toggle('project-grid-selectable', canEditProjectAssets());
   grid.innerHTML = items.length
     ? items.map(item => `<article class="asset-card" data-asset="${item.id}">
-        <div class="asset-card-preview">${assetCardPreview(item)}<span class="asset-kind">${esc(item.kind)}</span><span class="asset-version">V${fmtCount(item.version_number)}</span>${item.duration ? `<span class="asset-duration">${fmtDuration(item.duration)}</span>` : ''}
+        <div class="asset-card-preview">${assetCardPreview(item)}<span class="asset-kind">${esc(fileKindLabel(item.kind))}</span><span class="asset-version">V${fmtCount(item.version_number)}</span>${item.duration ? `<span class="asset-duration">${fmtDuration(item.duration)}</span>` : ''}
         ${canEditProjectAssets() ? `<label class="project-asset-check"><input type="checkbox" data-project-asset-check="${item.id}" aria-label="选择 ${esc(item.title)}"></label>` : ''}
         ${canEditProjectAssets() ? '<button type="button" class="asset-drag-handle" draggable="true" aria-label="拖到项目文件夹" title="拖到项目文件夹">⠿</button>' : ''}
         </div>
-        <div class="asset-card-body"><h3>${esc(item.title)}</h3><p>${esc(item.caption || item.file_name || '暂无内容描述')}</p>${cardWorkflowFields(item)}${item.open_comment_count ? `<span class="card-open-comments">${fmtCount(item.open_comment_count)} 条待处理</span>` : ''}
+        <div class="asset-card-body"><h3>${esc(item.title)}</h3>${projectCardDescription(item)}${cardWorkflowFields(item)}${item.open_comment_count ? `<span class="card-open-comments">${fmtCount(item.open_comment_count)} 条待处理</span>` : ''}
         ${canEditProjectAssets() && /\.eaglepack$/i.test(item.file_name || '') ? `<button class="secondary" type="button" data-parse-eagle="${item.version_id}">解析 Eagle 素材包</button>` : ''}
         ${item.tags?.length ? `<div class="project-asset-tags" title="${esc(item.tags.join('、'))}">${item.tags.slice(0, 3).map(tag => `<span>${esc(tag)}</span>`).join('')}${item.tags.length > 3 ? `<span>+${item.tags.length - 3}</span>` : ''}</div>` : ''}</div>
       </article>`).join('')
@@ -4665,6 +4923,8 @@ function renderProjectAssets() {
   loadResultThumbnails(grid);
 }
 
+let projectBatchCollapsed = false;
+let projectSelectionAnchor = null;
 function renderProjectAssetControls() {
   const loading = state.projectAssetLoading;
   const grid = $('#projectAssets');
@@ -4681,7 +4941,8 @@ function renderProjectAssetControls() {
   const visibleCount = state.projectAssets.filter(asset => selected.has(asset.id)).length;
   const editable = canEditProjectAssets();
   $('#projectSelection').hidden = !editable || (!state.projectAssets.length && !selected.size);
-  $('#projectSelectionCount').textContent = selected.size ? `已选 ${fmtCount(selected.size)} 项` : '拖动框选，或勾选素材';
+  $('#projectSelectionCount').textContent = selected.size ? `已选 ${fmtCount(selected.size)} 项` :
+    matchMedia('(pointer: coarse)').matches ? '勾选可批量编辑' : '拖动框选 · Shift 连选';
   $('#clearProjectSelection').hidden = !selected.size;
   $('#clearProjectSelection').disabled = state.projectBatchBusy;
   $('#batchProxyOpen').hidden = !editable || !selected.size;
@@ -4698,12 +4959,18 @@ function renderProjectAssetControls() {
     checkbox.closest('.asset-card').classList.toggle('asset-selected', checkbox.checked);
   }
   const form = $('#projectBatchForm');
-  form.hidden = !editable || !selected.size || Boolean(projectBox?.active && !projectBox.base.size);
+  if (!selected.size) projectBatchCollapsed = false;
+  const toggle = $('#toggleProjectBatch');
+  toggle.hidden = !editable || !selected.size || Boolean(projectBox?.active && !projectBox.base.size);
+  form.hidden = toggle.hidden || projectBatchCollapsed;
+  toggle.textContent = projectBatchCollapsed ? '批量编辑' : '收起编辑';
+  toggle.setAttribute('aria-expanded', String(!form.hidden));
   for (const control of form.elements) control.disabled = disabled;
 }
 
 function clearProjectAssetSelection() {
   cancelProjectBox(false);
+  projectSelectionAnchor = null;
   state.projectSelectedAssets = new Set();
   $('#projectBatchForm').reset();
   renderProjectAssetControls();
@@ -5959,15 +6226,58 @@ $('#cloudInventoryList').onclick = async event => {
   }
 };
 
+function showCloudLimits(limits) {
+  const form = $('#cloudLimitsForm');
+  form.elements.max_assets.value = limits.max_assets;
+  form.elements.object_mib.value = limits.max_object_bytes / 1048576;
+  form.elements.share_mib.value = limits.max_share_bytes / 1048576;
+  $('#cloudLimitsSummary').textContent = `每条 ${limits.max_assets} 项 · 单文件 ${form.elements.object_mib.value} MiB · 合计 ${form.elements.share_mib.value} MiB`;
+}
+
 async function loadCloudRetention() {
   const summary = $('#cloudCacheSummary');
   try {
     const data = await api('/api/settings/cloud-cache');
-    $('#cloudRetentionForm').hidden = !data.configured;
+    $('#cloudRetentionForm').hidden = $('#cloudChecks').hidden = !data.configured;
     $('#cloudRetentionForm').elements.days.value = String(data.idle_days);
-    summary.textContent = data.configured ? `${data.objects} 个副本 · ${fmtBytes(data.bytes)} · ${data.idle} 个闲置` : '对象存储尚未配置';
-  } catch (error) { summary.textContent = error.message; }
+    if (data.configured) showCloudLimits(data.limits);
+    summary.textContent = data.configured ? `${data.objects} 个副本 · ${fmtBytes(data.bytes)} · ${data.idle} 个闲置` : data.setup_hint || '对象存储尚未配置';
+  } catch (error) {
+    $('#cloudRetentionForm').hidden = $('#cloudChecks').hidden = true;
+    summary.textContent = error.message;
+  }
 }
+
+$('#checkCloudStore').onclick = async event => {
+  const button = event.currentTarget, result = $('#cloudProbeResult');
+  button.disabled = true;
+  result.hidden = false;
+  result.textContent = '正在检查写入、读取、私有访问和清理权限…';
+  try {
+    const check = await api('/api/settings/cloud-cache/probe', {method:'POST'});
+    result.textContent = (check.ok ? '检查通过 · ' : '检查未通过 · ') + check.message;
+  } catch (error) { result.textContent = '检查未完成 · ' + error.message; }
+  finally { button.disabled = false; }
+};
+
+$('#cloudLimitsForm').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget, result = $('#cloudLimitsResult'), save = $('button', form);
+  const limits = {max_assets: Number(form.elements.max_assets.value),
+    max_object_bytes: Number(form.elements.object_mib.value) * 1048576,
+    max_share_bytes: Number(form.elements.share_mib.value) * 1048576};
+  if (limits.max_object_bytes > limits.max_share_bytes) {
+    form.elements.share_mib.focus();
+    result.textContent = '单文件上限不能超过单分享上限';
+    return;
+  }
+  save.disabled = true;
+  try {
+    showCloudLimits(await api('/api/settings/cloud-cache/limits', {method:'PUT', body:JSON.stringify(limits)}));
+    result.textContent = '缓存上限已保存';
+  } catch (error) { result.textContent = error.message; }
+  finally { save.disabled = false; }
+};
 
 $('#cloudRetentionForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -6635,6 +6945,20 @@ function updateReviewActions(version) {
 }
 
 const cameraForm = $('#cameraPairForm');
+let cameraChoiceRequest = 0;
+const cameraMovies = cameraForm.elements.candidate;
+function switchCameraMovie() {
+  const upload = cameraForm.elements.movie;
+  upload.closest('label').hidden = Boolean(cameraMovies.value);
+  upload.required = !cameraMovies.value;
+  cameraForm.elements.confirmed.checked = false;
+  $('#cameraPairNote').textContent = '';
+}
+cameraMovies.onchange = switchCameraMovie;
+cameraForm.oninput = event => {
+  if (event.target !== cameraForm.elements.confirmed) cameraForm.elements.confirmed.checked = false;
+};
+
 $('#pairCamera').onclick = async () => {
   const version = state.currentAsset?.versions.find(item => item.id === state.currentVersionId);
   if (!version) return;
@@ -6652,10 +6976,28 @@ $('#pairCamera').onclick = async () => {
     return;
   }
   cameraForm.reset();
+  const request = ++cameraChoiceRequest;
+  cameraMovies.replaceChildren(new Option('手动上传', ''));
+  cameraMovies.closest('label').hidden = true;
+  switchCameraMovie();
   cameraForm.dataset.version = version.id;
   $('#cameraPairVersion').textContent = 'V'+version.version_number+' · '+version.file_name;
-  $('#cameraPairNote').textContent = '';
+  const hint = $('#cameraMovieHint');
+  hint.textContent = '正在检查资料库内的同名视频…';
   openModal($('#cameraPairModal'));
+  try {
+    const matches = await api('/api/asset-versions/'+version.id+'/camera-review/candidates');
+    if (request !== cameraChoiceRequest) return;
+    for (const match of matches) {
+      cameraMovies.add(new Option('同目录 · '+match.name+' · '+fmtBytes(match.size), match.selection));
+    }
+    cameraMovies.closest('label').hidden = !matches.length;
+    hint.textContent = matches.length
+      ? '可直接选用同目录中的同名 MP4 或 MOV，无需上传。请先核对内容，文件名相同也可能是其他镜头。'
+      : '未找到可选的同名视频。请手动上传，或先扫描原片所在目录。';
+  } catch (error) {
+    if (request === cameraChoiceRequest) hint.textContent = '无法读取同名视频，仍可手动上传。';
+  }
 };
 cameraForm.onsubmit = async event => {
   event.preventDefault();
@@ -6663,27 +7005,35 @@ cameraForm.onsubmit = async event => {
   const note = $('#cameraPairNote'), submit = $('button[type=submit]',cameraForm);
   if (id !== state.currentVersionId || submit.disabled) return;
   const movie = cameraForm.elements.movie.files[0];
-  if (!movie?.size || movie.size > 512*1024*1024 || !/\.(mov|mp4)$/i.test(movie.name)) {
+  const selection = cameraMovies.value;
+  if (!selection && (!movie?.size || movie.size > 512*1024*1024 || !/\.(mov|mp4)$/i.test(movie.name))) {
     note.textContent = '请选择 512 MB 以内的 MOV 或 MP4';
     return;
   }
   let fps = cameraForm.elements.fps.value.trim();
   fps = ({'23.976':'24000/1001','29.97':'30000/1001','59.94':'60000/1001'})[fps] || fps;
-  const params = new URLSearchParams({fps,frames:cameraForm.elements.frames.value});
+  const frames = Number(cameraForm.elements.frames.value);
+  const params = new URLSearchParams({fps,frames});
+  const request = cameraChoiceRequest;
+  const endpoint = '/api/asset-versions/'+id+'/camera-review';
   submit.disabled = true;
+  cameraMovies.disabled = true;
   note.textContent = '正在校验并生成代理。关闭窗口不会取消已提交的任务。';
   try {
-    await api('/api/asset-versions/'+id+'/camera-review?'+params, {
+    if (selection) await api(endpoint+'/candidates', {
+      method:'POST', body:JSON.stringify({selection,fps,frames,confirmed:cameraForm.elements.confirmed.checked}),
+    });
+    else await api(endpoint+'?'+params, {
       method:'POST',headers:{'Content-Type':'application/octet-stream'},body:movie,
     });
-    if (Number(cameraForm.dataset.version) !== id) return;
+    if (request !== cameraChoiceRequest) return;
     closeModal($('#cameraPairModal'));
     if (state.currentVersionId === id && state.currentAsset?.id === assetId && $('#assetReviewModal').classList.contains('open'))
       await openAssetReview(assetId,null,{version:id});
     toast('审阅视频已配对');
   } catch(error) {
-    if (Number(cameraForm.dataset.version) === id) note.textContent = error.message;
-  } finally { submit.disabled = false; }
+    if (request === cameraChoiceRequest) note.textContent = error.message;
+  } finally { submit.disabled = false; cameraMovies.disabled = false; }
 };
 
 let editingProxyVersion = null;
@@ -7477,7 +7827,110 @@ function updateAddButtons() {
   });
 }
 
+let intakeRequest = 0;
+let intakeEndpoint = '';
+
+function resetNasIntake() {
+  intakeRequest++;
+  intakeEndpoint = '';
+  $('#nasIntakeFiles').value = '';
+  $('#nasIntakeStatus').textContent = '';
+  $('#nasIntakeFields').hidden = true;
+  $('#nasIntakeSubmit').disabled = true;
+  $('#nasIntakeSubmit').textContent = '确认上传';
+}
+
+async function showNasIntake() {
+  resetNasIntake();
+  if (!$('#nasIntake').open || $('#nasIntake').hidden || !addSession) return;
+  const request = intakeRequest;
+  const target = $('#nasIntakePath');
+  const base = `/api/projects/${$('#assetTargetProject').value}/nas`;
+  const query = new URLSearchParams();
+  if ($('#assetTargetFolder').value) query.set('folder_id', $('#assetTargetFolder').value);
+  target.textContent = '正在检查 NAS 目录与写入权限…';
+  try {
+    const result = await api(`${base}/upload-target?${query}`);
+    if (request !== intakeRequest) return;
+    query.set('revision', result.revision);
+    intakeEndpoint = `${base}/uploads?${query}`;
+    target.textContent = `保存到 ${result.directory}`;
+    $('#nasIntakeFields').hidden = false;
+  } catch (error) {
+    if (request === intakeRequest) target.textContent = error.message;
+  }
+}
+
+function setIntakeBusy(busy) {
+  for (const id of ['assetTargetProject', 'assetTargetFolder', 'nasIntakeFiles']) $('#' + id).disabled = busy;
+  $('#nasIntake').toggleAttribute('data-busy', busy);
+  updateAddButtons();
+}
+
+$('#nasIntake').addEventListener('toggle', () => {
+  if (!$('#nasIntake').hasAttribute('data-busy')) showNasIntake();
+});
+$('#nasIntakeFiles').addEventListener('change', event => {
+  const count = event.target.files.length;
+  $('#nasIntakeStatus').textContent = '';
+  $('#nasIntakeSubmit').disabled = !count;
+  $('#nasIntakeSubmit').textContent = count ? `确认上传 ${count} 个文件` : '确认上传';
+});
+$('#nasIntakeSubmit').addEventListener('click', async event => {
+  const files = Array.from($('#nasIntakeFiles').files);
+  let endpoint = intakeEndpoint;
+  const session = addSession;
+  const folderId = $('#assetTargetFolder').value;
+  if (!endpoint || !files.length || !addSession || event.currentTarget.disabled) return;
+  const projectId = Number($('#assetTargetProject').value);
+  const request = intakeRequest;
+  const status = $('#nasIntakeStatus');
+  const failures = [];
+  event.currentTarget.disabled = true;
+  setIntakeBusy(true);
+  let saved = 0;
+  try {
+    for (const [index, file] of files.entries()) {
+      if (request !== intakeRequest) break;
+      const progress = ratio => {
+        if (request === intakeRequest) status.textContent = `${index + 1}/${files.length} · ${file.name} · ${Math.round(ratio * 100)}%（关闭将停止后续文件）`;
+      };
+      progress(0);
+      try {
+        const result = await uploadOne(file, progress, endpoint);
+        // The first file may have created subfolders. Bind the next file to their actual identities.
+        const next = new URL(endpoint, location.origin);
+        next.searchParams.set('revision', result.revision);
+        endpoint = next.pathname + next.search;
+        if (request === intakeRequest) intakeEndpoint = endpoint;
+        session.set(`${projectId}:${folderId}:${result.file_id}`, '已添加');
+        saved++;
+      } catch (err) {
+        failures.push(`${file.name} · ${err.message}`);
+      }
+    }
+  } finally {
+    if (request === intakeRequest) {
+      status.textContent = [`已入库 ${saved} 个，未完成 ${failures.length} 个`, ...failures].join('\n');
+      $('#nasIntakeFiles').value = '';
+      $('#nasIntakeSubmit').textContent = '确认上传';
+      setIntakeBusy(false);
+      if (saved) {
+        const {query, offset, fileId} = mediaPickers.asset;
+        loadMediaPage('asset', query, offset, fileId);
+      }
+    }
+    if (saved && state.currentProjectId === projectId && $('#view-project').classList.contains('active')) {
+      await loadProjectWorkspace(projectId, true);
+    }
+  }
+});
+
 async function refreshAssetTargetFolders() {
+  resetNasIntake();
+  setIntakeBusy(false);
+  $('#nasIntake').hidden = true;
+  $('#nasIntake').open = false;
   const request = ++targetRequest;
   const projectId = Number($('#assetTargetProject').value);
   const folder = $('#assetTargetFolder');
@@ -7492,6 +7945,7 @@ async function refreshAssetTargetFolders() {
     if (request !== targetRequest) return;
     const selected = current && details.folders.some(item => item.id === state.projectFolderId) ? state.projectFolderId : '';
     fillFolderSelect('#assetTargetFolder', projectFolderTree(details.folders), selected);
+    $('#nasIntake').hidden = !isAdmin() || !details.nas?.bound;
     folder.disabled = false;
     updateAddButtons();
   } catch (error) {
@@ -8904,9 +9358,8 @@ document.addEventListener('click', async event => {
   if (event.target.closest('#uploadButton')) return openModal($('#uploadModal'));
   if (event.target.closest('#clearSearchFilters')) {
     clearCriteria();
-    if (state.visualQuery) return refreshVisualSearch();
-    if (state.searchQuery) runSearch(state.searchQuery);
-    return;
+    filterFocusTarget('search').focus({preventScroll:true});
+    return refreshSearchFilters();
   }
   if (event.target.closest('#saveSmartAlbum')) {
     const query = state.visualQuery?.sourceId ? state.visualQuery.label : state.searchQuery;
@@ -9259,7 +9712,7 @@ document.addEventListener('click', async event => {
     if (state.visualQuery && (!state.visualQuery.sourceId || state.visualQuery.page) && filter.dataset.kind === 'audio') return toast('画面搜索不包含音频，请先退出画面搜索');
     state.kind = filter.dataset.kind;
     if (state.visualQuery) return refreshVisualSearch();
-    $$('[data-kind]').forEach(element => element.classList.toggle('active', element === filter));
+    syncSearchControls();
     const query = $('#mainSearchInput').value;
     if (query) runSearch(query);
     return;
@@ -9578,15 +10031,16 @@ document.addEventListener('click', async event => {
     applyBrowseLayout();
     return;
   }
-  const railToggle = event.target.closest('[data-rail-toggle]');
+  const railToggle = event.target.closest('[data-rail-toggle], [data-close-rail]');
   if (railToggle) {
-    railToggle.closest('.workbench')?.classList.toggle('rail-open');
+    const workbench = railToggle.closest('.workbench');
+    setWorkbenchRail(workbench, !workbench.classList.contains('rail-open'), true);
     return;
   }
   // 移动端抽屉：点击遮罩（事件目标是 .workbench 本体）时收起左栏
   if (event.target.classList?.contains('workbench') && event.target.classList.contains('rail-open')
-    && matchMedia('(max-width: 820px)').matches) {
-    event.target.classList.remove('rail-open');
+    && narrowWorkbench.matches) {
+    setWorkbenchRail(event.target, false, true);
     return;
   }
   const railLib = event.target.closest('[data-rail-lib]');
@@ -9596,7 +10050,7 @@ document.addEventListener('click', async event => {
     select.value = railLib.dataset.railLib;
     $$('.rail-lib', workbench).forEach(item => item.classList.toggle('active', item === railLib));
     select.dispatchEvent(new Event('change'));
-    workbench.classList.remove('rail-open');
+    if (workbench.classList.contains('rail-open')) setWorkbenchRail(workbench, false, true);
     return;
   }
   const momentDetail = event.target.closest('[data-video-moments]');
@@ -10429,10 +10883,7 @@ $('#eventsMore').addEventListener('click', () => loadEvents(false));
   $(selector).addEventListener('change', () => loadLibraryFiles(true));
 });
 ['#searchLibrary', '#searchDateFrom', '#searchDateTo', '#searchPerson', '#searchPlace', '#searchEvent', '#searchTag', '#searchFavorite'].forEach(selector => {
-  $(selector).addEventListener('change', () => {
-    if (state.visualQuery) return refreshVisualSearch();
-    if (state.searchQuery) runSearch(state.searchQuery);
-  });
+  $(selector).addEventListener('change', refreshSearchFilters);
 });
 $('#conversationSelect').addEventListener('change', event => openConversation(event.currentTarget.value));
 $('#precisionSearch').addEventListener('change', event => {
@@ -10996,7 +11447,7 @@ $('#assetPickerForm').addEventListener('submit', event => {
 });
 
 $('#assetTargetProject').addEventListener('change', refreshAssetTargetFolders);
-$('#assetTargetFolder').addEventListener('change', updateAddButtons);
+$('#assetTargetFolder').addEventListener('change', () => { updateAddButtons(); showNasIntake(); });
 $('#retryAssetFolders').addEventListener('click', refreshAssetTargetFolders);
 
 $('#projectAssetSearch').addEventListener('submit', event => {
@@ -11009,9 +11460,16 @@ for (const selector of ['#projectStatusFilter', '#projectKindFilter', '#projectS
 }
 $('#toggleProjectAssetFilters').addEventListener('click', () => setProjectAssetFilterPanel($('#projectAssetFilters').hidden));
 $('#resetProjectAssetFilters').addEventListener('click', () => {
-  $('#projectAssetSearch').reset();
+  const form = $('#projectAssetSearch');
+  const sort = form.elements.sort.value;
+  form.reset();
+  form.elements.sort.value = sort;
   applyProjectAssetFilters();
 });
+$('#projectActiveFilters [data-clear-filters]').onclick = () => {
+  $('#resetProjectAssetFilters').click();
+  filterFocusTarget('project').focus({preventScroll:true});
+};
 for (const button of $$('[data-project-page]')) {
   button.addEventListener('click', () => {
     loadProjectAssets(state.projectAssetPage + Number(button.dataset.projectPage));
@@ -11021,16 +11479,28 @@ for (const button of $$('[data-project-page]')) {
   });
 }
 $('#selectProjectPage').addEventListener('change', event => {
+  projectSelectionAnchor = null;
   selectProjectAssetIds(state.projectAssets.map(asset => asset.id), event.target.checked);
 });
+$('#toggleProjectBatch').onclick = () => {
+  projectBatchCollapsed = !projectBatchCollapsed;
+  renderProjectAssetControls();
+};
 $('#clearProjectSelection').addEventListener('click', clearProjectAssetSelection);
 $('#saveProjectSmartFolder').addEventListener('click', saveCurrentProjectSmartFolder);
 const projectAssetGrid = $('#projectAssets');
 projectAssetGrid.addEventListener('change', event => {
   if (event.target.matches('[data-card-field]')) return saveCardField(event.target);
-  if (event.target.matches('[data-project-asset-check]')) {
-    selectProjectAssetIds([Number(event.target.dataset.projectAssetCheck)], event.target.checked);
-  }
+});
+projectAssetGrid.addEventListener('click', event => {
+  const field = event.target.closest('[data-project-asset-check]');
+  if (!field) return;
+  const checks = $$('[data-project-asset-check]', projectAssetGrid);
+  const anchor = checks.indexOf(projectSelectionAnchor);
+  const index = checks.indexOf(field);
+  const range = event.shiftKey && anchor >= 0 ? checks.slice(Math.min(anchor, index), Math.max(anchor, index) + 1) : [field];
+  selectProjectAssetIds(range.map(input => Number(input.dataset.projectAssetCheck)), field.checked);
+  projectSelectionAnchor = field;
 });
 projectAssetGrid.addEventListener('pointerdown', startProjectBox);
 let projectAssetDrag = null;
@@ -12277,6 +12747,22 @@ document.addEventListener('submit', async event => {
 });
 
 document.addEventListener('keydown', event => {
+  const drawer = !modalStack.length && narrowWorkbench.matches && $('.view.active .workbench.rail-open');
+  if (drawer) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setWorkbenchRail(drawer, false, true);
+    } else if (event.key === 'Tab') {
+      const fields = $$('button, summary, select, input', $('.wb-rail', drawer))
+        .filter(node => !node.disabled && node.tabIndex >= 0 &&
+          (node.matches('summary') || !node.closest('details:not([open])')) && node.getClientRects().length);
+      if (document.activeElement === (event.shiftKey ? fields[0] : fields.at(-1))) {
+        event.preventDefault();
+        (event.shiftKey ? fields.at(-1) : fields[0]).focus();
+      }
+    }
+    return;
+  }
   if (!modalStack.length && state.authReady && !state.publicMode &&
       (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
@@ -12764,6 +13250,7 @@ async function updateVisualProjects(select, current) {
     if (token === state.token && request === select.projectRequest && select.value === current) {
       populate(items);
       select.projectsUpdated = Date.now();
+      if (current && select.id === 'visualProjectFilter') renderWorkbenchFilters('search');
     }
   } catch (error) {
     if (token === state.token && request === select.projectRequest) {

@@ -44,6 +44,7 @@ globalThis.NASUploadQueue = (() => {
   async function enqueue(connection, options, items) {
     if (!connection?.token) throw new Error('请先连接 NAS 项目');
     const key = await digestValue(connection.token);
+    const batch = crypto.randomUUID();
     // Compare exact media URLs locally without retaining signed links in upload history.
     const sources = await Promise.all(items.map(item => item.url ? digestValue(item.url) : null));
     const endpoint = webUrl(connection.endpoint).origin;
@@ -57,7 +58,7 @@ globalThis.NASUploadQueue = (() => {
       const ids = [];
       for (const [index,item] of items.entries()) {
         const entry = {title:String(item.title || '网页素材').slice(0,110), kind:item.kind,
-          ...route, sourceKey:sources[index], status:'queued', created:Date.now()};
+          ...route, batch, sourceKey:sources[index], status:'queued', created:Date.now()};
         const request = records.add(entry);
         request.onsuccess = () => {
           ids.push(request.result);
@@ -76,12 +77,12 @@ globalThis.NASUploadQueue = (() => {
     });
   }
 
-  function change(id, expected, status, fields = {}) {
+  function change(id, expected, status, fields = {}, nonce) {
     return transaction('readwrite', (records, payloads, done) => {
       const request = records.get(id);
       request.onsuccess = () => {
         const row = request.result;
-        if (!row || !expected.includes(row.status)) return done(false);
+        if (!row || !expected.includes(row.status) || (nonce && row.repair?.nonce !== nonce)) return done(false);
         records.put({...row, ...fields, status, updated:Date.now()});
         if (!active.includes(status)) payloads.delete(id);
         done(true);
@@ -104,6 +105,54 @@ globalThis.NASUploadQueue = (() => {
     }
   }
 
+  // Only known failures can accept a user-selected replacement. Never store a rejected
+  // file, the media URL (often signed), or the connection token in the failed receipt.
+  function repairableFailure(row, payload, stage, message) {
+    if (!row.projectId || !row.batch || !['image','svg','video'].includes(row.kind))
+      return change(row.id, [stage], 'failed', {message});
+    const {key, page, author, prompt, tags} = payload;
+    let filename = payload.filename || row.title;
+    if (payload.url) {
+      try {
+        const path = decodeURIComponent(webUrl(payload.url).pathname.split('/').pop());
+        if (/^[^/?#\\]{1,160}\.(?:jpe?g|webp|png|gif|svg|mp4)$/i.test(path)) filename = path;
+      } catch { /* Display the original title if the URL had no usable filename. */ }
+    }
+    return change(row.id, [stage], 'failed', {message,
+      repair:{key, page, author, prompt, tags, filename, nonce:crypto.randomUUID()}});
+  }
+
+  // Check every failed receipt before writing anything. Two tabs picking files for the
+  // same batch cannot upload the same failure twice, even if a replacement also fails.
+  async function replaceFiles(items) {
+    if (!items.length || items.length > 20 || new Set(items.map(item=>item.row.id)).size !== items.length)
+      throw new Error('请选择 1 到 20 个不同的失败项。');
+    const target = items[0].row;
+    const updated = await transaction('readwrite', (records, payloads, done) => {
+      const pending = [];
+      for (const {row, file} of items) {
+        const request = records.get(row.id);
+        request.onsuccess = () => {
+          const task = request.result;
+          if (!task?.repair || task.status !== 'failed' || task.repair.nonce !== row.repair.nonce ||
+              task.batch !== target.batch || task.endpoint !== target.endpoint || task.projectId !== target.projectId ||
+              task.folderId !== target.folderId || task.repair.key !== target.repair.key) return;
+          pending.push({task, file});
+          if (pending.length !== items.length) return;
+          for (const {task, file} of pending) {
+            const {key, page, author, prompt, tags, filename} = task.repair;
+            delete task.repair;
+            delete task.message;
+            records.put({...task, status:'queued', updated:Date.now()});
+            payloads.put({key, page, author, prompt, tags, filename, media:file.slice(0,file.size,file.type)}, task.id);
+          }
+          done(true);
+        };
+      }
+    });
+    if (!updated) throw new Error('记录已更新，请关闭并重新查看上传队列。');
+  }
+
   async function processItem(row) {
     if (row.status === 'queued' && !await change(row.id, ['queued'], 'reading')) return;
     const payload = await getPayload(row.id);
@@ -123,7 +172,7 @@ globalThis.NASUploadQueue = (() => {
       if (payload.url) {
         const response = await fetch(webUrl(payload.url), {credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)});
         if ([401,403].includes(response.status)) {
-          await change(row.id, ['reading'], 'failed', {message:'来源网站拒绝扩展读取（'+response.status+'）。如果已取得文件，请在采集页选中对应素材，点击「用已下载文件入库」。'});
+          await repairableFailure(row, payload, 'reading', '来源网站拒绝扩展读取（'+response.status+'）。可用已获授权的本机原件补传。');
           return;
         }
         media = await readMedia(response, row.kind);
@@ -133,7 +182,7 @@ globalThis.NASUploadQueue = (() => {
         }
       }
     } catch {
-      await change(row.id, ['reading'], 'failed', {message:'未能读取素材，请检查来源是否仍可访问。'});
+      await repairableFailure(row, payload, 'reading', '未能读取素材，请检查来源是否仍可访问。');
       return;
     }
     if (!await change(row.id, ['reading'], 'sending')) return;
@@ -146,6 +195,10 @@ globalThis.NASUploadQueue = (() => {
         projectId:result.project_id, assetId:result.asset_id, title:result.title || row.title,
       });
     } catch (error) {
+      if ([400,413,415,422].includes(error.status)) {
+        await repairableFailure(row, payload, 'sending', 'NAS 拒绝上传（'+error.status+'），请核对文件大小和格式。');
+        return;
+      }
       const rejected = error.status >= 400 && error.status < 500 && ![408,499].includes(error.status);
       await change(row.id, ['sending'], rejected ? 'failed' : 'unknown', {
         message:rejected ? 'NAS 拒绝上传（' + error.status + '），请检查项目权限或文件格式。' : '没有收到入库确认，请先到目标文件夹核对。',
@@ -200,6 +253,8 @@ globalThis.NASUploadQueue = (() => {
     return row.title;
   }
 
-  return {enqueue, list, drain, kick, saveOne, sourceKey:digestValue,
+  return {enqueue, list, drain, kick, saveOne, sourceKey:digestValue, replaceFiles,
+    repairTarget:row => originalProject(row,row.repair.key),
+    discard:row => change(row.id, ['failed'], 'cancelled', {repair:null, message:'已清除补传信息。'}, row.repair.nonce),
     cancel:id => change(id, ['queued','reading'], 'cancelled')};
 })();

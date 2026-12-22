@@ -5,7 +5,8 @@ const parameters = new URLSearchParams(location.search);
 const captureId = parameters.get('capture');
 const sourceTabId = Number(parameters.get('tab')) || null;
 const requestedTool = parameters.get('tool');
-const workbench = Boolean(sourceTabId || captureId);
+const repairId = Number(parameters.get('repair')) || null;
+const workbench = Boolean(sourceTabId || captureId || repairId);
 document.body.classList.toggle('workbench',workbench);
 const form=$('#configuration'),batch=$('#batch'),status=$('#status');
 let connection,pending,pageMaterials,sourceReference,busy=false,stopRequested=false,lastSelected=null;
@@ -110,14 +111,17 @@ async function loadContext(candidate) {
   if (candidate.projectId && candidate.projectId!==result.project.id) throw new Error('返回的项目与原项目不符，请重新连接。');
   return result;
 }
+function folderPath(folder, folders) {
+  const names=[folder.name];let parent=folders.get(folder.parent_id);const seen=new Set([folder.id]);
+  while (parent&&!seen.has(parent.id)) {names.unshift(parent.name);seen.add(parent.id);parent=folders.get(parent.parent_id);}
+  return names.join(' / ');
+}
 function renderContext(context) {
   $('#folder').replaceChildren(new Option('项目根目录',''));
   if (context) {
     const folders=new Map(context.folders.map(folder=>[folder.id,folder]));
     for (const folder of context.folders) {
-      const names=[folder.name];let parent=folders.get(folder.parent_id);const seen=new Set([folder.id]);
-      while (parent&&!seen.has(parent.id)) {names.unshift(parent.name);seen.add(parent.id);parent=folders.get(parent.parent_id);}
-      $('#folder').append(new Option(names.join(' / '),String(folder.id)));
+      $('#folder').append(new Option(folderPath(folder,folders),String(folder.id)));
     }
   }
   if (preferences.folderId) {
@@ -495,6 +499,130 @@ async function autoScroll() {
 }
 const uploadStates = {queued:'等待上传', reading:'准备素材', sending:'正在上传', saved:'已入库',
   failed:'失败', unknown:'待核对', cancelled:'已取消'};
+const queueNote = $('#queueNote');
+function canRepair(row) { return Boolean(row?.status==='failed' && row.repair && row.batch); }
+function failedBatch(row) {
+  return uploadHistory.filter(entry=>canRepair(entry) && entry.batch===row.batch).reverse();
+}
+function uploadPath(row) {
+  const project = row.project || (row.projectId ? '项目 #'+row.projectId : '已连接的项目');
+  return [row.endpoint, project, row.folder || (row.folderId ? '文件夹 #'+row.folderId : '项目根目录')].join(' · ');
+}
+function mediaPattern(kind) {
+  return kind==='video'?/\.mp4$/i:kind==='svg'?/\.svg$/i:/\.(?:jpe?g|png|gif|webp|svg)$/i;
+}
+function validateMedia(kind,file) {
+  const limit=kind==='video'?100:20;
+  if (!mediaPattern(kind).test(file.name)) throw new Error('所选文件格式与这项素材不符。');
+  if (!file.size || file.size>limit*1024*1024) throw new Error('请选择非空且不超过 '+limit+' MB 的文件。');
+}
+
+const repairDialog=$('#repairDialog'), repairFiles=$('#repairFiles'), repairSend=$('#repairSend');
+let repairs=[], repairing=false;
+function repairMessage(message, error=false) {
+  $('#repairNote').textContent=message;
+  $('#repairNote').dataset.error=String(error);
+}
+function validatePairing() {
+  repairSend.disabled=true;
+  repairSend.textContent='确认补传';
+  if (repairing) return;
+  const files=[...repairFiles.files];
+  if (files.length>20 || files.reduce((sum,file)=>sum+file.size,0)>200*1024*1024)
+    return repairMessage('请重新选择，最多 20 个文件、共 200 MB。',true);
+  const pairs=repairs.filter(({select})=>select.value!=='').map(({row,select})=>({row,file:files[Number(select.value)]}));
+  if (!pairs.length) return repairMessage(files.length?'没有配对项，请在对应素材旁选择本机文件。':'保留原项目、目录、来源、作者、标签和提示词。');
+  if (new Set(pairs.map(pair=>pair.file)).size!==pairs.length)
+    return repairMessage('同一文件只能配对一次，请调整选择。',true);
+  try {for (const {row,file} of pairs) validateMedia(row.kind,file);}
+  catch (error) {return repairMessage(error.message,true);}
+  repairMessage('已配对 '+pairs.length+' / '+repairs.length+' 项'+(files.length>pairs.length?'，另有 '+(files.length-pairs.length)+' 个文件未使用。':'。'));
+  repairSend.textContent='确认补传（'+pairs.length+'）';
+  repairSend.disabled=false;
+  return pairs;
+}
+repairFiles.onchange=()=>{
+  const files=[...repairFiles.files].slice(0,20);
+  const normalize=name=>name.normalize('NFC').toLowerCase();
+  for (const {row,select} of repairs) {
+    select.replaceChildren(new Option('暂不补传',''));
+    const matches=[];
+    files.forEach((file,index)=>{
+      if (!mediaPattern(row.kind).test(file.name)) return;
+      select.append(new Option((index+1)+' · '+file.name,String(index)));
+      if (normalize(file.name)===normalize(row.repair.filename)) matches.push(index);
+    });
+    if (matches.length===1 && repairs.filter(item=>normalize(item.row.repair.filename)===normalize(row.repair.filename)).length===1)
+      select.value=String(matches[0]);
+  }
+  validatePairing();
+};
+async function openRepair(row) {
+  if (!workbench) {
+    // Opening a native file chooser can dismiss the action popup.
+    await extension.tabs.create({url:extension.runtime.getURL('clipper.html?repair='+row.id)});
+    return;
+  }
+  if (!canRepair(row) || !await NASUploadQueue.repairTarget(row))
+    throw new Error('原采集连接已移除或更换，请在原项目中重新采集。');
+  $('#repairTarget').textContent=uploadPath(row);
+  $('#repairSource').textContent=[row.repair.page,row.repair.author].filter(Boolean).join(' · ');
+  repairs=failedBatch(row).map((item,index)=>{
+    const label=document.createElement('label');label.className='repair-row';
+    const name=document.createElement('span'), detail=document.createElement('small');
+    name.textContent=(index+1)+' · '+item.title;
+    const metadata=[item.repair.filename===item.title?'':item.repair.filename,
+      item.repair.tags.join('、'),item.repair.prompt].filter(Boolean);
+    detail.textContent=metadata.length?'\n'+metadata.join('\n'):'';
+    name.append(detail);
+    const select=document.createElement('select');
+    select.setAttribute('aria-label','为第 '+(index+1)+' 项 '+item.title+' 选择本机文件');
+    select.append(new Option('暂不补传',''));select.onchange=validatePairing;
+    label.append(name,select);
+    return {row:item,label,select};
+  });
+  $('#repairRows').replaceChildren(...repairs.map(item=>item.label));
+  validatePairing();
+  repairDialog.showModal();
+}
+$('#repairClose').onclick=()=>repairDialog.close();
+repairDialog.oncancel=event=>{if (repairing) event.preventDefault();};
+repairDialog.onclose=()=>{
+  repairs=[];repairFiles.value='';
+  $('#repairRows').replaceChildren();
+  $('#repairSource').textContent=$('#repairTarget').textContent='';
+};
+$('#repairForm').onsubmit=async event=>{
+  event.preventDefault();
+  const pairs=validatePairing();
+  if (!pairs) return;
+  repairing=true;
+  const controls=repairDialog.querySelectorAll('button,input,select');
+  controls.forEach(node=>{node.disabled=true;});
+  try {
+    const row=pairs[0].row;
+    const target=await NASUploadQueue.repairTarget(row);
+    if (!target) throw new Error('原采集连接已移除或更换，请重新采集。');
+    const context=await loadContext(target);
+    if (context?.project.id!==row.projectId) throw new Error('原项目已失效，请重新采集。');
+    if (row.folderId) {
+      const folders=new Map(context.folders.map(folder=>[folder.id,folder]));
+      const folder=folders.get(row.folderId);
+      if (!folder || (row.folder && row.folder!==folderPath(folder,folders)))
+        throw new Error('原文件夹已变更，请确认保存位置后重新采集。');
+    }
+    await NASUploadQueue.replaceFiles(pairs);
+    repairDialog.close();
+    $('#problems').checked=false;
+    queueNote.textContent='已将 '+pairs.length+' 项加入原目标队列。';
+    NASUploadQueue.kick().catch(error=>{queueNote.textContent=error.message;});
+  } catch (error) {repairMessage(error.message,true);}
+  finally {
+    controls.forEach(node=>{node.disabled=false;});
+    repairing=false;
+  }
+};
+
 let recordsRender = 0;
 async function refreshUploads() {
   const render = ++recordsRender;
@@ -510,17 +638,22 @@ async function refreshUploads() {
   if (render !== recordsRender) return;
   uploadHistory=rows;updateHistory();
   const active = rows.filter(row => ['queued','reading','sending'].includes(row.status)).length;
-  $('#uploadCount').textContent = active ? '（处理中 '+active+'）' : rows.length ? '（'+rows.length+'）' : '';
+  const problems=rows.filter(row=>['failed','unknown'].includes(row.status));
+  const counts=[active?'处理中 '+active:'',problems.length?'需处理 '+problems.length:''].filter(Boolean);
+  $('#uploadCount').textContent = rows.length?'（'+(counts.join(' · ')||rows.length)+'）':'';
+  $('#problemsLabel').hidden=!problems.length;
+  $('#repairHint').hidden=!problems.some(canRepair);
+  const displayedBatches=new Set();
+  if (!problems.length) $('#problems').checked=false;
   $('#uploadEmpty').textContent = '还没有上传记录。';
   $('#uploadEmpty').hidden = rows.length > 0;
-  const nodes = rows.map(row => {
+  const nodes = ($('#problems').checked?problems:rows).map(row => {
     const li = document.createElement('li'); li.className = 'upload-row';
     const name = document.createElement('strong'); name.textContent = row.title;
     const state = document.createElement('span'); state.dataset.status = row.status;
     state.textContent = uploadStates[row.status];
     const dest = document.createElement('span'); dest.className = 'upload-path';
-    const project = row.project || (row.projectId ? '项目 #'+row.projectId : '已连接的项目');
-    dest.textContent = [row.endpoint, project, row.folder || (row.folderId ? '文件夹 #'+row.folderId : '项目根目录')].join(' · ');
+    dest.textContent = uploadPath(row);
     li.append(name, state, dest);
     if (row.message) {
       const note = document.createElement('span'); note.className = 'upload-note';
@@ -530,6 +663,25 @@ async function refreshUploads() {
       const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '取消';
       cancel.onclick = () => NASUploadQueue.cancel(row.id).then(refreshUploads).catch(error=>say(error.message));
       li.append(cancel);
+    } else if (canRepair(row)) {
+      const actions=document.createElement('span');actions.className='upload-links';
+      if (!displayedBatches.has(row.batch)) {
+        displayedBatches.add(row.batch);
+        const repair=document.createElement('button');
+        const count=failedBatch(row).length;
+        repair.type='button';repair.className='repair';
+        repair.textContent=count>1?'补传本批失败项（'+count+'）':'用本机原件补传';
+        repair.onclick=()=>openRepair(row).catch(error=>{queueNote.textContent=error.message;});
+        actions.append(repair);
+      }
+      const discard=document.createElement('button');
+      discard.type='button';discard.className='discard';
+      discard.textContent='放弃此项';
+      discard.onclick=()=>{
+        if (confirm('清除此项的补传信息？此操作不会删除本机原件。'))
+          NASUploadQueue.discard(row).catch(error=>{queueNote.textContent=error.message;});
+      };
+      actions.append(discard);li.append(actions);
     } else if (row.projectId && ['saved','unknown'].includes(row.status)) {
       const url = new URL(webUrl(row.endpoint).origin);
       const params = new URLSearchParams({project:String(row.projectId)});
@@ -551,6 +703,7 @@ async function refreshUploads() {
   return active;
 }
 const uploadUpdates = new BroadcastChannel('nas-upload-records');
+$('#problems').onchange=()=>refreshUploads().catch(error=>say(error.message));
 uploadUpdates.onmessage = () => refreshUploads().catch(error=>say(error.message));
 $('#uploads').addEventListener('toggle', () => {
   if ($('#uploads').open) refreshUploads().catch(error=>say(error.message));
@@ -575,10 +728,7 @@ async function saveSelection(event, file=null) {
     if (file) {
       if (options.destination!=='nas' || items.length!==1) throw new Error('请选择一项素材和目标 NAS 项目。');
       const kind=items[0].kind;
-      const formats=kind==='video'?/\.mp4$/i:kind==='svg'?/\.svg$/i:/\.(?:jpe?g|png|gif|webp|svg)$/i;
-      const limit=kind==='video'?100:20;
-      if (!formats.test(file.name)) throw new Error('所选文件格式与这项素材不符。');
-      if (!file.size || file.size>limit*1024*1024) throw new Error('请选择非空且不超过 '+limit+' MB 的文件。');
+      validateMedia(kind,file);
       if (fileSourceUrl((await sourceTab()).url)!==fileSourceUrl(materials.url)) throw new Error('来源网页已切换，请重新扫描。');
     }
     const batchItems=items.map(item=>{
@@ -730,6 +880,13 @@ async function initialize() {
       renderContext(context);
     }catch(error){say(error.message);}finally{setBusy(false);}}
   updateDestination();
+  if (repairId) {
+    $('#uploads').open=true;
+    await refreshUploads();
+    try {await openRepair(uploadHistory.find(row=>row.id===repairId));}
+    catch(error) {queueNote.textContent=error.message;}
+    return;
+  }
   if(captureId){
     pending=(await pendingStorage.get(captureId))[captureId];
     for(const node of document.querySelectorAll('#scan,#fullPage,[data-capture-tool]'))node.hidden=true;

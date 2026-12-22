@@ -409,7 +409,7 @@ class MultimodalService:
         return self.source_path(file)
 
     @staticmethod
-    def image_input(path: Path) -> dict:
+    def image_input(path: Path, *, preview=None) -> dict:
         from app.services.extractors import _convert_image
         with tempfile.TemporaryDirectory(prefix="gemma-image-") as tmp:
             try:
@@ -428,6 +428,8 @@ class MultimodalService:
                 prepared.thumbnail((960, 960))
                 buffer = io.BytesIO()
                 prepared.save(buffer, format="JPEG", quality=88)
+                if preview is not None:
+                    preview(prepared)
         encoded = base64.b64encode(buffer.getvalue()).decode()
         return {"content": [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}}]}
 
@@ -435,7 +437,12 @@ class MultimodalService:
         kind = file["kind"]
         if kind == "image":
             try:
-                image = self.image_input(path)
+                from app.services.thumbnails import prefill
+                # Reference queries and partial recoveries do not own a persistent grid entry.
+                callback = None
+                if file.get("path") == str(path) and self.settings.thumbnail_size <= 960:
+                    callback = lambda im: prefill(self.settings, file, im)
+                image = self.image_input(path, preview=callback)
             except (ValueError, OSError):
                 if path.suffix.lower() != ".png":
                     raise
@@ -462,6 +469,9 @@ class MultimodalService:
             seen=[]
             for timestamp, frame in sorted(frames):
                 if any(abs(timestamp-existing)<0.5 for existing in seen):continue
+                if not seen:
+                    from app.services.thumbnails import prefill
+                    prefill(self.settings, file, frame)
                 seen.append(timestamp)
                 yield self.image_input(frame), "直接视频画面", timestamp, timestamp
             if self.settings.multimodal_video_audio and _probe_media(path).get('metadata',{}).get('audio_codec'):

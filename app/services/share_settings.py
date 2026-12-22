@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, StrictBool
 
 from app.database import Database, utc_now
-from app.services.share_cloud_cache import MAX_ASSETS
+from app.services.share_cloud_cache import cache_limits
 from app.services.workspaces import WorkspaceService, _share_token_digest, share_expires_in_ms, share_folder_paths, share_is_active
 
 
@@ -230,7 +230,7 @@ def change_share_settings(workspaces: WorkspaceService, project_id: int, share_i
             if options.get("cloud_quality"):
                 if not cloud_configured or not 0 < workspaces.list_assets(
                     project_id, **workspaces.share_asset_filters(share), limit=1,
-                )["total"] <= MAX_ASSETS:
+                )["total"] <= cache_limits(workspaces.database)["max_assets"]:
                     raise HTTPException(409, "当前无法同步更新云缓存，请先关闭此链接的云缓存")
                 cloud_revision = options["cloud_revision"] = secrets.token_hex(12)
                 _unlink_cache(conn, share_id)

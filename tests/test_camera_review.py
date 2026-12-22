@@ -1,5 +1,6 @@
 """Authorization and version boundaries for manager-provided camera review copies."""
 from dataclasses import replace
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -29,6 +30,7 @@ class CameraReviewTests(unittest.TestCase):
         self.db = Database(root / "test.db")
         self.db.initialize()
         lib = self.db.create_library("Test", str(library))
+        self.library = lib
         scan_library(self.db, lib, lambda *_: None, lambda: False)
         file = self.db.fetchone("SELECT * FROM files WHERE name='clip.xocn'")
         owner = self.db.create_user("owner", "Owner", "fixture", "owner", [])["id"]
@@ -49,6 +51,89 @@ class CameraReviewTests(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.endpoint = f"/api/asset-versions/{self.version}/camera-review"
         self.url = self.endpoint + "?fps=25&frames=20"
+        self.candidates = self.endpoint + "/candidates"
+
+    def _index_sibling(self):
+        from app.services.scanner import scan_library
+        movie = self.source.with_suffix(".Mp4")
+        movie.write_bytes(b"indexed companion")
+        scan_library(self.db, self.library, lambda *_: None, lambda: False)
+        self.db.set_user(self.user, "Member", "member", True, [self.library["id"]])
+        matches = self.client.get(self.candidates).json()
+        self.assertEqual([item["name"] for item in matches], [movie.name])
+        return movie, {"selection": matches[0]["selection"], "confirmed": True, "fps": "25", "frames": 20}
+
+    def test_indexed_matching_is_scoped_and_requires_both_permissions(self):
+        self.source.with_suffix(".mov").write_bytes(b"x" * 513)
+        self.source.with_name("clip-other.mp4").write_bytes(b"other")
+        folder = self.source.parent / "second"
+        folder.mkdir()
+        (folder / "clip.mp4").write_bytes(b"different take")
+        movie, payload = self._index_sibling()
+        self.source.with_suffix(".MOV").write_bytes(b"not indexed")
+        response = self.client.get(self.candidates)
+        self.assertEqual(len(response.json()), 1)
+        self.assertNotIn(str(self.source.parent), response.text)
+        self.assertFalse(self.cache.exists())
+        self.ws.set_member(self.project, self.user, "editor")
+        self.assertEqual(self.client.get(self.candidates).status_code, 403)
+        self.assertEqual(self.client.post(self.candidates, json=payload).status_code, 403)
+        self.ws.set_member(self.project, self.user, "manager")
+        self.db.set_user(self.user, "Member", "member", True, [])
+        self.assertEqual(self.client.get(self.candidates).status_code, 404)
+        self.assertEqual(self.client.post(self.candidates, json=payload).status_code, 404)
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(movie.read_bytes(), b"indexed companion")
+
+    def test_indexed_replacement_invalidates_selection_even_with_same_size_and_mtime(self):
+        movie, payload = self._index_sibling()
+        stat = movie.stat()
+        other = movie.with_suffix(".new")
+        other.write_bytes(b"a" * stat.st_size)
+        os.utime(other, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        other.replace(movie)
+        with patch.object(self.camera, "render") as render:
+            self.assertEqual(self.client.post(self.candidates, json=payload).status_code, 409)
+            movie.unlink()
+            movie.symlink_to(self.source)
+            self.assertEqual(self.client.get(self.candidates).json(), [])
+            self.assertEqual(self.client.post(self.candidates, json=payload).status_code, 409)
+            render.assert_not_called()
+
+    def test_indexed_publication_rechecks_library_and_candidate_after_render(self):
+        movie, payload = self._index_sibling()
+
+        def stage(incoming, folder, *_):
+            self.assertEqual(incoming.read_bytes(), movie.read_bytes())
+            proxy = folder / ("camera-" + "e" * 24 + ".mp4")
+            poster = proxy.with_suffix(".jpg")
+            proxy.write_bytes(b"test")
+            poster.write_bytes(b"poster")
+            change()
+            return proxy, poster
+
+        for change, status in [
+            (lambda: self.db.set_user(self.user, "Member", "member", True, []), 404),
+            (lambda: self.db.set_user(self.user, "Member", "member", False, [self.library["id"]]), 403),
+            (lambda: self.ws.set_member(self.project, self.user, "viewer"), 403),
+            (lambda: movie.write_bytes(b"changed during render"), 409),
+        ]:
+            self.db.set_user(self.user, "Member", "member", True, [self.library["id"]])
+            self.ws.set_member(self.project, self.user, "manager")
+            with patch.object(self.camera, "render", side_effect=stage) as render:
+                self.assertEqual(self.client.post(self.candidates, json=payload).status_code, status)
+                render.assert_called_once()
+            self.assertFalse(list(self.cache.glob("camera-*")))
+            self.assertFalse(list(self.cache.glob(".pair-*")))
+            self.assertIsNone(self.ws.version(self.version)["paired_frames"])
+
+    def test_indexed_confirmation_and_original_identity(self):
+        _, payload = self._index_sibling()
+        self.assertEqual(self.client.post(self.candidates, json={**payload, "confirmed": False}).status_code, 422)
+        self.source.write_bytes(b"original changed")
+        with patch.object(self.camera, "render") as render:
+            self.assertEqual(self.client.post(self.candidates, json=payload).status_code, 409)
+            render.assert_not_called()
 
     def test_editor_cannot_attach_or_detach(self):
         self.ws.set_member(self.project, self.user, "editor")

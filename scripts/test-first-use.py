@@ -38,6 +38,8 @@ def installer(browser):
         disk = dest / "volume"
         chosen = disk / "客户 $2026" / "拍摄 $A"
         chosen.mkdir(parents=True)
+        for idx in range(102):
+            (disk / f"Archive-{idx:03}").mkdir()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -58,6 +60,14 @@ def installer(browser):
                 expect(loc("#begin")).to_be_disabled()
                 expect(loc("#choose")).to_be_disabled()
                 loc("#folders button").click()
+                expect(loc("#folders button")).to_have_count(100)
+                loc("#more").click()
+                expect(loc("#folders button")).to_have_count(103)
+                loc("#folderSearch").fill("客户")
+                loc("#folderSearch").press("Enter")
+                expect(loc("#folders button")).to_have_count(1)
+                expect(loc("#folders button")).to_have_text("客户 $2026")
+                capture(page, "00-install-filter")
                 loc("#folders button").click()
                 loc("#choose").click()
                 expect(loc("#begin")).to_be_enabled()
@@ -69,14 +79,24 @@ def installer(browser):
                 expect(loc("#begin")).to_be_disabled()
                 loc("#choose").click()
                 expect(loc("#chosen")).to_contain_text("拍摄 $A")
-                expect(loc("#installOptions")).not_to_have_attribute("open", "")
+                if wizard.recommendation:
+                    expect(loc("#installOptions")).not_to_have_attribute("open", "")
+                    expect(loc("#plan")).to_contain_text("推荐")
                 capture(page, "00-install")
                 page.set_viewport_size({"width": 390, "height": 844})
                 capture(page, "00-install-mobile")
                 page.set_viewport_size({"width": 1250, "height": 970})
-                loc("#installOptions summary").click()
+                if not loc("#port").is_visible():
+                    loc("#installOptions summary").click()
+                loc("#port").fill("0")
+                expect(loc("#begin")).to_be_disabled()
+                expect(loc("#portError")).to_contain_text("1024")
                 loc("#port").fill(str(port))
                 loc("#mode").select_option("text")
+                expect(loc("#modeHint")).to_contain_text("暂不开启以图搜图")
+                expect(loc("#plan")).to_contain_text("轻量文字检索")
+                expect(loc("#modelImport")).to_be_hidden()
+                expect(loc("#modeHint")).to_contain_text(str(port))
                 loc("#begin").click()
                 expect(loc("#maintenance")).to_be_visible(timeout=16000)
                 cfg = module["manage"].configuration()
@@ -112,6 +132,12 @@ def exercise(browser, scenario):
         (root / "B").mkdir()
         (root / "B" / "beach.txt").write_text("winter")
         (root / "Empty").mkdir()
+        if scenario == "many":
+            for idx in range(102):
+                (root / f"Catalog-{idx:03}").mkdir()
+            for suffix in ["A", "B"]:
+                (root / f"项目-{suffix}").mkdir()
+                (root / f"项目-{suffix}" / f"target-{suffix}.txt").write_text("included")
         p = browser.new_page(viewport={"width": 1360, "height": 900})
         try:
             errors, posts = [], []
@@ -139,12 +165,16 @@ def exercise(browser, scenario):
                 loc('[data-folder="1"]').check()
                 expect(loc('[data-folder="2"]')).to_be_disabled()
                 expect(loc("[data-rename]")).to_have_count(1)
-                loc('[data-pick=remove-0]').click()
+                loc('[data-pick=untag-0]').click()
                 expect(save).to_be_disabled()
                 loc('[data-folder="1"]').check()
+                loc('[data-pick=edit]').click()
                 loc("[data-rename]").fill("图文")
                 loc('.source-row label').filter(has_text="B").locator("input").check()
                 expect(loc("[data-rename]").first).to_have_value("图文")
+                capture(p, "03-mobile-edit")
+                loc('[data-pick=edit]').click()
+                expect(loc(".source-tags")).to_contain_text("图文")
                 capture(p, "03-mobile-multi")
                 p.set_viewport_size({"width": 1360, "height": 900})
                 capture(p, "04-multi")
@@ -206,6 +236,49 @@ def exercise(browser, scenario):
                 expect(loc("#dailyFiles")).to_contain_text("beach.txt")
                 expect(loc("#onboardingPanel")).to_be_hidden()
                 assert posts.count("/api/libraries") == 2
+            elif scenario == "many":
+                p.set_viewport_size({"width": 320, "height": 700})
+                loc("[data-pick=partial]").click()
+                expect(loc('[data-pick=more-0]')).to_be_visible()
+                loc('[data-folder="1"]').check()
+                term=loc('[data-find-folder="0"]')
+                term.fill("项目-")
+                p.route("**/api/libraries/folders?*q=*", lambda r: r.fulfill(
+                    status=503, json={"detail": "目录暂时无法读取"}), times=1)
+                term.press("Enter")
+                expect(loc('[data-pick=retry-0]')).to_be_visible()
+                loc('[data-pick=retry-0]').click()
+                expect(loc('[data-pick=batch-0]')).to_contain_text("2 个")
+                term.fill("新的关键词")
+                expect(loc('[data-pick=batch-0]')).to_be_disabled()
+                term.fill("项目-")
+                loc('[data-pick=batch-0]').click()
+                expect(loc(".source-tags button")).to_have_count(3)
+                loc('[data-pick=untag-0]').click()
+                expect(loc(".source-tags button")).to_have_count(2)
+                capture(p, "10-many-mobile")
+                p.set_viewport_size({"width": 1360, "height": 900})
+                loc('[data-pick=clear-0]').click()
+                expect(loc('[data-pick=more-0]')).to_be_visible()
+                loc('[data-pick=more-0]').click()
+                expect(loc('.source-row input:checked')).to_have_count(2)
+                loc('[data-pick=edit]').click()
+                loc('[data-rename="0"]').fill(" ")
+                save.click()
+                expect(loc(".source-message")).to_contain_text("请填写显示名称")
+                expect(loc('[data-rename="0"]')).to_be_focused()
+                loc('[data-rename="0"]').fill("目标 A")
+                loc('[data-pick=edit]').click()
+                expect(loc(".source-message")).to_have_text("")
+                loc(".source-tree").evaluate("el => el.scrollTop=0")
+                p.evaluate("window.scrollTo(0,0)")
+                capture(p, "11-many-desktop")
+                save.click()
+                expect(loc("#libraryResults")).to_contain_text("target-A.txt", timeout=15000)
+                expect(loc("#libraryResults")).to_contain_text("target-B.txt", timeout=15000)
+                expect(loc("#libraryResults")).not_to_contain_text("tone.wma")
+                assert posts.count("/api/libraries") == 2
+                assert len([x for x in posts if x.endswith("/discover")]) == 2
             elif scenario == "refresh":
                 def disconnect(route):
                     if route.request.method == "GET":
@@ -235,6 +308,8 @@ def exercise(browser, scenario):
                 expect(loc(".source-message")).to_contain_text("暂时无法添加")
                 expect(loc("[data-rename]")).to_have_count(1)
                 expect(loc("[data-rename]")).to_have_value("B")
+                expect(save).to_contain_text("重试添加")
+                expect(loc("[data-pick=done]")).to_be_visible()
                 p.unroute("**/api/libraries", unavailable)
                 save.click()
                 expect(loc("#libraryResults")).to_contain_text("sunset.txt", timeout=12000)
@@ -255,6 +330,18 @@ def exercise(browser, scenario):
                 loc("#sourceStatus [data-source-action^='scan-']").click()
                 expect(loc("#libraryResults")).to_contain_text("next.txt", timeout=12000)
                 assert posts.count("/api/libraries") == 1
+                loc("#libraryCriteria summary").click()
+                fmt = loc("#libraryCriteria [data-media-field=file_extensions]")
+                fmt.fill("jpg")
+                fmt.press("Tab")
+                expect(loc("#libraryResults")).not_to_contain_text("next.txt")
+                loc("#sourceStatus [data-source-action=add]").click()
+                loc("[data-pick=expand-0]").click()
+                loc(".source-row label").filter(has_text="B").locator("input").check()
+                save.click()
+                expect(fmt).to_have_value("")
+                expect(loc("#libraryResults")).to_contain_text("beach.txt", timeout=15000)
+                assert posts.count("/api/libraries") == 2
             else:
                 p.route("**/api/libraries/*/discover", lambda r: r.fulfill(
                     status=503, json={"detail": "测试任务队列暂不可用"}), times=1)
@@ -291,7 +378,7 @@ if __name__ == "__main__":
         engine = pw.firefox.launch() if args.firefox else pw.chromium.launch(executable_path=args.chromium)
         try:
             installer(engine)
-            for case in ("multi", "resume", "retry", "partial", "refresh"):
+            for case in ("multi", "resume", "retry", "partial", "refresh", "many"):
                 exercise(engine, case)
         finally:
             engine.close()

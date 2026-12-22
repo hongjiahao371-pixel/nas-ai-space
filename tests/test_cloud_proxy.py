@@ -272,6 +272,11 @@ class CloudProxyTests(unittest.TestCase):
         self.cache.client.put_object.reset_mock()
         with patch("app.services.share_cloud_cache.MAX_SHARE_BYTES", quota), self.assertRaises(ValueError):
             self.cache.prepare(share_id, lambda *_: None, lambda: False, "first", a["cover_version_id"])
+        self.db.set_setting("share_cache_limits", {"max_assets": 2, "max_object_bytes": 1048576, "max_share_bytes": 1048576})
+        with patch.object(self.cache, "_fingerprint", return_value=(1048576, "file")), self.assertRaisesRegex(ValueError, "单分享"):
+            self.cache.prepare(share_id, lambda *_: None, lambda: False, "first", a["cover_version_id"])
+        with patch.object(self.cache, "_fingerprint", return_value=(1048577, "file")), self.assertRaisesRegex(ValueError, "单个文件"):
+            self.cache.prepare(share_id, lambda *_: None, lambda: False, "first", a["cover_version_id"])
         self.ws.update_asset(a["id"], {"folder_id": None}, partial=True)
         with self.assertRaises(ValueError):
             self.cache.prepare(share_id, lambda *_: None, lambda: False, "first", a["cover_version_id"])

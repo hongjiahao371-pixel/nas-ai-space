@@ -37,3 +37,31 @@ body { max-width:100%; }
 .candidate .receipt { margin:0 9px 8px; font-size:12px; color:#165f45; }
 .candidate .receipt[data-state=unknown] { color:#874a10; }
 #historyHint { margin:0; }
+#problemsLabel { margin:10px 0 0; color:#53667f; }
+#queueNote { color:#34465e; font-size:13px; margin:6px 0; }
+#queueNote:empty { display:none; }
+.upload-row .repair { border-color:#bccee8; background:#f4f8fe; color:#184998; }
+.upload-row .discard { color:#526070; }
+#repairDialog {
+  width:min(660px,96vw); max-width:96vw; max-height:94vh; padding:0;
+  color:inherit; border:0; border-radius:14px; box-shadow:0 12px 48px #0a1c4033;
+}
+#repairDialog::backdrop { background:#14203766; }
+#repairForm { padding:20px; max-height:94vh; grid-template-rows:auto auto auto minmax(60px,1fr) auto; }
+#repairForm > * { min-width:0; overflow-wrap:anywhere; }
+#repairForm header, #repairForm p, #repairForm h2 { margin:0; }
+#repairForm h2 { font-size:18px; }
+#repairForm #repairTarget { font-weight:600; font-size:14px; color:#194480; margin-top:4px; }
+#repairRows { overflow:auto; border-block:1px solid #dce3ed; }
+.repair-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:center; gap:6px 12px; padding:12px 3px; }
+.repair-row + .repair-row { border-top:1px solid #e6eaf0; }
+.repair-row small { font-weight:400; font-size:12px; color:#526070; white-space:pre-line; }
+.repair-row select, #repairFiles { min-width:0; }
+#repairFooter { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+#repairNote { flex:1; font-size:12px; color:#526070; }
+#repairNote[data-error=true] { color:#993709; }
+@media(max-width:550px) {
+  .repair-row { grid-template-columns:1fr; }
+  #repairNote { flex:1 0 100%; }
+  #repairForm { padding:14px; gap:8px; }
+}

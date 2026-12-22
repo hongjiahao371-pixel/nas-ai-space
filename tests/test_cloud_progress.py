@@ -76,6 +76,12 @@ class CloudProgressTests(unittest.TestCase):
         self.assertEqual(self.client.get(self.path).status_code,409)
         with self.assertRaisesRegex(ValueError, "视频版本"):
             self.cache.prepare(sid, lambda *_: None, lambda: False)
+        limits = self.cache.summary()["limits"] | {"max_assets": MAX_ASSETS + 1}
+        response = self.client.put("/api/settings/cloud-cache/limits", json=limits)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.report()["total"], MAX_ASSETS + 1)
+        self.assertEqual(self.client.put("/api/settings/cloud-cache/limits", json=limits | {"max_assets": 1}).status_code, 200)
+        self.assertEqual(self.client.get(self.path).status_code, 409)
 
     def report(self):
         response = self.client.get(self.path)

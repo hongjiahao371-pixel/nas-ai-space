@@ -7,12 +7,12 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=149">
-  <link rel="stylesheet" href="/assets/scene-search.css?v=149">
-  <link rel="stylesheet" href="/assets/source-setup.css?v=149">
-  <link rel="stylesheet" href="/assets/guest-review.css?v=149">
-  <link rel="stylesheet" href="/assets/file-navigation.css?v=149">
-  <link rel="stylesheet" href="/assets/project-organizer.css?v=149">
+  <link rel="stylesheet" href="/assets/styles.css?v=150">
+  <link rel="stylesheet" href="/assets/scene-search.css?v=150">
+  <link rel="stylesheet" href="/assets/source-setup.css?v=150">
+  <link rel="stylesheet" href="/assets/guest-review.css?v=150">
+  <link rel="stylesheet" href="/assets/file-navigation.css?v=150">
+  <link rel="stylesheet" href="/assets/project-organizer.css?v=150">
 </head>
 <body>
   <div class="app-shell">
@@ -387,6 +387,10 @@
             </details>
             <div class="project-filter-actions"><button type="submit" form="projectAssetSearch" class="primary">应用筛选</button><button type="button" class="secondary" id="saveProjectSmartFolder" hidden>存为团队智能文件夹</button><button type="button" class="secondary" id="resetProjectAssetFilters">清除筛选</button></div>
           </div>
+          <div class="active-filters" id="projectActiveFilters" role="group" aria-label="项目已用筛选" hidden>
+            <div class="filter-chips"></div>
+            <button type="button" data-clear-filters="project" title="保留文件夹和排序">清空筛选</button>
+          </div>
           <div class="workspace-layout">
             <aside class="folder-rail">
               <div class="rail-title"><span>项目文件夹</span><button id="createProjectFolder" aria-label="新建文件夹">＋</button></div>
@@ -412,6 +416,7 @@
               <div class="project-selection" id="projectSelection" hidden>
                 <label class="project-select-page"><input type="checkbox" id="selectProjectPage"> 本页全选</label>
                 <span id="projectSelectionCount" aria-live="polite"></span>
+                <button type="button" class="secondary" id="toggleProjectBatch" aria-expanded="false" aria-controls="projectBatchForm" hidden>批量编辑</button>
                 <button type="button" class="secondary" id="clearProjectSelection" hidden>清空选择</button>
                 <button type="button" class="secondary" id="batchProxyOpen" hidden>批量生成代理</button>
                 <button type="button" class="secondary" id="shareProjectSelection" hidden>分享所选</button>
@@ -468,6 +473,7 @@
           </div>
           <div class="workbench" id="searchWorkbench">
             <aside class="wb-rail" id="searchRail" aria-label="搜索筛选">
+              <div class="rail-close"><b>搜索筛选</b><button type="button" data-close-rail>查看结果</button></div>
               <div class="rail-block">
                 <div class="rail-title"><span>类型</span></div>
                 <div class="rail-kind-group" id="kindFilters"><button class="active" data-kind="">全部</button><button data-kind="image">图片</button><button data-kind="video">视频</button><button data-kind="audio">音频</button><button data-kind="document">文档</button></div>
@@ -490,7 +496,6 @@
               </div>
               <div class="rail-block rail-actions">
                 <label class="precision-toggle"><input id="precisionSearch" type="checkbox" checked><span>精准重排</span></label>
-                <button class="secondary" id="clearSearchFilters" type="button">清除筛选</button>
                 <button class="secondary personal-only" id="saveSmartAlbum" type="button">保存为智能相册</button>
               </div>
             </aside>
@@ -501,7 +506,11 @@
                   <button class="active" data-wb-layout="grid" aria-label="网格视图"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button>
                   <button data-wb-layout="list" aria-label="列表视图"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
                 </div>
-                <span class="wb-count result-summary" id="searchSummary"></span>
+                <span class="wb-count result-summary" id="searchSummary" role="status"></span>
+              </div>
+              <div class="active-filters" id="searchActiveFilters" role="group" aria-label="搜索已用筛选" hidden>
+                <div class="filter-chips"></div>
+                <button type="button" data-clear-filters="search" id="clearSearchFilters" title="保留搜索词或参考图">清空筛选</button>
               </div>
               <div class="wb-content">
                 <div class="results-grid" id="searchResults"><div class="empty-state"><span class="empty-icon"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg></span><b>开始搜索你的私有空间</b><p>输入一句自然语言，AI 会同时理解文件名和内容。</p></div></div>
@@ -530,6 +539,7 @@
         <section class="view workbench-view" id="view-library">
           <div class="workbench" id="libraryWorkbench">
             <aside class="wb-rail" id="libraryRail" aria-label="浏览筛选">
+              <div class="rail-close"><b>素材筛选</b><button type="button" data-close-rail>查看结果</button></div>
               <div class="rail-block">
                 <div class="rail-title"><span>资料来源</span></div>
                 <div class="rail-lib-tree" id="libraryLibTree"></div>
@@ -543,8 +553,6 @@
                 <label class="check-row filter-check personal-only"><input id="libraryFavorite" type="checkbox"><span>仅收藏</span></label>
                 <details class="media-criteria" id="libraryCriteria"><summary>媒体筛选</summary></details>
               </div>
-              <div class="rail-block rail-actions">
-              </div>
             </aside>
             <section class="wb-main">
               <div class="wb-toolbar">
@@ -555,7 +563,11 @@
                 </div>
                 <select id="librarySort" aria-label="排序"><option value="newest">最新优先</option><option value="oldest">最早优先</option><option value="largest">最大文件</option><option value="name">按名称</option></select>
                 <button class="secondary admin-only" id="libraryCreateProject" type="button" hidden>从文件夹建项目</button>
-                <button class="secondary" data-inspector-toggle>预览栏</button><span class="wb-count result-summary" id="librarySummary">正在读取资料…</span>
+                <button class="secondary" data-inspector-toggle>预览栏</button><span class="wb-count result-summary" id="librarySummary" role="status">正在读取资料…</span>
+              </div>
+              <div class="active-filters" id="libraryActiveFilters" role="group" aria-label="素材库已用筛选" hidden>
+                <div class="filter-chips"></div>
+                <button type="button" data-clear-filters="library" title="保留排序">清空筛选</button>
               </div>
               <div class="source-status" id="sourceStatus" hidden></div>
               <div class="wb-content">
@@ -703,6 +715,24 @@
               <button class="secondary">保存</button>
               <button type="button" class="secondary" id="openCloudInventory">缓存明细</button>
             </form>
+          </div>
+          <div id="cloudChecks" hidden>
+            <div class="schedule-save">
+              <button class="secondary" type="button" id="checkCloudStore" aria-describedby="cloudProbeHint">检查存储连接</button>
+              <span class="hint" id="cloudProbeHint">写入并读回 32 字节随机数据，验证禁止匿名读取后清理。不上传素材。</span>
+            </div>
+            <p id="cloudProbeResult" role="status" hidden></p>
+            <details class="backup-schedule" id="cloudLimits">
+              <summary><strong>每条分享的缓存上限</strong><span class="hint" id="cloudLimitsSummary"></span></summary>
+              <p class="hint">每条分享最多 100 项、单个文件 2048 MiB、合计 32768 MiB。调低上限会影响进度查询和后续任务，不删除已有副本。</p>
+              <form id="cloudLimitsForm" class="schedule-save">
+                <label class="schedule-field">素材或视频版本数<input required name="max_assets" type="number" min="1" max="100" step="1"></label>
+                <label class="schedule-field">单个文件（MiB）<input required name="object_mib" type="number" min="1" max="2048" step="1"></label>
+                <label class="schedule-field">单条分享（MiB）<input required name="share_mib" type="number" min="1" max="32768" step="1"></label>
+                <button class="secondary">保存上限</button>
+              </form>
+              <p class="hint" id="cloudLimitsResult" role="status"></p>
+            </details>
           </div></article>
           <article class="panel backup-panel">
             <div class="panel-head"><h2>恢复包</h2><span class="status-badge" id="externalNotifyStatus">通知渠道读取中</span></div>
@@ -996,7 +1026,17 @@
   <div class="modal" role="dialog" aria-modal="true" id="projectMemberModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">项目访问控制</span><h2>成员与角色</h2><p>经理可管理项目，编辑可维护素材，审阅者可批注，查看者只读。</p><p class="form-hint" id="projectMemberAccessNote" role="status"></p><button type="button" id="projectVisibilityButton" class="secondary" hidden>更改可见范围</button><form id="projectMemberSearchForm"><label for="projectMemberSearch">查找可授权账号</label><div class="version-picker-search"><input id="projectMemberSearch" type="search" maxlength="200" placeholder="显示名称或用户名"><button class="secondary" type="submit">搜索账号</button></div></form><form id="projectMemberForm"><div class="member-add-row"><select name="user_id" aria-label="协作者"></select><select name="role" aria-label="项目角色"><option value="manager">项目经理</option><option value="editor">编辑</option><option value="reviewer">审阅者</option><option value="viewer">查看者</option></select><button class="secondary">添加或更新</button></div></form><p class="form-hint" id="projectMemberHint" hidden>暂无其他已启用账号。请先在“用户与权限”中添加协作者。</p><div class="user-project-pages" id="projectMemberPages" hidden><button type="button" class="secondary" id="projectMemberPrevious">上一页</button><span id="projectMemberPageLabel"></span><button type="button" class="secondary" id="projectMemberNext">下一页</button></div><div class="project-member-list" id="projectMemberList" aria-live="polite"></div></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="projectInboxModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">相机与外部制作入库</span><h2>NAS 项目入库箱</h2><p>将 NAS 投递目录指向该项目子目录，收集后自动索引入库</p><div class="inbox-path"><span>NAS_UPLOAD_PATH 下的目录</span><code id="projectInboxPath">inbox/project-0</code></div><div class="inbox-stats" id="projectInboxStats"></div><button class="primary" id="collectProjectInbox">扫描并收集入库文件</button><button class="secondary" type="button" id="inboxEagleButton">导入 Eagle 素材包</button><small class="inbox-note">不开放额外 FTP 端口，认证与配额由 NAS 系统管理</small></div></div>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="eagleImportTitle" id="eagleImportModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><h2 id="eagleImportTitle">导入 Eagle 素材包</h2><form id="eagleImportForm"><label>目标文件夹<select name="folder_id"></select></label><label class="file-drop"><span class="drop-title">选择或拖入 Eagle 素材包</span><input type="file" name="package" accept=".eaglepack" required><small id="eaglePackageName">在目标位置创建与素材包同名的文件夹</small></label><button class="secondary" type="submit">上传并导入</button><p id="eagleImportStatus" aria-live="polite"></p></form></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="addAssetModal" aria-labelledby="addAssetTitle"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">引用现有资料</span><h2 id="addAssetTitle">添加素材到项目</h2><p>素材只引用原文件，不复制或移动只读媒体</p><form id="assetPickerForm"><label>目标项目<select name="project_id" id="assetTargetProject"></select></label><label>目标文件夹<select name="folder_id" id="assetTargetFolder"><option value="">项目根目录</option></select></label><button type="button" class="secondary" id="retryAssetFolders" hidden>重试读取文件夹</button>
+  <div class="modal" role="dialog" aria-modal="true" id="addAssetModal" aria-labelledby="addAssetTitle"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">项目素材</span><h2 id="addAssetTitle">添加素材到项目</h2><p>从资料库添加只会引用原文件，不会复制或移动原件。</p><form id="assetPickerForm"><label>目标项目<select name="project_id" id="assetTargetProject"></select></label><label>目标文件夹<select name="folder_id" id="assetTargetFolder"><option value="">项目根目录</option></select></label><button type="button" class="secondary" id="retryAssetFolders" hidden>重试读取文件夹</button>
+    <details class="nas-intake" id="nasIntake" hidden>
+      <summary>从本机上传原件到项目 NAS 目录</summary>
+      <div id="nasIntakePath"></div>
+      <div id="nasIntakeFields" hidden>
+        <p>按项目层级创建缺少的子目录，保留同名原件。上传后项目成员和有权查看该目录的访客可能看到文件。</p>
+        <label>选择本机文件<input type="file" id="nasIntakeFiles" multiple></label>
+        <button type="button" class="primary" id="nasIntakeSubmit" disabled>确认上传</button>
+      </div>
+      <div role="status" id="nasIntakeStatus"></div>
+    </details>
     <div class="version-picker-search"><input name="q" type="search" aria-label="搜索资料来源" maxlength="512" placeholder="文件名、目录、资料来源或索引内容"><button class="secondary">搜索</button></div></form><div class="asset-picker-results" id="assetPickerResults"></div><div class="media-picker-pages" id="assetPickerPages">
       <span role="status" id="assetPickerStatus"></span>
       <button type="button" class="secondary" id="assetPickerPrevious" hidden>上一页</button>
@@ -1355,11 +1395,13 @@
       <form id="cameraPairForm" class="stack-form">
         <p id="cameraPairVersion"></p>
         <p class="hint">选择相机或剪辑软件导出的完整视频。只替换这个版本的审阅画面，现有分享也会显示。原片及下载权限不变。</p>
+        <label hidden>审阅视频来源<select name="candidate"><option value="">手动上传</option></select></label>
+        <small class="hint" id="cameraMovieHint" role="status"></small>
         <label>审阅视频 · MOV 或 MP4，最大 512 MB<input type="file" name="movie" accept=".mov,.mp4" required></label>
         <label>原片帧率<input name="fps" list="cameraRates" placeholder="例如 25 或 30000/1001" required></label>
         <datalist id="cameraRates"><option value="24000/1001"><option value="24"><option value="25"><option value="30000/1001"><option value="30"><option value="50"><option value="60000/1001"><option value="60"></datalist>
         <label>原片总帧数<input name="frames" type="number" min="1" max="3456000" step="1" required></label>
-        <label class="check-row"><input type="checkbox" required>已核对镜头内容、起点和结尾。同样时长的不同镜头无法自动区分。</label>
+        <label class="check-row"><input type="checkbox" name="confirmed" required>已核对镜头内容、帧率、总帧数及起止画面，并确认用于当前版本及已有分享。</label>
         <span id="cameraPairNote" role="status"></span><button class="primary" type="submit">校验并配对</button>
       </form>
     </div>
@@ -1372,7 +1414,7 @@
     <p>工具只生成新文件。请在支持 JSX 的 Premiere 环境中核对脚本并确认关联，保存前检查结果。旧代理仍可手动关联。</p><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
   <script type="module" src="/assets/audio-waveform.js?v=1"></script>
-  <script src="/assets/source-setup.js?v=149"></script>
-  <script src="/assets/app.js?v=149"></script>
+  <script src="/assets/source-setup.js?v=150"></script>
+  <script src="/assets/app.js?v=150"></script>
 </body>
 </html>

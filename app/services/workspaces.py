@@ -1253,7 +1253,7 @@ class WorkspaceService:
                 av.mime_type, av.kind, av.size, {duration_sql} AS duration,
                 COALESCE(NULLIF(av.width, 0), f.width) AS width,
                 COALESCE(NULLIF(av.height, 0), f.height) AS height, av.proxy_status,
-                f.library_id, f.relative_path, f.status AS index_status,
+                f.library_id, f.relative_path, f.mtime_ns, f.status AS index_status,
                 COALESCE(NULLIF(f.manual_caption, ''), f.ai_caption, '') AS caption,
                 u.display_name AS assignee_name,
                 (SELECT COUNT(*) FROM asset_versions allv WHERE allv.asset_id = a.id AND allv.archived_at IS NULL) AS version_count,

@@ -1503,7 +1503,7 @@ class Database:
                 [(scan_token, file_id) for file_id in file_ids],
             )
 
-    def mark_missing_files(self, library_id: int, scan_token: str) -> list[int]:
+    def mark_missing_files(self, library_id: int, scan_token: str, cutoff: int) -> list[int]:
         with self.transaction() as connection:
             # Keep references created without a directory binding. Check and prune
             # in one transaction so concurrent imports cannot lose their file IDs.
@@ -1513,8 +1513,8 @@ class Database:
                            AND n.directory<>'' AND substr(f.path,1,length(rtrim(n.directory,'/')||'/'))=rtrim(n.directory,'/')||'/')
                        OR EXISTS(SELECT 1 FROM asset_versions av WHERE av.file_id=f.id)
                        OR f.id IN (SELECT file_id FROM comment_attachments WHERE file_id IS NOT NULL) AS retain
-                   FROM files f WHERE f.library_id=? AND f.scan_token!=? AND f.status<>'missing'""",
-                (library_id, scan_token),
+                   FROM files f WHERE f.library_id=? AND f.scan_token!=? AND f.id<=? AND f.status<>'missing'""",
+                (library_id, scan_token, cutoff),
             ).fetchall()
             missing_ids = [row["id"] for row in existing]
             if not missing_ids:

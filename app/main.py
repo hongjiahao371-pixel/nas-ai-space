@@ -63,7 +63,7 @@ from app.services.multimodal import MultimodalService
 from app.services.video_moments import VideoMoments
 from app.services.integration_keys import create_key, public_keys, resolve_key, allowed_request
 from app.services.watcher import LibraryWatcher
-from app.services import audio_waveform, live_preview
+from app.services import audio_waveform, live_preview, project_upload
 from app.services.tasks import TaskManager
 from app.services.vectors import VectorStore
 from app.services.scanner import indexed_source_path, RAW_IMAGE_EXTENSIONS, file_kind, file_mime, is_text_source
@@ -73,7 +73,7 @@ from app.services.share_settings import ShareRemoval, ShareSettingsPatch, ShareV
 from app.services.share_settings import stamp_digest, change_share_settings, remove_share, share_settings, verify_share_link
 from app.services.share_watermarks import WatermarkResolution, active_watermark_share, cleanup_deleted_watermarks, watermark_ready, watermark_request
 from app.services.watermark_delivery import watermark_progress
-from app.services.share_cloud_cache import MAX_ASSETS as CLOUD_CACHE_MAX_ASSETS
+from app.services.share_cloud_cache import cache_limits
 from app.services.cloud_inventory import delete_idle_object, list_cloud_objects
 from app.services.project_colors import coverage as project_color_coverage
 from app.services.project_file_filters import ProjectFileFilters, MediaCriteria
@@ -535,6 +535,12 @@ class PublicShareAccess(BaseModel):
 
 class ShareCloudUpdate(BaseModel):
     quality: Literal["", "480p", "720p"]
+
+
+class ShareCacheLimits(BaseModel):
+    max_assets: int = Field(strict=True, ge=1, le=100)
+    max_object_bytes: int = Field(strict=True, ge=1048576, le=2 * 1024**3, multiple_of=1048576)
+    max_share_bytes: int = Field(strict=True, ge=1048576, le=32 * 1024**3, multiple_of=1048576)
 
 
 class ShareCacheRetention(BaseModel):
@@ -3125,6 +3131,70 @@ def update_project_nas(project_id: int, payload: ProjectNASUpdate, principal: Au
     return {"relocated": relocated}
 
 
+def _nas_upload_destination(project_id, folder_id, principal):
+    _require_admin(principal)
+    if principal.get("user_id") is not None:
+        user = state.database.get_user(principal["user_id"])
+        if not user or not user["enabled"] or not _is_admin(user):
+            raise HTTPException(403, "管理员权限已失效")
+    _project_context(project_id, principal, EDIT_ROLES)
+    try:
+        return project_upload.destination(settings, state.workspaces, project_id, folder_id)
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(409, "NAS 目录无法访问，请检查挂载和权限") from exc
+
+
+@app.get("/api/projects/{project_id}/nas/upload-target")
+def nas_upload_target(project_id: int, principal: Auth, folder_id: int | None = Query(None, ge=1)):
+    target = _nas_upload_destination(project_id, folder_id, principal)
+    return {"directory": str(target.path), "revision": target.revision}
+
+
+@app.post("/api/projects/{project_id}/nas/uploads", status_code=201)
+async def upload_project_original(
+    project_id: int, request: Request, principal: Auth, revision: str = Query(min_length=64, max_length=64),
+    folder_id: int | None = Query(None, ge=1), x_filename: Annotated[Optional[str], Header()] = None,
+):
+    name = unquote(x_filename or "")
+    project_upload.validate_name(name)
+
+    def authorize():
+        target = _nas_upload_destination(project_id, folder_id, principal)
+        # A missing file can still have live project or customer references.
+        if state.database.fetchone("SELECT id FROM files WHERE path=? LIMIT 1", (str(target.path / name),)):
+            raise HTTPException(409, "该文件名已在资料库中使用，请改名后重试")
+        return target
+
+    target = authorize()
+    if target.revision != revision:
+        raise HTTPException(409, "项目目录已变化，请重新确认上传位置")
+    try:
+        path, next_revision = await project_upload.receive(request, target, name, settings.max_upload_bytes, authorize)
+    except OSError as exc:
+        raise HTTPException(409, "无法写入项目目录，请检查空间、写权限与硬链接支持") from exc
+    library = target.library
+    try:
+        stat = path.stat()
+        extension = path.suffix.lower()
+        kind = file_kind(extension, path)
+        file_id, _ = state.database.upsert_file({
+            "library_id": library["id"], "path": str(path), "relative_path": str(path.relative_to(library["path"])),
+            "name": path.name, "extension": extension, "kind": kind, "mime_type": file_mime(path, kind),
+            "size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "inode": stat.st_ino, "scan_token": "upload",
+        })
+        assets = state.workspaces.import_asset(project_id, state.database.get_file(file_id), principal.get("user_id"),
+                                               name, base_folder_id=folder_id)
+        state.database.update_library_stats(library["id"])
+        task = None
+        if not state.database.ai_excluded(file_id):
+            task = await state.tasks.submit("index_files", {"file_ids": [file_id]}, priority=9, user_id=principal.get("user_id"))
+        _audit(principal, "project.nas.upload", "project", str(project_id), {"file_id": file_id, "folder_id": folder_id})
+        return {"file_id": file_id, "asset_ids": assets, "task_id": task, "revision": next_revision}
+    except Exception as exc:
+        logger.exception("Project NAS upload published but registration incomplete for project %d", project_id)
+        raise HTTPException(503, "文件已保存到 NAS，请同步项目目录恢复入库，无需重复上传") from exc
+
+
 @app.post("/api/projects/{project_id}/nas/sync", status_code=202)
 async def synchronize_project_nas(project_id: int, principal: Auth) -> dict[str, Any]:
     _project_context(project_id, principal, EDIT_ROLES)
@@ -3660,6 +3730,66 @@ def detach_camera_review(version_id: int, principal: Auth, key: str = Query(patt
 
     result = camera_review.detach(state.database, settings, authorize, key)
     _audit(principal, "asset.camera_review.detach", "asset_version", str(version_id), result)
+    return result
+
+
+class CameraMovieChoice(BaseModel):
+    selection: str = Field(pattern=r"^[0-9a-f]{64}$")
+    fps: str = Field(pattern=r"^[0-9]{1,6}(?:[/.][0-9]{1,6})?$")
+    frames: int = Field(ge=1, le=3456000)
+    confirmed: Literal[True]
+
+
+def _camera_movie_version(version_id, principal):
+    # Rendering may run for minutes. Re-read account, project and library permissions before publication.
+    if principal.get("user_id") is not None:
+        user = state.database.get_user(principal["user_id"])
+        if not user or not user["enabled"]:
+            raise HTTPException(403, "账号已不可用")
+        principal = {**principal, "role": user["role"], "library_ids": user["library_ids"]}
+    version = _version_context(version_id, principal, MANAGE_ROLES)[0]
+    source = _visible_file(version["file_id"], principal)
+    return version, source["library_id"]
+
+
+@app.get("/api/asset-versions/{version_id}/camera-review/candidates")
+def camera_movie_candidates(version_id: int, principal: Auth):
+    from app.services import camera_review
+
+    version, library_id = _camera_movie_version(version_id, principal)
+    try:
+        return [metadata for metadata, _, _ in
+                camera_review.indexed_movies(state.database, settings, version, library_id)]
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, "请重新扫描相机原片所在目录") from exc
+
+
+@app.post("/api/asset-versions/{version_id}/camera-review/candidates", status_code=201)
+def attach_indexed_camera_review(version_id: int, choice: CameraMovieChoice, principal: Auth):
+    from app.services import camera_review
+
+    def resolve():
+        version, library_id = _camera_movie_version(version_id, principal)
+        return version, camera_review.selected_movie(
+            state.database, settings, version, library_id, choice.selection)
+
+    try:
+        version, (path, identity) = resolve()
+        expected = camera_review.context(state.database, settings, version)
+        target = settings.cache_dir / "proxies" / str(version["asset_id"]) / str(version_id)
+        if target.resolve() != settings.cache_dir.resolve() / target.relative_to(settings.cache_dir):
+            raise HTTPException(409, "缓存路径已变化")
+        target.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target, prefix=".pair-") as tmp:
+            incoming = Path(tmp) / "incoming.mov"
+            camera_review.stage_movie(path, identity, incoming)
+            result = camera_review.attach(state.database, settings, lambda: resolve()[0], expected,
+                                          incoming, choice.fps, choice.frames)
+    except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+        raise HTTPException(409, "请核对原片及同名视频的帧率、帧数、时长和版本") from exc
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, "无法生成审阅代理，请检查同名视频及缓存空间") from exc
+    _audit(principal, "asset.camera_review.attach", "asset_version", str(version_id), {**result, "indexed": True})
     return result
 
 
@@ -4502,8 +4632,9 @@ def _validate_share_cache_config(share: dict[str, Any], quality: str) -> None:
     total = state.workspaces.list_assets(
         share["project_id"], **state.workspaces.share_asset_filters(share), limit=1,
     )["total"]
-    if not 0 < total <= CLOUD_CACHE_MAX_ASSETS:
-        raise HTTPException(status_code=400, detail=f"云缓存适用于包含 1 到 {CLOUD_CACHE_MAX_ASSETS} 项素材的分享")
+    max_assets = cache_limits(state.database)["max_assets"]
+    if not 0 < total <= max_assets:
+        raise HTTPException(status_code=400, detail=f"云缓存适用于包含 1 到 {max_assets} 项素材的分享")
 
 
 @app.post("/api/projects/{project_id}/shares", status_code=201)
@@ -4659,6 +4790,31 @@ async def _create_share_link(project_id: int, payload: ShareCreate, principal: d
 def cloud_cache_settings(principal: Auth) -> dict[str, Any]:
     _require_admin(principal)
     return state.tasks.share_cloud_cache.summary()
+
+
+@app.post("/api/settings/cloud-cache/probe")
+def check_cloud_cache(principal: Auth) -> dict[str, Any]:
+    _require_admin(principal)
+    cache = state.tasks.share_cloud_cache
+    if not cache.configured:
+        raise HTTPException(409, cache.setup_hint())
+    try:
+        result = cache.probe()
+    except ValueError as exc:
+        raise HTTPException(409, "正在检查对象存储，请稍后重试") from exc
+    _audit(principal, "share.cloud.probe", "workspace", "cloud-cache", {"stage": result["stage"]})
+    return result
+
+
+@app.put("/api/settings/cloud-cache/limits")
+def set_cloud_cache_limits(payload: ShareCacheLimits, principal: Auth) -> dict[str, int]:
+    _require_admin(principal)
+    if payload.max_object_bytes > payload.max_share_bytes:
+        raise HTTPException(422, "单文件上限不能超过单分享上限")
+    limits = payload.model_dump()
+    state.database.set_setting("share_cache_limits", limits)
+    _audit(principal, "share.cloud.limits", "workspace", "cloud-cache", limits)
+    return limits
 
 
 @app.get("/api/settings/cloud-cache/objects")
@@ -5657,11 +5813,12 @@ def list_libraries(principal: Auth) -> list[dict[str, Any]]:
 
 
 @app.get("/api/libraries/folders")
-def library_folders(principal: Auth, path: str = "", offset: int = 0) -> dict[str, Any]:
+def library_folders(principal: Auth, path: str = "", offset: int = 0, q: str = "") -> dict[str, Any]:
     """Browse only mounted library roots; members cannot inspect host directories."""
     _require_admin(principal)
     if offset < 0 or offset > 100000:
         raise HTTPException(status_code=400, detail="分页位置无效")
+    term = q.strip().casefold()
     roots = []
     for configured_root in settings.scan_roots:
         root = mount_path(configured_root)
@@ -5689,12 +5846,14 @@ def library_folders(principal: Auth, path: str = "", offset: int = 0) -> dict[st
             raise HTTPException(409, "文件夹已变化，请重新选择")
         children = []
         for child in current.iterdir():
+            if term and term not in child.name.casefold():
+                continue
             if child.name.startswith('.') or child.is_symlink() or not child.is_dir():
                 continue
             resolved = child.resolve()
             if resolved == child and resolved.is_relative_to(root):
                 children.append({"name": child.name, "path": str(resolved)})
-        children.sort(key=lambda item: item['name'].casefold())
+        children.sort(key=lambda item: (item['name'].casefold(), item['name']))
     except (OSError, RuntimeError) as exc:
         raise HTTPException(403, "无法读取这个文件夹，请检查 NAS 目录权限") from exc
     page = children[offset:offset + 100]
@@ -6056,7 +6215,7 @@ def project_media(
         connection.execute("BEGIN")
         total = connection.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
         rows = connection.execute(
-            f"""SELECT f.id, f.name, f.relative_path, f.size, f.kind, f.mime_type, l.name AS library_name
+            f"""SELECT f.id, f.name, f.relative_path, f.size, f.kind, f.mime_type, f.mtime_ns, l.name AS library_name
                 {source} ORDER BY f.mtime_ns DESC, f.id DESC LIMIT ? OFFSET ?""", [*params, limit, offset],
         ).fetchall()
     return {"items": [dict(row) for row in rows], "total": total}
@@ -6874,17 +7033,8 @@ def ticketed_media(ticket: str) -> FileResponse:
 
 
 def _cached_thumbnail(row: dict, size: int, *, kind: str | None = None) -> Path:
-    source = Path(row["path"])
-    info = source.stat()
-    key = hashlib.sha256(f"{source}:{info.st_mtime_ns}:{info.st_size}:{size}:{kind or row['kind']}".encode()).hexdigest()
-    destination = settings.cache_dir / "thumbnails" / key[:2] / f"{key}.jpg"
-    if not destination.exists():
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".thumbnail-", dir=destination.parent) as staged:
-            preview = Path(staged) / "preview.jpg"
-            create_thumbnail(source, preview, kind or row["kind"], size)
-            preview.replace(destination)
-    return destination
+    from app.services.thumbnails import cached
+    return cached(settings, row, size, kind or row["kind"], create_thumbnail)
 
 
 @app.get("/api/asset-versions/{version_id}/pages")

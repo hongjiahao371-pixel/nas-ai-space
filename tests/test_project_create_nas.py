@@ -382,3 +382,137 @@ class CreateProjectNasTests(unittest.TestCase):
         self.assert_no_project()
         self.assertEqual(self.db.list_libraries(), [])
         self.assertEqual(self.source.read_text(), "Keep this file in place")
+
+    def nas_intake(self, *, excluded=False, writable=True):
+        from app import main
+        mapping = ((self.root, self.root),) if writable else ()
+        self.enterContext(patch.object(main, "settings", replace(main.settings, mutation_roots=mapping,
+                                                                 max_upload_bytes=128)))
+        main.state.tasks.submit = self.submit
+        self.pid = self.create(directory=str(self.folder), exclude_ai=excluded)["id"]
+        parent = self.ws.create_folder(self.pid, "原片", None)
+        self.child = self.ws.create_folder(self.pid, "第二天", parent["id"])
+        self.nas = f"/api/projects/{self.pid}/nas"
+        self.params = {"folder_id": self.child["id"]}
+        self.path = self.folder / "原片" / "第二天"
+        reply = self.client.get(self.nas + "/upload-target", params=self.params)
+        if writable:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.json()["directory"], str(self.path))
+            self.params["revision"] = reply.json()["revision"]
+        return reply
+
+    def upload(self, name="片段.txt", content=b"original", status=201):
+        from urllib.parse import quote
+        reply = self.client.post(self.nas + "/uploads", params=self.params, headers={"X-Filename": quote(name)},
+                                 content=content)
+        self.assertEqual(reply.status_code, status, reply.text)
+        self.assertFalse(list(self.root.rglob(".nas-ai-import-*")))
+        if reply.status_code == 201:
+            self.params["revision"] = reply.json()["revision"]
+        return reply.json()
+
+    def test_nas_upload_registers_one_reference_respects_exclusion_and_no_overwrite(self):
+        self.nas_intake(excluded=True)
+        self.assertFalse(self.path.exists())
+        saved = self.upload()
+        self.assertEqual((self.path / "片段.txt").read_bytes(), b"original")
+        self.assertTrue(self.db.ai_excluded(saved["file_id"]))
+        self.submit.assert_not_called()
+        asset, = saved["asset_ids"]
+        self.assertEqual(self.db.fetchone("SELECT folder_id FROM assets WHERE id=?", (asset,))["folder_id"],
+                         self.child["id"])
+        self.upload(content=b"updated", status=409)
+        self.assertEqual((self.path / "片段.txt").read_bytes(), b"original")
+        (self.path / "片段.txt").unlink()
+        self.upload(content=b"updated", status=409)
+        self.assertFalse((self.path / "片段.txt").exists())
+        self.assertEqual(self.ws.get_project(self.pid)["asset_count"], 1)
+
+    def test_nas_upload_indexes_only_when_allowed(self):
+        self.nas_intake()
+        saved = self.upload()
+        self.submit.assert_awaited_once_with("index_files", {"file_ids": [saved["file_id"]]},
+                                            priority=9, user_id=self.admin)
+
+    def test_nas_upload_rejects_malformed_names_limits_and_unindexed_collisions(self):
+        self.nas_intake()
+        for name in ("", "../note.txt", ".hidden", r"x\y", "a/b"):
+            self.upload(name, status=400)
+        self.upload(content=b"x" * 129, status=413)
+        self.path.mkdir(parents=True)
+        self.params["revision"] = self.client.get(self.nas + "/upload-target", params=self.params).json()["revision"]
+        self.upload(content=b"", status=400)
+        existing = self.path / "原有.txt"
+        existing.write_bytes(b"keep")
+        self.upload(existing.name, status=409)
+        self.assertEqual(existing.read_bytes(), b"keep")
+
+    def test_nas_upload_readonly_and_role(self):
+        self.assertEqual(self.nas_intake(writable=False).status_code, 409)
+        self.params["revision"] = "0" * 64
+        self.upload(status=409)
+        self.actor.update(user_id=self.member, role="member")
+        self.upload(status=403)
+        self.assertFalse(self.path.exists())
+
+    def test_nas_upload_changed_folder_and_symlink(self):
+        self.nas_intake()
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        (self.folder / "原片").symlink_to(outside, target_is_directory=True)
+        self.upload(status=409)
+        self.assertEqual(list(outside.iterdir()), [])
+        (self.folder / "原片").unlink()
+        parent = self.child["parent_id"]
+        self.ws.update_folder(self.pid, self.child["id"], "第三天", parent, "第二天", parent)
+        self.upload(status=409)
+        self.assertFalse(self.path.parent.exists())
+
+    def test_nas_upload_revoked_during_transfer(self):
+        from app import main
+        self.nas_intake()
+        authorize = main._nas_upload_destination
+
+        def changed(*args):
+            target = authorize(*args)
+            self.db.execute("UPDATE users SET enabled=0 WHERE id=?", (self.admin,))
+            return target
+
+        with patch.object(main, "_nas_upload_destination", side_effect=changed):
+            self.upload(status=403)
+        self.assertFalse((self.path / "片段.txt").exists())
+
+    def test_nas_upload_registration_failure_never_removes_original(self):
+        self.nas_intake()
+        with self.assertLogs("app.main", "ERROR"), patch.object(self.ws, "import_asset", side_effect=ValueError):
+            self.assertIn("已保存", self.upload(status=503)["detail"])
+        self.assertEqual((self.path / "片段.txt").read_bytes(), b"original")
+
+    def test_nas_upload_between_enumeration_and_pruning_survives(self):
+        self.nas_intake()
+        library, = self.db.list_libraries()
+        prune = self.db.mark_missing_files
+        saved = {}
+
+        def upload_then_prune(*args):
+            saved.update(self.upload())
+            return prune(*args)
+
+        with patch.object(self.db, "mark_missing_files", side_effect=upload_then_prune):
+            result = scan_library(self.db, library, lambda *_: None, lambda: False)
+        self.assertEqual(result["removed"], 0)
+        self.assertNotEqual(self.db.get_file(saved["file_id"])["status"], "missing")
+        (self.path / "片段.txt").unlink()
+        result = scan_library(self.db, library, lambda *_: None, lambda: False)
+        self.assertEqual(result["removed_file_ids"], [saved["file_id"]])
+        self.assertEqual(self.db.get_file(saved["file_id"])["status"], "missing")
+
+    def test_nas_upload_existing_directory_replaced_after_confirmation(self):
+        self.nas_intake()
+        self.upload(name="first.txt")
+        self.upload(name="second.txt")
+        self.path.rename(self.path.with_name("归档"))
+        self.path.mkdir()
+        self.upload(name="third.txt", status=409)
+        self.assertEqual(list(self.path.iterdir()), [])

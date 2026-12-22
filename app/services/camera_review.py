@@ -1,11 +1,15 @@
 """Explicit review-only movie for a camera version lacking a usable preview."""
 import fcntl
+import hashlib
 import json
 from fractions import Fraction
+from itertools import product
+import os
 from pathlib import Path
 import secrets
 import shutil
 import subprocess
+from typing import NamedTuple
 
 from fastapi import HTTPException
 
@@ -16,6 +20,20 @@ from app.services.scanner import indexed_source_path
 
 EXTENSIONS = {".r3d", ".xocn", ".mxf", ".nev", ".crm"}
 MAX_BYTES = 512 * 1024 * 1024
+MOVIE_SUFFIXES = tuple("".join(letters) for ext in (".mp4", ".mov")
+                       for letters in product(*(sorted({ch, ch.upper()}) for ch in ext)))
+
+
+class CameraSource(NamedTuple):
+    id: int
+    size: int
+    mtime_ns: int
+    path: Path
+    device: int
+    inode: int
+    ctime_ns: int
+    library_id: int
+    indexed_path: str
 
 
 def context(db, settings, version):
@@ -26,7 +44,64 @@ def context(db, settings, version):
     if usable_proxy(Path(version.get("proxy_path") or "")):
         raise HTTPException(409, "此版本已有可用代理，不会覆盖")
     stat = source.stat()
-    return (file["id"], file["size"], file["mtime_ns"], source, stat.st_dev, stat.st_ino)
+    return CameraSource(file["id"], file["size"], file["mtime_ns"], source, stat.st_dev, stat.st_ino,
+                        stat.st_ctime_ns, file["library_id"], file["path"])
+
+
+def _identity(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def indexed_movies(db, settings, version, library_id):
+    """Inspect only indexed siblings. No directory enumeration, preview or side effects."""
+    expected = context(db, settings, version)
+    if library_id != expected.library_id:
+        raise HTTPException(409, "原片资料来源已变化")
+    paths = [str(Path(expected.indexed_path).with_suffix(ext)) for ext in MOVIE_SUFFIXES]
+    marks = ",".join("?" for _ in paths)
+    rows = db.fetchall(f"""SELECT id, path, size, mtime_ns FROM files
+                           WHERE path IN ({marks}) AND library_id=? AND kind='video'
+                           AND size BETWEEN 1 AND ? ORDER BY path""",
+                       (*paths, library_id, min(MAX_BYTES, settings.max_upload_bytes)))
+    for row in rows:
+        try:
+            path = indexed_source_path(settings, row)
+            identity = _identity(path.stat())
+        except (OSError, ValueError):
+            continue
+        if (path.parent != expected.path.parent or path.stem != expected.path.stem
+                or identity[:2] == (expected.device, expected.inode) or identity[2:4] != (row["size"], row["mtime_ns"])):
+            continue
+        # Bind the operator's choice to both filesystem objects and this version.
+        # This is a freshness check. Permissions are independently rechecked on submit and publish.
+        key = hashlib.sha256(repr((version["id"], expected, row["id"], path, identity)).encode()).hexdigest()
+        yield {"selection": key, "name": path.name, "size": row["size"]}, path, identity
+
+
+def selected_movie(db, settings, version, library_id, selection):
+    for metadata, path, identity in indexed_movies(db, settings, version, library_id):
+        if metadata["selection"] == selection:
+            return path, identity
+    raise HTTPException(409, "原片或同名视频已变更，请重新选择")
+
+
+def stage_movie(path, identity, incoming):
+    """Copy a bounded snapshot to the private staging area used by uploaded movies."""
+    if shutil.disk_usage(incoming.parent).free < identity[2] + 256 * 1024 * 1024:
+        raise HTTPException(507, "缓存空间不足")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source, incoming.open("xb") as output:
+        if _identity(os.fstat(source.fileno())) != identity:
+            raise HTTPException(409, "同名视频已变化")
+        left = identity[2]
+        while left:
+            chunk = source.read(min(left, 1024 * 1024))
+            if not chunk:
+                raise HTTPException(409, "同名视频不完整")
+            output.write(chunk)
+            left -= len(chunk)
+        if _identity(os.fstat(source.fileno())) != identity:
+            raise HTTPException(409, "同名视频已变化")
 
 
 def render(incoming, folder, rate, frames):

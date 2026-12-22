@@ -1,4 +1,5 @@
 import shutil
+import socket
 import argparse
 import hashlib
 import importlib.util
@@ -504,6 +505,32 @@ class WizardTests(unittest.TestCase):
                 with self.subTest(path=path), self.assertRaisesRegex(ValueError, "完整路径"):
                     self.wizard.start({"action": "install", "library": path})
 
+    def test_wizard_invalid_or_used_port_keeps_install_inactive(self):
+        with patch.object(wizard_module.manage, "configuration", return_value={}), socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            for port, error in [(None, "有效"), ("", "有效"), ("99999", "1024"), (sock.getsockname()[1], "更换端口")]:
+                with self.subTest(port=port), self.assertRaisesRegex(ValueError, error):
+                    self.wizard.start({"action": "install", "library": str(self.library), "port": port})
+
+    def test_wizard_pages_filtered_directories_within_mount(self):
+        for i in range(103):
+            (self.library / f'Folder-{i:03}').mkdir()
+        (self.library / '.Folder-private').mkdir()
+        (self.library / 'Folder-link').symlink_to(self.root)
+        path = str(self.library)
+        first = self.wizard.folders(path, query='FOLDER-', offset=0)
+        self.assertEqual(len(first['folders']), 100)
+        self.assertTrue(first['selectable'])
+        self.assertEqual(first['total'], 103)
+        last = self.wizard.folders(path, query='folder-', offset=first['next_offset'])
+        self.assertEqual(len(last['folders']), 3)
+        self.assertIsNone(last['next_offset'])
+        match = self.wizard.folders(path, query='  folder-102  ', offset=0)
+        self.assertEqual([item['name'] for item in match['folders']], ['Folder-102'])
+        with self.assertRaises(ValueError):
+            self.wizard.folders(path, offset=-1)
+
     def test_model_inventory_and_install_wizard_reject_unavailable_paths(self):
         cache = wizard_module.media_cache
         for machine, arch in [('x86_64', 'amd64'), ('aarch64', 'arm64')]:
@@ -643,6 +670,9 @@ class FolderAPITests(unittest.TestCase):
         self.assertEqual(len(first['folders']), 100)
         self.assertEqual(len(last['folders']), 1)
         self.assertIsNone(last['next_offset'])
+        match = self.client.get(route, headers=self.headers, params={'path': str(self.library), 'q': ' FOLDER-100 '}).json()
+        self.assertEqual([item['name'] for item in match['folders']], ['folder-100'])
+        self.assertIsNone(match['next_offset'])
         self.assertEqual(self.client.get(route, headers=self.headers, params={'offset': -1}).status_code, 400)
 
     def test_member_cannot_browse_mounted_folders(self):
