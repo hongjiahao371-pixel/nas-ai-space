@@ -16,6 +16,9 @@ FROM ${NAS_AI_BASE_IMAGE} AS sqlite-build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
 COPY scripts/build-sqlite.py /tmp/build-sqlite.py
 RUN python /tmp/build-sqlite.py /sqlite
+COPY scripts/pillow-backport.py /tmp/pillow-backport.py
+COPY third_party/pillow-imagemath/src/ /tmp/imagemath-src/
+RUN python /tmp/pillow-backport.py build --source /tmp/imagemath-src --output /imagemath
 
 FROM ${NAS_AI_BASE_IMAGE}
 COPY --from=gpr-build /usr/local/bin/gpr_tools /usr/local/bin/gpr_tools
@@ -29,7 +32,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ghostscript lib
 COPY requirements.txt requirements.lock.txt ./
 # Install the application additions at the locked versions while preserving
 # appliance-specific inference packages from the selected base image.
-RUN python -m pip install --no-cache-dir -c requirements.lock.txt pypdf python-docx python-pptx reportlab resvg-py XlsxWriter botocore && python -m pip check
+RUN python -m pip install --no-cache-dir -c requirements.lock.txt pillow pypdf python-docx python-pptx reportlab resvg-py XlsxWriter botocore && python -m pip check
+COPY --from=sqlite-build /imagemath /tmp/imagemath
+COPY scripts/pillow-backport.py /tmp/pillow-backport.py
+COPY third_party/pillow-imagemath/ /usr/local/share/nas-ai-space/pillow-imagemath/
+RUN python /tmp/pillow-backport.py install --output /tmp/imagemath && rm -rf /tmp/imagemath /tmp/pillow-backport.py
+
 COPY scripts/pin-search-pages.py /usr/local/bin/nas-ai-pin-search-pages.py
 COPY scripts/pin-runtime-code.py /usr/local/bin/nas-ai-pin-runtime-code.py
 COPY app ./app

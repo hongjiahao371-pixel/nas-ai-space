@@ -33,7 +33,9 @@ jobs:
           sudo apt-get "${sources[@]}" update
           sudo apt-get "${sources[@]}" install -y --no-install-recommends ffmpeg poppler-utils fonts-noto-cjk
       - name: Install Python dependencies
-        run: python -m pip install -r requirements.lock.txt
+        run: |
+          python -m pip install -r requirements.lock.txt
+          python scripts/pillow-backport.py ci
       - name: Verify Python environment
         run: python -m pip check
       - name: Run unit and API tests
@@ -98,7 +100,7 @@ jobs:
       - name: Audit Python dependencies
         run: |
           python -m pip install pip-audit
-          python -m pip_audit -r requirements.lock.txt --progress-spinner off
+          python scripts/pillow-backport.py audit
 
   native-runtime:
     uses: ./.github/workflows/container-runtime.yml

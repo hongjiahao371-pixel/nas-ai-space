@@ -16,6 +16,9 @@ FROM ${NAS_BASE_IMAGE} AS sqlite-build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
 COPY scripts/build-sqlite.py /tmp/build-sqlite.py
 RUN python /tmp/build-sqlite.py /sqlite
+COPY scripts/pillow-backport.py /tmp/pillow-backport.py
+COPY third_party/pillow-imagemath/src/ /tmp/imagemath-src/
+RUN python /tmp/pillow-backport.py build --source /tmp/imagemath-src --output /imagemath
 
 FROM ${NAS_BASE_IMAGE}
 COPY --from=gpr-build /usr/local/bin/gpr_tools /usr/local/bin/gpr_tools
@@ -38,6 +41,11 @@ RUN apt-get update \
 WORKDIR /opt/nas-ai-space
 COPY requirements.txt requirements.lock.txt ./
 RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" -r requirements.lock.txt
+
+COPY --from=sqlite-build /imagemath /tmp/imagemath
+COPY scripts/pillow-backport.py /tmp/pillow-backport.py
+COPY third_party/pillow-imagemath/ /usr/local/share/nas-ai-space/pillow-imagemath/
+RUN python /tmp/pillow-backport.py install --output /tmp/imagemath && rm -rf /tmp/imagemath /tmp/pillow-backport.py
 
 COPY scripts/pin-search-pages.py /usr/local/bin/nas-ai-pin-search-pages.py
 COPY scripts/pin-runtime-code.py /usr/local/bin/nas-ai-pin-runtime-code.py

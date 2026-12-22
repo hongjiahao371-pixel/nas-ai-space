@@ -84,3 +84,7 @@ Exact upstream revisions, package integrity, source links, modifications and reb
 Design previews are compatibility renderings, not proprietary vendor runtimes. Originals are preserved; external linked content is removed before IDML layout rendering. These components retain their own licenses.
 
 The CAD fill reader and geometry helpers in app/static/vendor/cad/dxf-hatch come from [dxf-viewer](https://github.com/vagran/dxf-viewer/tree/8faf151086e2e1d116edee3f08d300c1c29d3160) under MPL-2.0. Its license and modified source are distributed in that directory.
+
+## Pillow ImageMath
+
+The application builds the ImageMath extension from Pillow 13.0.0 with the [upstream fix](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08). See the [included source and license](third_party/pillow-imagemath/).

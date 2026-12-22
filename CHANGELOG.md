@@ -3,6 +3,11 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.21.1] - 2026-12-22
+
+- Ship the 1.21 features with Pillow's ImageMath fix for CVE-2026-137940 backported to 13.0.0.
+- Version 1.21.0 was tagged but stopped at the dependency check before image publication.
+
 ## [1.21.0] - 2026-12-22
 
 - Confirm the first scan scope, search mounted directories and resume partially completed setup.
