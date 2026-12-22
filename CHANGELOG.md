@@ -3,6 +3,15 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.21.0] - 2026-12-22
+
+- Confirm the first scan scope, search mounted directories and resume partially completed setup.
+- Prioritize visible thumbnails and reuse existing image and video previews across indexing and browsing.
+- Add removable filter summaries, range selection and mobile filter drawers.
+- Upload originals directly to an authorized project folder without overwriting files or losing new imports during a scan.
+- Pair indexed review videos, test private S3 storage, adjust video cache limits and check editing timelines offline.
+- Let the 0.8.7 browser extension retry failed batch items using local originals.
+
 ## [1.20.1] - 2026-12-21
 
 - Keep equal-score visual search results in a consistent order when moving between pages.
