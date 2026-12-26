@@ -31,6 +31,7 @@ from app.services.organizer import analyze_duplicates, analyze_similar
 from app.services.proxy import generate_comment_video, generate_library_proxy, generate_look_preview, generate_proxy
 from app.services.productivity import ProductivityService
 from app.services.scanner import scan_library
+from app.services.runtime_history import RuntimeHistory
 from app.services.share_cloud_cache import ShareCloudCache
 from app.services.vectors import VectorStore
 from app.services.workspaces import WorkspaceService
@@ -67,6 +68,7 @@ class TaskManager:
         self.external_notifications = NotificationService(database,settings)
         self.completed_since_prune = 0
         self._last_album_refresh_at = 0.0
+        self.runtime_history = RuntimeHistory(settings, database)
         self.maintenance_state: dict[str, Any] = {
             "last_run_at": None,
             "last_backup": "",
@@ -1173,6 +1175,7 @@ class TaskManager:
     async def _maintenance_loop(self) -> None:
         await asyncio.sleep(60)
         while not self.stopping:
+            await asyncio.to_thread(self.runtime_history.record)
             try:
                 pruned = await asyncio.to_thread(
                     self.database.prune_tasks,

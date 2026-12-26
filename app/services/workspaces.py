@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -18,6 +19,29 @@ from app.services.eagle_import import EagleAsset
 from app.services.project_colors import CURRENT_COVER, CURRENT_PALETTE
 from app.services.project_file_filters import ProjectFileFilters
 from app.services.scanner import readable_library_root
+
+
+def version_metadata(raw: str | None) -> dict:
+    """An incomplete legacy scan must not prevent opening the version."""
+    try:
+        data = json.loads(raw or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _version_rate(version: dict) -> float | None:
+    metadata = version_metadata(version.pop("metadata_json", None))
+    for value in (metadata.get("frame_rate"), version.get("paired_fps")):
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            rate = float(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(rate) and rate > 0:
+            return rate
+    return None
 
 
 PROJECT_ROLES = {"owner", "manager", "editor", "reviewer", "viewer"}
@@ -1067,8 +1091,7 @@ class WorkspaceService:
         )
         if not version:
             return None
-        metadata = self._loads(version.pop("metadata_json", "{}"), {})
-        version["frame_rate"] = float(metadata.get("frame_rate") or version.get("paired_fps") or 0) or None
+        version["frame_rate"] = _version_rate(version)
         return version
 
     def update_version(self, version_id: int, changes: dict[str, Any]) -> None:
@@ -1403,8 +1426,7 @@ class WorkspaceService:
             (asset_id,),
         )
         for version in versions:
-            metadata = self._loads(version.pop("metadata_json", "{}"), {})
-            version["frame_rate"] = float(metadata.get("frame_rate") or version.get("paired_fps") or 0) or None
+            version["frame_rate"] = _version_rate(version)
         comments = self.database.fetchall(
             """SELECT rc.*, u.display_name, u.username FROM review_comments rc
                LEFT JOIN users u ON u.id = rc.user_id WHERE rc.asset_id = ?

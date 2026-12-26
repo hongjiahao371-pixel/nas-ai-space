@@ -83,3 +83,56 @@ class ThumbnailTests(TestCase):
         thumbnails.prefill(self.settings, {**self.file, "size": 0}, Image.new("RGB", (600, 300)))
         self.get()
         self.render.assert_called_once()
+
+    def test_rebuild_truncated_cache_and_never_publish_partial_output(self):
+        path = self.get()
+        complete = path.read_bytes()
+        for payload in (b"", complete[:80], b"broken" * 90):
+            path.write_bytes(payload)
+            self.assertEqual(self.get().read_bytes(), complete)
+        self.assertEqual(self.render.call_count, 4)
+        path.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "不完整"):
+            self.get(lambda src, dest, *args: dest.write_bytes(b"partial"))
+        self.assertEqual(path.read_bytes(), b"")
+        self.assertEqual(self.get().read_bytes(), complete)
+
+    def test_big_png_orientation_and_transparent_edge(self):
+        source = self.settings.cache_dir / "frame.png"
+        image = Image.new("RGBA", (1920, 960), (255, 0, 0, 0))
+        image.paste((0, 0, 255, 255), (0, 0, 961, 960))
+        exif = Image.Exif()
+        exif[274] = 6
+        image.save(source, exif=exif)
+        out = source.with_suffix(".jpg")
+        create_thumbnail(source, out, "image", 320)
+        with Image.open(out) as result:
+            self.assertEqual(result.size, (160, 320))
+            self.assertGreater(result.getpixel((80, 60))[2], 230)
+            self.assertLess(result.getpixel((80, 270))[0], 24)
+
+    def test_fast_video_probe_short_clip_timeout_and_dark_fallback(self):
+        import subprocess
+        source = self.settings.cache_dir / "frame.mp4"
+        source.touch()
+        out = source.with_suffix(".jpg")
+        for failure in ("black", "timeout", "empty", "ok"):
+            calls = []
+            def render(cmd, **kwargs):
+                calls.append(cmd)
+                if len(calls) == 1 and failure == "timeout":
+                    raise subprocess.TimeoutExpired(cmd, 10)
+                if len(calls) != 1 or failure != "empty":
+                    color = "black" if len(calls) == 1 and failure == "black" else "white"
+                    Image.new("RGB", (160, 90), color).save(cmd[-1])
+                return subprocess.CompletedProcess(cmd, 0)
+            with patch("app.services.extractors.ffmpeg_input_args", return_value=[]), \
+                    patch("app.services.extractors.shutil.which", return_value="ffmpeg"), \
+                    patch("app.services.extractors.subprocess.run", side_effect=render):
+                create_thumbnail(source, out, "video", 320)
+            self.assertEqual(len(calls), 1 if failure == "ok" else 2)
+            self.assertNotIn("-ss", calls[0])
+            if len(calls) > 1:
+                self.assertIn("-ss", calls[1])
+            with Image.open(out) as result:
+                self.assertGreater(result.getpixel((80, 45))[0], 240)

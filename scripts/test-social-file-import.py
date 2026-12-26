@@ -107,7 +107,10 @@ with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib
                 self.send_error(403)
                 return
             files = {
-                "/": ("text/html", b'<title>Gallery</title><img src="frame.jpg?qa=signed" alt="A">'
+                "/": ("text/html", b'<title>Gallery</title><div id="gate" role="dialog"><input type="password">'
+                      b'<button id="dismiss" onclick="document.querySelector(&quot;#gate&quot;).hidden=true">close</button></div>'
+                      b'<button id="show" onclick="document.querySelector(&quot;#gate&quot;).hidden=false">show</button>'
+                      b'<img src="frame.jpg?qa=signed" alt="A">'
                       b'<img src="frame.jpg?qa=other" alt="B"><video src="scene.mp4" preload="none"></video>'),
                 "/frame.jpg": ("image/jpeg", jpg.read_bytes()),
                 "/scene.mp4": ("video/mp4", mp4.read_bytes()),
@@ -137,10 +140,10 @@ with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib
             if b == "chromium":
                 pw = stack.enter_context(sync_playwright())
                 ext = Path(tmp) / "nas-ai-space-clipper"
-                # Pre-grant loopback only in the temporary Chromium fixture.
+                # The temporary fixture uses loopback and an intercepted X test page only.
                 manifest = ext / "manifest.json"
                 m = json.loads(manifest.read_text())
-                m["host_permissions"] = ["http://127.0.0.1/*"]
+                m["host_permissions"] = ["http://127.0.0.1/*", "https://x.com/*"]
                 manifest.write_text(json.dumps(m))
                 ctx = pw.chromium.launch_persistent_context(
                     str(Path(tmp) / "qa"),
@@ -334,9 +337,14 @@ with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib
             navigate = w.goto if b == "chromium" else d.get
 
             def open_gallery(address):
-                if b == "chromium" or js("return !!window.browser?.tabs"):
-                    api = "chrome" if b == "chromium" else "window.browser"
-                    tab = js(f"return (await {api}.tabs.create({{active:false,url:" + json.dumps(address) + "})).id")
+                if b == "chromium":
+                    source = ctx.new_page()
+                    source.goto(address, wait_until="domcontentloaded")
+                    source.bring_to_front()
+                    tab = js("return (await chrome.tabs.query({active:true,currentWindow:true}))[0].id")
+                    w.bring_to_front()
+                elif js("return !!window.browser?.tabs"):
+                    tab = js("return (await window.browser.tabs.create({active:false,url:" + json.dumps(address) + "})).id")
                 else:
                     # WebDriver's isolated script realm sometimes has no browser.tabs binding.
                     addon = d.current_window_handle
@@ -347,12 +355,82 @@ with tempfile.TemporaryDirectory() as tmp, priv(Path(tmp)) as (client, base, lib
                             "const ext=WebExtensionPolicy.getByID('clipper@nas-ai-space.local').extension;"
                             "return ext.tabManager.getWrapper(gBrowser.selectedTab).id;")
                     d.switch_to.window(addon)
-                time.sleep(0.4)
+                if b == "firefox":
+                    time.sleep(0.4)
                 navigate(clipper + f"?tool=batch&tab={tab}")
                 return tab
 
+            if b == "chromium":
+                # Intercept the work URL before opening it. No connection to X.
+                fixture = "https://x.com/qa/status/111?private=1"
+                sample = ('<article data-testid="tweet"><a href="/qa/status/111"><time>today</time></a>'
+                          '<div data-testid="tweetPhoto"><img src="' + gallery + 'frame.jpg"></div></article>')
+                ctx.route("https://x.com/**", lambda route: route.fulfill(content_type="text/html", body=sample))
+                open_gallery(fixture)
+                wait(lambda: "1 项" in text("#selectionCount"))
+                click(".candidate:first-child input")
+                original = next(t for t in ctx.pages if t.url == fixture)
+                original.evaluate("document.body.appendChild(document.createElement('input')).type='password'")
+                click("#saveSelection")
+                wait(lambda: "登录" in text("#scanProblem"))
+                assert not second()
+                click("#useOriginal")
+                assert el("#socialImport [name=permalink]").input_value() == fixture.split("?")[0]
+                upload([jpg])
+                put("#socialImport [name=author]", "QA")
+                original.evaluate('history.pushState({}, "", "/qa/status/112")')
+                click("#retryScan")
+                wait(lambda: not el("#socialImport [name=permalink]").input_value())
+                assert not el("#socialImport [name=author]").input_value()
+                assert not el("#socialImport [name=files]").input_value()
+                click("#useOriginal")
+                assert el("#socialImport [name=permalink]").input_value().endswith("/qa/status/112")
+                assert not second()
+                print(b, "post changes clear pending originals, login returns before upload PASS", flush=True)
+
             open_gallery(gallery)
+            wait(lambda: "登录" in text("#scanProblem"))
+            screen("recovery", "#scanRecovery")
+
+            def source_click(button):
+                if button == "#dismiss":
+                    click("#backToSource")
+                if b == "chromium":
+                    tab = next(t for t in ctx.pages if t.url == gallery)
+                    tab.locator(button).click()
+                    w.bring_to_front()
+                else:
+                    addon = d.current_window_handle
+                    try:
+                        for handle in d.window_handles:
+                            d.switch_to.window(handle)
+                            if d.current_url == gallery:
+                                click(button)
+                                break
+                        else:
+                            raise AssertionError("source tab not found")
+                    finally:
+                        d.switch_to.window(addon)
+
+            def no_upload():
+                assert js("return !document.querySelectorAll('.candidate').length && document.querySelector('#saveSelection').disabled")
+                assert not second()
+
+            no_upload()
+            source_click("#dismiss")
+            no_upload()
+            click("#retryScan")
             wait(lambda: "3 项" in text("#selectionCount"))
+            click(".candidate:first-child input")
+            source_click("#show")
+            click("#scan")
+            wait(lambda: "登录" in text("#scanProblem"))
+            no_upload()
+            source_click("#dismiss")
+            click("#retryScan")
+            wait(lambda: "3 项" in text("#selectionCount"))
+            assert js("return !document.querySelectorAll('.candidate.selected').length && document.querySelector('#scanRecovery').hidden")
+            print(b, "login gate, return to source, retry, stale selection discarded PASS", flush=True)
             assert picked(other_folder)
             select("#kindFilter", "image")
             click(".candidate:first-child input")

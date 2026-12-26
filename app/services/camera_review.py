@@ -6,6 +6,7 @@ from fractions import Fraction
 from itertools import product
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from fastapi import HTTPException
 from app.services.editing_proxy import probe, _run
 from app.services.proxy import generate_low_bitrate_variants, low_bitrate_path, usable_proxy
 from app.services.scanner import indexed_source_path
+from app.services.workspaces import version_metadata
 
 
 EXTENSIONS = {".r3d", ".xocn", ".mxf", ".nev", ".crm"}
@@ -34,6 +36,8 @@ class CameraSource(NamedTuple):
     ctime_ns: int
     library_id: int
     indexed_path: str
+    frames: int | None
+    timecode: str | None
 
 
 def context(db, settings, version):
@@ -44,23 +48,46 @@ def context(db, settings, version):
     if usable_proxy(Path(version.get("proxy_path") or "")):
         raise HTTPException(409, "此版本已有可用代理，不会覆盖")
     stat = source.stat()
+    metadata = version_metadata(file.get("metadata_json"))
+    frames = metadata.get("video_frame_count")
+    tags = metadata.get("tags")
+    timecode = metadata.get("timecode") or (tags.get("timecode") if isinstance(tags, dict) else None)
     return CameraSource(file["id"], file["size"], file["mtime_ns"], source, stat.st_dev, stat.st_ino,
-                        stat.st_ctime_ns, file["library_id"], file["path"])
+                        stat.st_ctime_ns, file["library_id"], file["path"],
+                        frames if type(frames) is int and frames > 0 else None,
+                        timecode if isinstance(timecode, str) and not metadata.get("timecode_conflict") else None)
 
 
 def _identity(stat):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
+def _movie_paths(source: Path):
+    """Exact names only. Never guess across takes, rolls or numbered RED segments."""
+    red = source.suffix.lower() == ".r3d" and source.parent.suffix.lower() == ".rdc"
+    segment = re.fullmatch(re.escape(source.parent.stem) + r"_([0-9]{3})", source.stem) if red else None
+    for suffix in MOVIE_SUFFIXES:
+        yield source.with_suffix(suffix), ("RED 分段 " + segment[1]) if segment else ""
+        for ending in ("_Proxy", "_proxy", "_PROXY"):
+            yield source.with_name(source.stem + ending + suffix), "同目录代理"
+    # Sony XDROOT cards keep their S03 MP4 proxies beside the Clip folder.
+    if (source.suffix.lower() in {".mxf", ".xocn"} and source.parent.name.lower() == "clip"
+            and source.parent.parent.name.lower() == "xdroot"):
+        for folder in ("Sub", "SUB", "sub"):
+            for suffix in MOVIE_SUFFIXES:
+                if suffix.lower() == ".mp4":
+                    yield source.parent.parent / folder / (source.stem + "S03" + suffix), "XDROOT/" + folder
+
+
 def indexed_movies(db, settings, version, library_id):
-    """Inspect only indexed siblings. No directory enumeration, preview or side effects."""
+    """Inspect only indexed camera companions. No directory enumeration or decoding."""
     expected = context(db, settings, version)
     if library_id != expected.library_id:
         raise HTTPException(409, "原片资料来源已变化")
-    paths = [str(Path(expected.indexed_path).with_suffix(ext)) for ext in MOVIE_SUFFIXES]
+    paths = {str(path): label for path, label in _movie_paths(Path(expected.indexed_path))}
     marks = ",".join("?" for _ in paths)
     rows = db.fetchall(f"""SELECT id, path, size, mtime_ns FROM files
-                           WHERE path IN ({marks}) AND library_id=? AND kind='video'
+                           WHERE path IN ({marks}) AND library_id=? AND kind='video' AND status!='missing'
                            AND size BETWEEN 1 AND ? ORDER BY path""",
                        (*paths, library_id, min(MAX_BYTES, settings.max_upload_bytes)))
     for row in rows:
@@ -69,13 +96,18 @@ def indexed_movies(db, settings, version, library_id):
             identity = _identity(path.stat())
         except (OSError, ValueError):
             continue
-        if (path.parent != expected.path.parent or path.stem != expected.path.stem
-                or identity[:2] == (expected.device, expected.inode) or identity[2:4] != (row["size"], row["mtime_ns"])):
+        if (row["path"] not in paths or identity[:2] == (expected.device, expected.inode)
+                or identity[2:4] != (row["size"], row["mtime_ns"])):
             continue
         # Bind the operator's choice to both filesystem objects and this version.
         # This is a freshness check. Permissions are independently rechecked on submit and publish.
         key = hashlib.sha256(repr((version["id"], expected, row["id"], path, identity)).encode()).hexdigest()
-        yield {"selection": key, "name": path.name, "size": row["size"]}, path, identity
+        candidate = {"selection": key, "name": path.name, "size": row["size"]}
+        if label := paths[row["path"]]:
+            candidate["location"] = label
+        if expected.frames:
+            candidate["source_frames"] = expected.frames
+        yield candidate, path, identity
 
 
 def selected_movie(db, settings, version, library_id, selection):
@@ -104,12 +136,17 @@ def stage_movie(path, identity, incoming):
             raise HTTPException(409, "同名视频已变化")
 
 
-def render(incoming, folder, rate, frames):
+def render(incoming, folder, rate, frames, source_timecode=None):
     # Decode only a local MOV-family container. Do not publish any untrusted input
     # streams, file references, chapters or original metadata to a visitor.
     read = ["-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0"]
-    data = json.loads(subprocess.check_output(["ffprobe","-v","error",*read,"-show_streams",
+    data = json.loads(subprocess.check_output(["ffprobe","-v","error",*read,"-show_streams","-show_entries","format_tags=timecode",
                       "-of","json",str(incoming)], timeout=20, stderr=subprocess.DEVNULL))
+    if source_timecode:
+        timecodes = {s.get("tags", {}).get("timecode") for s in [*data["streams"], data.get("format", {})]}
+        timecodes.discard(None)
+        if timecodes and timecodes != {source_timecode}:
+            raise HTTPException(409, "审阅视频与原片起始时间码不一致，请核对镜头和剪辑点")
     video = [v for v in data["streams"] if v["codec_type"]=="video"]
     if (len(video)!=1 or video[0].get("disposition",{}).get("attached_pic")
             or not 0 < video[0]["width"]*video[0]["height"] <= 4096*2160
@@ -142,6 +179,8 @@ def attach(db, settings, authorize, expected, incoming, fps, frames):
     version = authorize()
     if context(db,settings,version) != expected:
         raise ValueError("原片已变化，请重新选择")
+    if expected.frames and frames != expected.frames:
+        raise HTTPException(409, f"原片已识别为 {expected.frames} 帧，请核对审阅视频")
     known = version.get("frame_rate")
     if known and abs(known-float(rate)) > .005:
         raise ValueError("代理帧率与已识别的原片帧率不符")
@@ -151,7 +190,7 @@ def attach(db, settings, authorize, expected, incoming, fps, frames):
     target = incoming.parent.parent
     staged = incoming.parent / "rendered"
     staged.mkdir()
-    proxy, poster = render(incoming,staged,rate,frames)
+    proxy, poster = render(incoming, staged, rate, frames, expected.timecode)
     if shutil.disk_usage(target).free < 256*1024*1024:
         raise ValueError("缓存空间不足")
     with (target / ".generate.lock").open("a+b") as lock:

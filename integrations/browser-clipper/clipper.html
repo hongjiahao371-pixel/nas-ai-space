@@ -66,6 +66,15 @@
       </div>
     </form>
   </dialog>
+  <section id="scanRecovery" hidden aria-labelledby="scanProblem">
+    <strong id="scanProblem"></strong>
+    <p class="hint" id="scanHelp"></p>
+    <div>
+      <button type="button" id="backToSource">返回原网页</button>
+      <button type="button" id="retryScan" class="primary">重新检查</button>
+      <button type="button" id="useOriginal" hidden>用本机文件入库</button>
+    </div>
+  </section>
   <div class="tools">
     <button id="scan" type="button">查找本页素材</button>
     <button id="capture" type="button">可见区域截图</button>

@@ -903,15 +903,33 @@ def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> Non
         output = ["-i", str(path), "-frames:v", "1", "-an", "-vf",
                   f"scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease:flags=fast_bilinear",
                   "-threads", "1", "-q:v", "3", str(temporary)]
-        # Grid covers only need a nearby keyframe. Frame-accurate review uses a separate path.
-        seek = ["-noaccurate_seek", "-ss", "00:00:01"]
         hw = ffmpeg_input_args()
-        result = subprocess.run(base + hw + seek + output, check=False, capture_output=True, timeout=45)
-        if result.returncode != 0 and hw:
-            result = subprocess.run(base + seek + output, check=False, capture_output=True, timeout=45)
-        # Seeking beyond a short clip can return success without creating a frame.
-        if result.returncode != 0 or not temporary.exists() or temporary.stat().st_size == 0:
-            subprocess.run(base + output, check=True, capture_output=True, timeout=45)
+        seek = ["-noaccurate_seek", "-ss", "00:00:01"]
+        # Avoid a second random read on NAS disks for ordinary grid covers.
+        # A dark lead-in or an incomplete probe must not replace a better cover.
+        if path.suffix.lower() in {".mp4", ".mov", ".m4v"} and size <= 640:
+            probe = ["-analyzeduration", "100000", "-probesize", "262144"]
+            try:
+                result = subprocess.run(base + hw + probe + output, check=False, capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    with Image.open(temporary) as poster:
+                        poster.draft("L", (48, 48))
+                        usable = poster.convert("L").getextrema()[1] > 18
+                    if usable:
+                        temporary.replace(destination)
+                        return
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+        # Seek from the first second for the fallback, then retry without seeking
+        # for short clips. Some decoders exit successfully without emitting a frame.
+        attempts = ([hw + seek] if hw else []) + [seek, []]
+        for options in attempts:
+            temporary.unlink(missing_ok=True)
+            result = subprocess.run(base + options + output, check=False, capture_output=True, timeout=45)
+            if result.returncode == 0 and temporary.is_file() and temporary.stat().st_size:
+                break
+        else:
+            raise ValueError("视频未生成可用画面")
     else:
         raise ValueError("该文件类型不支持缩略图")
     temporary.replace(destination)

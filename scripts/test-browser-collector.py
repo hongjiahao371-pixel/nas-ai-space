@@ -213,6 +213,24 @@ class Handler(BaseHTTPRequestHandler):
 
 server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
+# The same work can sit behind a login prompt. Only rescan after dismissal.
+for name, url, work_html in [
+    ("x", "/NASA/status/111", target),
+    ("douyin", "http://douyin.com/video/123", detail),
+    ("weibo", "http://m.weibo.cn/detail/123", mobile_card(mobile_pic)),
+    ("pin", pin_host + pin_path, closeup(pic)),
+    ("bili", "http://www.bilibili.com/video/BVabc123/", bili_meta + bili_player),
+]:
+    cases.append((name+"_login_visible", url, work_html + '<div role="dialog" aria-label="登录">登录</div>', "blocked"))
+    cases.append((name+"_password_visible", url, work_html + '<input type="password">', "blocked"))
+cases.extend([
+    ("x_hidden_login", "/NASA/status/111", target + '<div role="dialog" aria-label="登录" hidden>登录</div>', ["target.jpg"]),
+    ("x_closed_login", "/NASA/status/111", target + '<dialog><input type="password"></dialog>', ["target.jpg"]),
+    ("x_login_gone", "/NASA/status/111", target, ["target.jpg"]),
+    ("x_login_action", "/NASA/status/111", target + '<div role="dialog"><form action="/login">Sign in</form></div>', "blocked"),
+    ("x_login_label", "/NASA/status/111", target + '<div role="dialog" aria-label="SIGN IN">Sign in</div>', "blocked"),
+    ("x_login_link_only", "/NASA/status/111", target + '<a href="/login">登录</a>', ["target.jpg"]),
+])
 results = []
 driver = browser = pw = None
 try:
@@ -236,7 +254,7 @@ try:
     for name, url, body, expected in cases:
         url = url if url.startswith('http') else 'http://x.com' + url
         head = '<meta name="prompt" content="Declared prompt">' if name in ('pin_identified_head_prompt','pin_scoped_prompt_over_head','pin_unverified_head_prompt') else ''
-        state['html'] = '<!doctype html><html><head><title>Controlled collector test</title>' + head + '</head><body>' + body + '</body></html>'
+        state['html'] = '<!doctype html><html><head><meta charset="utf-8"><title>Controlled collector test</title>' + head + '</head><body>' + body + '</body></html>'
         if driver:
             driver.get(url)
             if name in viewer_expectations: driver.execute_script(load_test_images)
@@ -247,6 +265,8 @@ try:
             page.evaluate(code); result = page.evaluate('NASCollector.readPageMaterials()')
         if isinstance(expected, str):
             passed = bool(result.get(expected)) and not result.get('items')
+            if expected == "blocked":
+                passed = passed and result.get("discardPrevious") and result.get("unavailable")
         else:
             actual = [item['url'].rsplit('/', 1)[-1] for item in result['items']]
             passed = actual == expected

@@ -2745,3 +2745,30 @@ audio-waveform output { display:block; margin-top:5px; font-variant-numeric:tabu
 #nasIntakeFields input { width: 100%; min-width: 0; padding: 8px; }
 #nasIntakeSubmit { margin: 10px 0 5px; }
 #nasIntakeStatus { max-height: 9em; overflow-y: auto; }
+
+.runtime-history { min-width: 0; margin-bottom: 16px; }
+.runtime-history summary { cursor: pointer; }
+.runtime-history summary span { margin-inline-start: 12px; }
+.runtime-history .schedule-save { margin: 16px 0; flex-wrap: wrap; }
+.runtime-history .ops-grid > * { min-width: 0; }
+#runtimeSamples { overflow: auto; max-height: 280px; }
+#runtimeSamples table { width: 100%; font-size: 13px; border-spacing: 0; white-space: nowrap; text-align: right; }
+#runtimeSamples th, #runtimeSamples td { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+#runtimeSamples th:first-child { text-align: left; }
+#runtimeSamples thead th { position: sticky; top: 0; background: var(--panel, Canvas); }
+#runtimeSamples tbody th { font-weight: 500; }
+@media (max-width: 600px) {
+  .runtime-history summary span { display: block; margin: 6px 0; }
+  .runtime-history .ops-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .runtime-history .stat-icon { display: none; }
+  .runtime-history .stat-card { display: block; padding: 12px 10px; }
+  .runtime-history .stat-copy strong { font-size: 17px; }
+  .runtime-history .stat-copy span { white-space: normal; overflow-wrap: anywhere; }
+  .runtime-history summary { scroll-margin-top: 80px; }
+  #runtimeSamples table, #runtimeSamples tbody { display: block; }
+  #runtimeSamples thead { display: none; }
+  #runtimeSamples tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+  #runtimeSamples tbody th, #runtimeSamples td { padding: 0; border: 0; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+  #runtimeSamples tbody th { grid-column: 1 / -1; font-weight: 600; }
+  #runtimeSamples td::before { display: block; content: attr(data-label); color: var(--muted); font-size: 12px; }
+}

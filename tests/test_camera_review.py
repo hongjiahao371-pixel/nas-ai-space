@@ -1,5 +1,6 @@
 """Authorization and version boundaries for manager-provided camera review copies."""
 from dataclasses import replace
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -85,6 +86,67 @@ class CameraReviewTests(unittest.TestCase):
         self.assertFalse(self.cache.exists())
         self.assertEqual(movie.read_bytes(), b"indexed companion")
 
+    def test_camera_card_candidates_stay_in_their_roll_and_use_exact_segment(self):
+        from app.services.scanner import scan_library
+
+        root = self.source.parent
+        for filename in (
+            "XDROOT/Clip/Take.MXF", "XDROOT/Sub/TakeS03.Mp4", "XDROOT/Sub/TakeS03.mov",
+            "XDROOT/Sub/TakeS02.mp4", "XDROOT/Sub/Take2S03.mp4", "other/XDROOT/Sub/TakeS03.mp4",
+            "Shot.RDC/Shot_001.R3D", "Shot.RDC/Shot_001.mov", "Shot.RDC/Shot_002.mov",
+            "Shot.RDC/Shot.mov", "Z8.NEV", "Z8_Proxy.MP4", "Z8_backup.MP4",
+        ):
+            path = root / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"indexed fixture")
+        scan_library(self.db, self.library, lambda *_: None, lambda: False)
+        self.db.set_user(self.user, "Member", "member", True, [self.library["id"]])
+        for filename, name, location in (
+            ("Shot_001.R3D", "Shot_001.mov", "RED 分段 001"),
+            ("Z8.NEV", "Z8_Proxy.MP4", "同目录代理"),
+            ("Take.MXF", "TakeS03.Mp4", "XDROOT/Sub"),
+        ):
+            file = self.db.fetchone("SELECT * FROM files WHERE name=?", (filename,))
+            asset = self.ws.create_asset(self.project, file, None, filename, None)
+            url = f"/api/asset-versions/{asset['cover_version_id']}/camera-review/candidates"
+            result = self.client.get(url)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual([(x["name"], x["location"]) for x in result.json()], [(name, location)])
+            self.assertNotIn(str(root), result.text)
+        # A sibling folder moved out of scope cannot leave an actionable stale candidate.
+        (root / "XDROOT/Sub").rename(root / "moved")
+        (root / "XDROOT/Sub").symlink_to(root / "moved")
+        self.assertEqual(self.client.get(url).json(), [])
+
+    def test_incomplete_legacy_metadata_does_not_hide_candidates(self):
+        self._index_sibling()
+        for raw in ("[]", "null", "{", '{"frame_rate":"NaN"}', '{"frame_rate":"n/a"}', '{"tags":["legacy"],"video_frame_count":true}'):
+            self.db.execute("UPDATE files SET metadata_json=? WHERE path=?", (raw, str(self.source)))
+            self.assertIsNone(self.ws.version(self.version)["frame_rate"])
+            items = self.client.get(self.candidates).json()
+            self.assertEqual(len(items), 1)
+            self.assertNotIn("source_frames", items[0])
+
+    def test_source_frame_count_and_start_timecode_are_checked_before_render(self):
+        metadata = {"video_frame_count": 20, "timecode": "01:00:00:00"}
+        self.db.execute("UPDATE files SET metadata_json=? WHERE path=?", (json.dumps(metadata), str(self.source)))
+        _, payload = self._index_sibling()
+        self.assertEqual(self.client.get(self.candidates).json()[0]["source_frames"], 20)
+        with patch.object(self.camera, "render") as render:
+            response = self.client.post(self.candidates, json={**payload, "frames": 19})
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("20 帧", response.json()["detail"])
+            render.assert_not_called()
+        probe = {"streams": [], "format": {"tags": {"timecode": "01:00:00:01"}}}
+        with patch.object(self.camera.subprocess, "check_output", return_value=json.dumps(probe)), \
+                patch.object(self.camera, "_run") as run:
+            response = self.client.post(self.candidates, json=payload)
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("时间码", response.json()["detail"])
+            run.assert_not_called()
+        self.assertFalse(list(self.cache.glob(".pair-*")))
+        self.assertIsNone(self.ws.version(self.version)["paired_frames"])
+
     def test_indexed_replacement_invalidates_selection_even_with_same_size_and_mtime(self):
         movie, payload = self._index_sibling()
         stat = movie.stat()
@@ -151,7 +213,7 @@ class CameraReviewTests(unittest.TestCase):
         self.assertFalse(list(self.cache.glob(".pair-*")))
 
     def test_permissions_rechecked_and_stale_pair_cannot_remove_new_one(self):
-        def render(incoming, folder, rate, frames):
+        def render(incoming, folder, rate, frames, source_timecode=None):
             proxy = folder / ("camera-" + "b"*24 + ".mp4")
             poster = proxy.with_suffix(".jpg")
             proxy.write_bytes(b"test")

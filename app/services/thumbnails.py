@@ -1,11 +1,13 @@
 """One cache for the browser and the indexers. Publication is atomic across processes."""
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import logging
 import shutil
 import tempfile
 import threading
+import time
 from pathlib import Path
 from weakref import WeakValueDictionary
 
@@ -14,6 +16,37 @@ from PIL import Image, ImageOps
 logger = logging.getLogger(__name__)
 _guard = threading.Lock()
 _renders = WeakValueDictionary()
+# Keep simultaneous video decoders bounded even when several clients scroll at once.
+_video_slots = threading.BoundedSemaphore(2)
+_counters = {"hits": 0, "generated": 0, "failed": 0, "repaired": 0, "render_ms": 0}
+
+
+def metrics():
+    with _guard:
+        return _counters.copy()
+
+
+@lru_cache(maxsize=2048)
+def _valid_jpeg(path, identity):
+    # Recheck after truncation/replacement, but avoid another open on every cache hit.
+    try:
+        with path.open("rb") as data:
+            if data.read(2) != b"\xff\xd8":
+                return False
+            data.seek(-2, 2)
+            return data.read(2) == b"\xff\xd9"
+    except OSError:
+        return False
+
+
+def _usable(path):
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return False
+    return stat.st_size >= 64 and _valid_jpeg(
+        path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    )
 
 
 def _lock(target):
@@ -31,7 +64,15 @@ def reduce_image(image, destination, edge):
     # Ask libjpeg to discard unneeded high-frequency data before decoding large originals.
     if image.format == "JPEG" and image.mode in {"L", "RGB"}:
         image.draft(image.mode, (edge, edge))
-    image.thumbnail((edge, edge), Image.Resampling.BILINEAR)
+    if image.format == "PNG" and image.mode in {"L", "RGB", "RGBA"}:
+        # Let Pillow choose the final size from the original aspect ratio before
+        # integer reduction. Preserve real transparency during resampling.
+        if (max(image.size) >= edge * 2 and image.mode == "RGBA"
+                and image.getchannel("A").getextrema() == (255, 255)):
+            image = image.convert("RGB")
+        image.thumbnail((edge, edge), Image.Resampling.BILINEAR, reducing_gap=1.0)
+    else:
+        image.thumbnail((edge, edge), Image.Resampling.BILINEAR)
     image = ImageOps.exif_transpose(image)
     if image.mode not in {"RGB", "L"}:
         image = image.convert("RGB")
@@ -47,19 +88,41 @@ def _publish(source, stat, target, render):
         if (current.st_dev, current.st_ino, current.st_mtime_ns, current.st_size) != (
                 stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size):
             raise ValueError("原件已变动，请刷新后重试")
+        if not _usable(staged):
+            raise ValueError("缩略图生成不完整")
         staged.replace(target)
 
 
 def cached(settings, row, edge, kind, renderer):
-    source = Path(row["path"])
-    stat = source.stat()
-    target = target_for(settings, source, stat, edge, kind)
-    if target.is_file():
-        return target
-    with _lock(target):
-        if not target.is_file():
-            _publish(source, stat, target, lambda staged: renderer(source, staged, kind, edge))
-    return target
+    try:
+        source = Path(row["path"])
+        stat = source.stat()
+        target = target_for(settings, source, stat, edge, kind)
+        with _lock(target):
+            if _usable(target):
+                with _guard:
+                    _counters["hits"] += 1
+                return target
+            repair = target.exists()
+
+            def render(staged):
+                if kind == "video":
+                    with _video_slots:
+                        renderer(source, staged, kind, edge)
+                else:
+                    renderer(source, staged, kind, edge)
+
+            started = time.monotonic()
+            _publish(source, stat, target, render)
+            with _guard:
+                _counters["generated"] += 1
+                _counters["repaired"] += int(repair)
+                _counters["render_ms"] += round((time.monotonic() - started) * 1000)
+            return target
+    except Exception:
+        with _guard:
+            _counters["failed"] += 1
+        raise
 
 
 def prefill(settings, file, prepared):
@@ -71,7 +134,7 @@ def prefill(settings, file, prepared):
         if stat.st_mtime_ns != file["mtime_ns"] or stat.st_size != file["size"]:
             return
         target = target_for(settings, source, stat, edge, file["kind"])
-        if target.is_file() or shutil.disk_usage(settings.cache_dir).free < 1024 ** 3:
+        if _usable(target) or shutil.disk_usage(settings.cache_dir).free < 1024 ** 3:
             return
         def render(staged):
             if isinstance(prepared, Image.Image):
@@ -82,7 +145,7 @@ def prefill(settings, file, prepared):
                 with Image.open(prepared) as image:
                     reduce_image(image, staged, edge)
         with _lock(target):
-            if not target.is_file():
+            if not _usable(target):
                 _publish(source, stat, target, render)
     except Exception:
         logger.debug("Thumbnail cache prefill skipped", exc_info=True)

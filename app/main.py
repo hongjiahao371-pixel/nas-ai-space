@@ -8173,6 +8173,12 @@ def face_thumbnail(face_id: int, principal: Auth) -> FileResponse:
     return FileResponse(destination, media_type="image/jpeg")
 
 
+@app.get("/api/operations/history")
+def operations_history(principal: Auth) -> JSONResponse:
+    _require_admin(principal)
+    return JSONResponse(state.tasks.runtime_history.report(), headers={"Cache-Control": "private, no-store"})
+
+
 @app.get("/api/operations/status")
 def operations_status(principal: Auth) -> dict[str, Any]:
     _require_admin(principal)

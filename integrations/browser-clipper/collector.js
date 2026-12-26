@@ -5,7 +5,7 @@ function readPageMaterials() {
     'login.taobao.com':'淘宝', 'login.tmall.com':'天猫', 'passport.bilibili.com':'哔哩哔哩',
   }[location.hostname];
   if (interstitial) return {url:location.href,site:interstitial,items:[],unavailable:true,discardPrevious:true,
-    reason:'当前是登录或访问限制页，已停止采集。请在正常作品详情页重试。'};
+    blocked:true,reason:'当前是登录或访问限制页，已停止采集。请在正常作品详情页重试。'};
   const platforms = [
     { hosts: ['douyin.com'], name: '抖音', path: /^\/(?:video|note)\/\d+\/?$/, root: '[data-e2e="video-detail"], [data-e2e="video-player"], [data-e2e="feed-active-video"], main', images: 'img' },
     { hosts: ['xiaohongshu.com'], name: '小红书', path: /^\/(explore|discovery\/item)\/[a-f0-9]+\/?$/i, root: '#noteContainer, [class*="note-detail"], main', images: '[class*="slider"] img, [class*="carousel"] img' },
@@ -73,6 +73,20 @@ function readPageMaterials() {
   const shop = Object.hasOwn(shops,location.hostname) && shops[location.hostname];
   const bili = /^(?:www\.)?bilibili\.com$/.test(location.hostname) && location.pathname.startsWith('/video/');
   const scoped = ['小红书','Instagram','微博'].includes(platform?.name) && location.hostname !== 'm.weibo.cn';
+  // A visible sign-in layer can leave the previous post's media in the DOM.
+  // Do not inspect form values or collect anything behind that layer.
+  const gateSite = shop?.[0] || (bili ? '哔哩哔哩' : platform?.name);
+  if (gateSite || document.querySelector('[role="dialog"] input[type="password"], dialog[open] input[type="password"]')) {
+    const gates = document.querySelectorAll([
+      'input[type="password"]', '[role="dialog"] [class*="login"]',
+      '[role="dialog"] form[action*="/login"]', '[aria-modal="true"] form[action*="/signin"]',
+      '[data-test-id="login-modal-redesign"]', '[data-test-id="fullPageSignupModal"]',
+      '[role="dialog"][aria-label*="登录"]', '[role="dialog"][aria-label*="sign in" i]',
+      '[role="dialog"][aria-label*="log in" i]', '[role="dialog"][data-testid="loginDialog"]',
+    ].join(','));
+    if ([...gates].some(visible)) return {site:gateSite || '', url:location.href, items:[], blocked:true,
+      unavailable:true, discardPrevious:true, reason:'原网页显示登录窗口，采集已暂停。'};
+  }
   if (shop || bili || scoped) {
     const site = shop ? shop[0] : bili ? '哔哩哔哩' : platform.name;
     const idOf = url => {
@@ -92,7 +106,6 @@ function readPageMaterials() {
     const sourceUrl = location.origin + location.pathname + (shop && site!=='京东' ? '?id='+id : '');
     const unavailable = () => ({url:location.href,site,items:[],unavailable:true,discardPrevious:true,
       reason:'当前作品尚未显示可保存的素材。请核对详情页后重新扫描，或选择已获授权的本机文件。'});
-    if ([...document.querySelectorAll('input[type=password],[role=dialog] [class*="login"]')].some(visible)) return unavailable();
     for (const meta of document.querySelectorAll('link[rel~=canonical][href],meta[property="og:url"][content]')) {
       try { if (idOf(new URL(meta.href || meta.content,location.href)) !== id) return unavailable(); }
       catch { return unavailable(); }
@@ -219,8 +232,6 @@ function readPageMaterials() {
       .map(node => node.getAttribute('href') || node.getAttribute('content')).filter(Boolean);
     if (identities.some(value => linkedPin(value) !== pinId)) return unavailable();
 
-    const loginLayers = document.querySelectorAll('[data-test-id="login-modal-redesign"], [data-test-id="fullPageSignupModal"], [aria-modal="true"] input[type="password"], dialog[open] input[type="password"]');
-    if ([...loginLayers].some(visible)) return unavailable();
     function belongs(node) {
       if (!visible(node) || node.closest('aside, nav, footer, [hidden], [inert], [aria-hidden="true"], [data-test-id*="recommend"], [data-test-id*="related"], [data-test-id="pin-grid"]')) return false;
       const owner = node.closest('[data-pin-id]')?.getAttribute('data-pin-id');
@@ -289,7 +300,7 @@ function readPageMaterials() {
     link.querySelector('time') && link.closest('article[data-testid="tweet"]') === root &&
     !inQuotedCard(link, root));
   const post = isX ? roots.find(root => statusId(ownPermalink(root)?.href) === targetId && targetId) : isDouyin ? douyinPost() : roots[0];
-  if ((isX || isDouyin) && !post) return { url: location.href, site: platform.name, unavailable: true,
+  if ((isX || isDouyin) && !post) return { url: location.href, site: platform.name, unavailable: true, discardPrevious:true,
     reason: '尚未找到当前作品的正文，请等待加载完成后重新扫描；不会采集推荐或引用的其他作品。', items: [] };
   const belongsToPost = node => {
     if (isDouyin) {
@@ -318,7 +329,7 @@ function readPageMaterials() {
     [...post.querySelectorAll('[data-e2e="player-container"]')].filter(belongsToPost) : [];
   const hasPlayer = playerRoots.length > 0;
   const mediaRoot = hasPlayer ? playerRoots[0] : post;
-  if (playerRoots.length > 1) return { url: location.href, site: platform.name, unavailable: true,
+  if (playerRoots.length > 1) return { url: location.href, site: platform.name, unavailable: true, discardPrevious:true,
     reason: '当前页面含有多个作品播放器，请打开单个作品后重试。', items: [] };
   const images = hasPlayer && location.pathname.startsWith('/video/') ? [] : platform ? (post ? [...post.querySelectorAll(platform.images)].filter(belongsToPost) : []) : [...document.images];
   if (!isX && !isDouyin) addCandidate(cover, platform ? title + ' · 封面' : '网页封面', 'image');

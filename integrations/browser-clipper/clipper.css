@@ -65,3 +65,6 @@ body { max-width:100%; }
   #repairNote { flex:1 0 100%; }
   #repairForm { padding:14px; gap:8px; }
 }
+#scanRecovery{background:#fff;border:1px solid #d7e0ee;border-left:4px solid #5277a5;padding:14px;border-radius:10px;margin-bottom:14px}
+#scanRecovery .hint{margin:5px 0 12px}
+#scanRecovery>div{display:flex;gap:8px;flex-wrap:wrap}

@@ -66,6 +66,7 @@ function showWarning() {
 }
 function updateDestination() {
   const nas=$('#destination').value==='nas';
+  $('#useOriginal').hidden=!nas || !recoveryLink;
   $('#nasSettings').hidden=!nas;$('#localHint').hidden=nas;$('#metadataOption').hidden=nas;
   $('#connectionDetails').open=nas&&!connection&&!otherConnections.length;
   renderProjects();
@@ -272,9 +273,17 @@ offlineForm.addEventListener('submit', async event => {
     });
     setBusy(true);
     const target = {...connection};
+    if (linkedSource) {
+      let current;
+      try {current=socialPermalink((await sourceTab()).url);} catch {}
+      if (current!==linkedSource || page!==linkedSource) {
+        resetPreviousSource('');
+        throw new Error('原网页已关闭或切换了作品，请核对链接并重新选取文件。');
+      }
+    }
     await grantSave();
     await NASUploadQueue.enqueue(target, options, items);
-    offlineForm.reset();
+    offlineForm.reset();linkedSource='';
     $('#uploads').open = true;
     offlineNote.textContent = '已加入上传队列，共 '+items.length+' 项。请查看上传记录。';
     NASUploadQueue.kick().catch(error=>say(error.message));
@@ -427,45 +436,97 @@ function renderCandidates() {
   }
   updateSelection();
 }
+// Keep recovery inside this workbench. Only explicit clicks revisit the source
+// tab or read it again. Never persist a redirected login URL, a cookie or a query token.
+let recoveryLink='', linkedSource='';
+const recovery=$('#scanRecovery');
+function clearCandidates() {
+  pageMaterials=null;selected.clear();lastSelected=null;$('#promptOption').hidden=true;
+  renderCandidates();batch.hidden=true;
+}
+function offerRecovery(message,tab,blocked=false) {
+  clearCandidates();
+  recoveryLink='';
+  if (tab) try {recoveryLink=socialPermalink(tab.url);} catch {}
+  $('#scanProblem').textContent=message;
+  $('#scanHelp').textContent=blocked ?
+    '请在原网页自行完成登录或关闭提示，确认作品可见后，回到这里重新检查。扩展不会读取登录信息。' :
+    '请确认原标签页显示的是目标作品。若浏览器已收回页面访问权限，请在原网页重新点击扩展图标。';
+  $('#useOriginal').hidden=!recoveryLink || $('#destination').value!=='nas';
+  recovery.hidden=false;$('#scan').hidden=true;
+}
+$('#backToSource').onclick=async()=>{
+  try {await extension.tabs.update(sourceTabId,{active:true});}
+  catch {say('原标签页已关闭，请重新打开作品并点击扩展图标。');}
+};
+$('#retryScan').onclick=()=>scanPage().catch(error=>say(error.message));
+$('#useOriginal').onclick=()=>{
+  if (!recoveryLink || busy) return;
+  const inputs=offlineForm.elements;
+  if (inputs.permalink.value!==recoveryLink) {
+    if ((inputs.author.value || inputs.files.files.length || inputs.permalink.value) &&
+        !confirm('改用当前作品链接？这会清除上次填写的作者及已选文件。')) return;
+    offlineForm.reset();clearSocialFiles();
+  }
+  inputs.permalink.value=recoveryLink;
+  linkedSource=recoveryLink;
+  $('#socialFiles').open=true;
+  offlineNote.textContent='已填入作品链接。请只选择这个作品中你有权使用的文件。';
+  inputs.files.focus();
+};
+offlineForm.elements.permalink.addEventListener('input',()=>{
+  if (linkedSource) {linkedSource='';clearSocialFiles();offlineForm.elements.author.value='';}
+});
+function resetPreviousSource(value) {
+  if (!linkedSource) return;
+  try {if (socialPermalink(value)===linkedSource) return;} catch {}
+  linkedSource='';offlineForm.reset();clearSocialFiles();
+}
+async function readSource(tab) {
+  const current=await extension.tabs.get(tab.id);
+  if(current.url!==tab.url) throw new Error('网页已切换，请重新扫描');
+  const [frame]=await extension.scripting.executeScript({target:{tabId:tab.id},func:readPageMaterials});
+  if (!frame?.result || (frame.result.url && frame.result.url!==tab.url))
+    throw new Error('网页已切换，请重新扫描');
+  return frame.result;
+}
 async function collect(tab,merge=false) {
   if (draftPage!==tab.url) {
     itemTags.clear();itemPrompts.clear();
     if (draftPage!==null) {commonPrompt='';batch.elements.include_prompt.checked=false;}
     draftPage=tab.url;
   }
-  if(!merge) {
-    pageMaterials=null;selected.clear();lastSelected=null;$('#promptOption').hidden=true;renderCandidates();
+  resetPreviousSource(tab.url);
+  if(!merge) clearCandidates();
+  const result=await readSource(tab);
+  if(result.invalid) throw new Error(`请打开${result.site}的具体作品后再采集`);
+  if(result.unavailable || (result.site && !result.items.length)) {
+    const problem=result.reason || '没有可直接保存的图片或 MP4 视频。';
+    offerRecovery(problem,tab,result.blocked);
+    throw new Error(problem);
   }
-  const current=await extension.tabs.get(tab.id);if(current.url!==tab.url) throw new Error('网页已切换，请重新扫描');
-  const [{result}]=await extension.scripting.executeScript({target:{tabId:tab.id},func:readPageMaterials});
-  if(result?.invalid) throw new Error(`请打开${result.site}的具体作品后再采集`);
-  if(result?.unavailable) {
-    if(!merge||result.discardPrevious||pageMaterials?.url!==result.url) {
-      pageMaterials=result;selected.clear();lastSelected=null;$('#promptOption').hidden=true;renderCandidates();
-    }
-    if ($('#destination').value==='nas' && result.site) {
-      const field = offlineForm.elements.permalink;
-      if (!field.value && !offlineForm.elements.files.files.length) {
-        try { field.value = socialPermalink(tab.url); } catch {}
-      }
-      $('#socialFiles').open = true;
-    }
-    throw new Error(result.reason || '当前作品尚未加载，请稍后重新扫描');
-  }
-  if (!result||result.url!==tab.url) throw new Error('网页已切换，请重新扫描');
   if (merge&&pageMaterials?.url===result.url) {
     const unique=new Map(pageMaterials.items.map(item=>[item.url,item]));
     for(const item of result.items) if(unique.size<500) unique.set(item.url,item);
     result.items=[...unique.values()];
   }
   await Promise.all(result.items.map(async row=>{row.sourceKey??=await NASUploadQueue.sourceKey(row.url);}));
+  if ((await extension.tabs.get(tab.id)).url!==tab.url) throw new Error('网页已切换，请重新扫描');
+  recovery.hidden=true;$('#scan').hidden=false;recoveryLink='';
   pageMaterials=result;$('#promptOption').hidden=!result.prompt;batch.hidden=false;renderCandidates();
 }
 async function scanPage() {
   if(await openWorkbench('batch')) return;
+  if (busy) return;
   setBusy(true);
-  try {selected.clear();lastSelected=null;await collect(await sourceTab());say(`发现 ${pageMaterials.items.length} 项素材。可筛选、连续选择或继续滚动收集。`);}
-  catch(error){say(error.message);}finally{setBusy(false);}
+  recovery.hidden=true;clearCandidates();
+  try {
+    await collect(await sourceTab());
+    say(`发现 ${pageMaterials.items.length} 项素材。可筛选、连续选择或继续滚动收集。`);
+  } catch(error) {
+    if (recovery.hidden) offerRecovery(error.message.startsWith('请打开')?error.message:'无法读取当前页面，请检查原标签页。');
+    say($('#scanProblem').textContent);
+  } finally {setBusy(false);}
 }
 async function autoScroll() {
   setBusy(true,true);let tab,initial,own;
@@ -491,7 +552,7 @@ async function autoScroll() {
       if(stalled>=2) {await collect(tab,true);break;}
     }
     say(`${stopRequested?'已停止':'收集完成'}，共 ${pageMaterials.items.length} 项。只收集当前网页已加载的公开素材。`);
-  } catch(error){say(error.message);}finally{
+  } catch(error){if (recovery.hidden) offerRecovery('网页滚动中断，请检查原网页。');say($('#scanProblem').textContent);}finally{
     if(initial) await execute('restore',initial).catch(()=>{});
     if(own&&tab){const [active]=await extension.tabs.query({active:true,windowId:tab.windowId});if(active?.id===tab.id)await extension.tabs.update(own.id,{active:true});}
     setBusy(false);
@@ -740,6 +801,23 @@ async function saveSelection(event, file=null) {
     const origins=file?[]:batchItems.flatMap(item=>permission(webUrl(item.url)).origins);
     await grantSave(origins);
     if(await openWorkbench('batch')) return;
+    if (materials.site && !file) {
+      // Permission prompts can outlive the post, and a login modal may return
+      // without changing the tab's URL. Re-check before enqueueing any links.
+      try {
+        const tab=await sourceTab();
+        if (fileSourceUrl(tab.url)!==fileSourceUrl(materials.url)) throw new Error();
+        const latest=await readSource(tab);
+        if (latest.unavailable || latest.invalid || !latest.items?.length ||
+            latest.site!==materials.site || (await extension.tabs.get(tab.id)).url!==tab.url) {
+          offerRecovery(latest.reason || '作品已不可用，请重新检查。',tab,latest.blocked);
+          throw new Error();
+        }
+      } catch {
+        if (recovery.hidden) offerRecovery('原网页已切换或无法访问，请重新检查。');
+        throw new Error($('#scanProblem').textContent);
+      }
+    }
     if (options.destination==='nas') {
       setBusy(true);
       await NASUploadQueue.enqueue(target, options, batchItems.map(item => ({

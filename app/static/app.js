@@ -2773,7 +2773,69 @@ $('#backupExportPoint').addEventListener('change', event => {
   $('#downloadSelectedBackup').disabled = !event.target.value;
 });
 
+const runtimeHistory = $('#runtimeHistory');
+let runtimeReport = null;
+function renderRuntimeHistory(report) {
+  const {current, samples} = report;
+  const uptime = Math.floor(current.uptime / 3600);
+  const minutes = Math.floor(current.uptime / 60) % 60;
+  const requests = current.hits + current.generated + current.failed;
+  const hitRate = requests ? (100 * current.hits / requests).toFixed(1) + '%' : '暂无请求';
+  const mean = current.generated ? Math.round(current.render_ms / current.generated) + ' ms' : '暂无生成';
+  const memory = value => value ? fmtBytes(value) : '未报告';
+  $('#runtimeSummary').innerHTML = `<div class="ops-grid">
+    ${statsCard('连续运行', uptime + ' 小时 ' + minutes + ' 分', '启动于 ' + fmtTime(new Date(current.started * 1000).toISOString()), 'activity')}
+    ${statsCard('数据盘可用', fmtBytes(current.free), '采样最低 ' + fmtBytes(Math.min(current.free, ...samples.map(x => x.free))), 'backup')}
+    ${statsCard('缩略图缓存命中率', hitRate, fmtCount(requests) + ' 次请求 · 修复 ' + fmtCount(current.repaired) + ' 次', 'activity')}
+    ${statsCard('平均生成耗时', mean, '成功 ' + fmtCount(current.generated) + ' 次 · 失败 ' + fmtCount(current.failed) + ' 次', 'activity')}
+  </div>`;
+  const rows = [current, ...samples.slice().reverse()];
+  const headings = ['数据盘可用', 'I/O 等待占比', '主机可用内存', '应用内存', '排队中', '运行中', '失败任务', '缩略图失败'];
+  $('#runtimeSamples').innerHTML = `<table><thead><tr>
+    <th>采样时间</th>${headings.map(title => `<th scope="col">${title}</th>`).join('')}
+  </tr></thead><tbody>${rows.map((r,i) => {
+    const wait = r.io_wait == null ? '未报告' : (r.io_wait / 100).toFixed(1) + '%';
+    const values = [fmtBytes(r.free), wait, memory(r.available_ram), memory(r.rss),
+      fmtCount(r.pending), fmtCount(r.running), fmtCount(r.failed_tasks), fmtCount(r.failed)];
+    return `<tr><th scope="row">${i ? esc(fmtTime(new Date(r.at * 1000).toISOString())) : '当前'}</th>
+      ${values.map((value, col) => `<td data-label="${headings[col]}">${value}</td>`).join('')}</tr>`;
+  }).join('')}</tbody></table>`;
+  $('#runtimeMessage').textContent = report.history_unavailable ? '本地记录读写异常，请检查数据盘权限和容量。'
+    : samples.length ? `已保存 ${samples.length} 条记录` : '首次采样约在服务启动 1 分钟后完成。';
+}
+async function loadRuntimeHistory() {
+  const refresh = $('#refreshRuntime');
+  if (refresh.disabled || !isAdmin() || !runtimeHistory.open) return;
+  refresh.disabled = true;
+  runtimeReport = null;
+  $('#downloadRuntime').disabled = true;
+  $('#runtimeMessage').textContent = '正在读取…';
+  try {
+    const report = await api('/api/operations/history');
+    if (!isAdmin() || leavingWorkspace) return;
+    renderRuntimeHistory(report);
+    runtimeReport = report;
+    $('#downloadRuntime').disabled = false;
+  } catch (error) {
+    $('#runtimeSummary').replaceChildren();
+    $('#runtimeSamples').replaceChildren();
+    $('#runtimeMessage').textContent = error.message;
+  } finally { refresh.disabled = false; }
+}
+runtimeHistory.addEventListener('toggle', loadRuntimeHistory);
+$('#refreshRuntime').addEventListener('click', loadRuntimeHistory);
+$('#downloadRuntime').addEventListener('click', () => {
+  if (!runtimeReport || !isAdmin()) return;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(runtimeReport, null, 2)], {type:'application/json'}));
+  const link = document.createElement('a');
+  link.download = `nas-ai-runtime-${runtimeReport.current.at}.json`;
+  link.href = url;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+});
+
 async function loadOperations() {
+  if (runtimeHistory.open) loadRuntimeHistory();
   loadRecovery();
   if (!isAdmin()) return;
   const scheduleRequest = ++backupPlanRevision;
@@ -6977,26 +7039,33 @@ $('#pairCamera').onclick = async () => {
   }
   cameraForm.reset();
   const request = ++cameraChoiceRequest;
+  const sourceRate = Number(version.frame_rate);
+  if (sourceRate > 0 && sourceRate <= 240) {
+    const ntsc = [24000, 30000, 48000, 60000, 120000].find(n => Math.abs(sourceRate - n / 1001) < .0005);
+    if (ntsc || Number.isInteger(sourceRate)) cameraForm.elements.fps.value = ntsc ? ntsc + '/1001' : sourceRate;
+  }
   cameraMovies.replaceChildren(new Option('手动上传', ''));
   cameraMovies.closest('label').hidden = true;
   switchCameraMovie();
   cameraForm.dataset.version = version.id;
   $('#cameraPairVersion').textContent = 'V'+version.version_number+' · '+version.file_name;
   const hint = $('#cameraMovieHint');
-  hint.textContent = '正在检查资料库内的同名视频…';
+  hint.textContent = '正在查找已入库的相机审阅视频…';
   openModal($('#cameraPairModal'));
   try {
     const matches = await api('/api/asset-versions/'+version.id+'/camera-review/candidates');
     if (request !== cameraChoiceRequest) return;
     for (const match of matches) {
-      cameraMovies.add(new Option('同目录 · '+match.name+' · '+fmtBytes(match.size), match.selection));
+      cameraMovies.add(new Option((match.location || '同目录')+' · '+match.name+' · '+fmtBytes(match.size), match.selection));
     }
+    if (matches[0]?.source_frames && !cameraForm.elements.frames.value && !cameraForm.elements.confirmed.checked)
+      cameraForm.elements.frames.value = matches[0].source_frames;
     cameraMovies.closest('label').hidden = !matches.length;
     hint.textContent = matches.length
-      ? '可直接选用同目录中的同名 MP4 或 MOV，无需上传。请先核对内容，文件名相同也可能是其他镜头。'
-      : '未找到可选的同名视频。请手动上传，或先扫描原片所在目录。';
+      ? '可直接选用原片旁或相机代理目录中的视频。请核对镜头、帧数和起始时间码。'
+      : '未找到可选视频。请手动上传，或将原片和代理目录一起扫描入库。';
   } catch (error) {
-    if (request === cameraChoiceRequest) hint.textContent = '无法读取同名视频，仍可手动上传。';
+    if (request === cameraChoiceRequest) hint.textContent = '无法读取相机审阅视频，仍可手动上传。';
   }
 };
 cameraForm.onsubmit = async event => {
@@ -12485,7 +12554,7 @@ roundtrip.addEventListener('change',async () => {
   const format = reviewExportForm.elements.format.value;
   status.textContent = '核对标记中…';
   try {
-    const {checkTimeline} = await import('/assets/review-roundtrip.js?v=1');
+    const {checkTimeline} = await import('/assets/review-roundtrip.js?v=2');
     const message = await checkTimeline(original,returned,format);
     if (revision === roundtripRevision) status.textContent = message;
   } catch (error) {
@@ -12498,7 +12567,12 @@ function updateReviewExportFields() {
   const fields = reviewExportForm.elements;
   const format = fields.format.value;
   clearRoundtrip();
-  roundtrip.hidden = !['premiere','fcpxml'].includes(format);
+  roundtrip.hidden = !['premiere','fcpxml','edl'].includes(format);
+  for (const picker of $$('input', roundtrip)) {
+    picker.accept = format === 'edl' ? '.edl' : format === 'premiere' ? '.xml' : '.fcpxml';
+  }
+  $('#reviewRoundtripHint').textContent = '在剪辑前从软件重新导出同一条时间线。两份文件仅在浏览器内比较，不会上传。' +
+    (format === 'edl' ? 'Resolve 请从时间线重新导出标记 EDL。' : format === 'fcpxml' ? '若导出为资源包，请选其中的 Info.fcpxml。' : '');
   $('#reviewExportTiming').hidden = !['premiere', 'edl', 'fcpxml'].includes(format);
   const useSource = fields.timeline_origin.value === 'source';
   $('#reviewExportManualTiming').hidden = useSource;

@@ -7,12 +7,12 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=150">
-  <link rel="stylesheet" href="/assets/scene-search.css?v=150">
-  <link rel="stylesheet" href="/assets/source-setup.css?v=150">
-  <link rel="stylesheet" href="/assets/guest-review.css?v=150">
-  <link rel="stylesheet" href="/assets/file-navigation.css?v=150">
-  <link rel="stylesheet" href="/assets/project-organizer.css?v=150">
+  <link rel="stylesheet" href="/assets/styles.css?v=151">
+  <link rel="stylesheet" href="/assets/scene-search.css?v=151">
+  <link rel="stylesheet" href="/assets/source-setup.css?v=151">
+  <link rel="stylesheet" href="/assets/guest-review.css?v=151">
+  <link rel="stylesheet" href="/assets/file-navigation.css?v=151">
+  <link rel="stylesheet" href="/assets/project-organizer.css?v=151">
 </head>
 <body>
   <div class="app-shell">
@@ -708,6 +708,17 @@
         <section class="view admin-only" id="view-operations">
           <div class="section-heading"><div><span class="eyebrow">运行与恢复</span><h1>运维与备份</h1><p class="hint">备份应用元数据与两套索引；素材及生成文件请使用 NAS 备份</p></div><div class="brand-settings-actions"><button class="secondary" id="openWorkspaceBranding">品牌与水印</button></div></div>
           <div class="ops-grid" id="opsStatus"></div>
+          <details class="panel runtime-history" id="runtimeHistory">
+            <summary><strong>运行记录</strong><span class="hint">近 7 天 · 内存、磁盘与缩略图</span></summary>
+            <div class="schedule-save">
+              <button type="button" class="secondary" id="refreshRuntime">刷新</button>
+              <button type="button" class="secondary" id="downloadRuntime" disabled>导出诊断数据</button>
+              <span id="runtimeMessage" class="hint" role="status"></span>
+            </div>
+            <div id="runtimeSummary"></div>
+            <div id="runtimeSamples" tabindex="0" role="region" aria-label="运行记录明细"></div>
+            <p class="hint">每小时记录一次，最多保留 168 条。I/O 等待占比表示采样前一分钟内，主机上有任务等待读写的时间占比。缩略图统计从本次服务启动开始累计。导出仅含本机运行指标，不含文件名、账号或凭据。</p>
+          </details>
           <article class="panel"><div class="panel-head cloud-ops">
             <div><h2>视频云缓存</h2><p class="hint" id="cloudCacheSummary">读取对象存储设置…</p></div>
             <form class="cloud-retention" id="cloudRetentionForm" hidden>
@@ -1297,9 +1308,9 @@
       <p id="reviewExportImportHelp" class="muted"></p></div>
       <details id="reviewRoundtrip" hidden>
         <summary>核对导入后的标记</summary>
-        <p class="muted">在剪辑前从软件重新导出同一条时间线。两份文件仅在浏览器内比较，不会上传。若导出为资源包，请选其中的 Info.fcpxml。</p>
-        <label>工作台导出的原始 XML<input type="file" accept=".xml,.fcpxml"></label>
-        <label>剪辑软件重新导出的 XML<input type="file" accept=".xml,.fcpxml"></label>
+        <p class="muted" id="reviewRoundtripHint"></p>
+        <label>工作台导出的原始文件<input type="file" accept=".xml,.fcpxml"></label>
+        <label>剪辑软件重新导出的文件<input type="file" accept=".xml,.fcpxml"></label>
         <p role="status" class="hint"></p>
       </details>
       <fieldset id="reviewMediaPlan" hidden>
@@ -1414,7 +1425,7 @@
     <p>工具只生成新文件。请在支持 JSX 的 Premiere 环境中核对脚本并确认关联，保存前检查结果。旧代理仍可手动关联。</p><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
   <script type="module" src="/assets/audio-waveform.js?v=1"></script>
-  <script src="/assets/source-setup.js?v=150"></script>
-  <script src="/assets/app.js?v=150"></script>
+  <script src="/assets/source-setup.js?v=151"></script>
+  <script src="/assets/app.js?v=151"></script>
 </body>
 </html>

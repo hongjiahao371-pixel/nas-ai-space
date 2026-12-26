@@ -199,8 +199,11 @@ def verify(c, base, lib, chrome, out):
             page.set_viewport_size({"width":390,"height":844})
             assert receipt.evaluate("el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth")
             form.locator("[name=format]").select_option("edl")
-            expect(receipt).to_be_hidden()
+            expect(receipt).to_be_visible()
+            expect(inputs.first).to_have_attribute("accept", ".edl")
             assert not inputs.first.input_value()
+            form.locator("[name=format]").select_option("csv")
+            expect(receipt).to_be_hidden()
             page.locator("#reviewExportModal [data-close]").first.click()
             page.set_viewport_size({"width":1300,"height":940})
 
