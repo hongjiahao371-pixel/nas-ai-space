@@ -8,21 +8,19 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from app.config import settings
-from app.database import Database
-from app.services.scanner import scan_library
-from app.services.search import SearchService
-from app.services.local_ai import LocalAIClient
 from app.services import rknn, rknn_worker
-from app.services.extractors import index_file
 
 
 class NPUTests(unittest.TestCase):
     def setUp(self):
+        from app.config import settings
+
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "image.jpg"
         Image.new("RGB", (320, 240), "tan").save(self.path)
+        from app.services.extractors import index_file
+        self.index_file = index_file
         self.file = {"path": str(self.path), "kind": "image", "size": self.path.stat().st_size,
                      "name": self.path.name, "extension": ".jpg"}
         self.settings = replace(settings, cache_dir=Path(tmp.name), vision_base_url="http://models:8080",
@@ -42,7 +40,7 @@ class NPUTests(unittest.TestCase):
     @patch.object(rknn, "configured", return_value=True)
     def test_searchable_classification_preserves_caption(self, _):
         with patch.object(rknn, "_run", return_value=self.item) as run:
-            result, chunks = index_file(self.file, self.settings, self.ai)
+            result, chunks = self.index_file(self.file, self.settings, self.ai)
         self.assertEqual(len(run.call_args.args[0]), 224*224*3)
         self.assertIn("西施犬", result["metadata"]["npu_classification"]["keywords"])
         self.assertEqual(result["caption"], "原本的画面描述")
@@ -52,6 +50,11 @@ class NPUTests(unittest.TestCase):
     @patch.object(rknn, "configured", return_value=True)
     def test_keywords_search_without_vector_lookup(self, _):
         root = self.path.parent
+        from app.database import Database
+        from app.services.local_ai import LocalAIClient
+        from app.services.scanner import scan_library
+        from app.services.search import SearchService
+
         db = Database(root / "index.db")
         self.addCleanup(db.close)
         db.initialize()
@@ -59,7 +62,7 @@ class NPUTests(unittest.TestCase):
         scan_library(db, library, lambda *_: None, lambda: False)
         fid = db.fetchone("SELECT id FROM files WHERE name = ?", (self.path.name,))["id"]
         with patch.object(rknn, "_run", return_value=self.item):
-            result, chunks = index_file(db.get_file(fid), self.settings, self.ai)
+            result, chunks = self.index_file(db.get_file(fid), self.settings, self.ai)
         db.finish_file_index(fid, result, chunks)
         search = SearchService(db, LocalAIClient(self.settings), Mock())
         for keyword in ("Shih-Tzu", "西施犬"):
@@ -68,7 +71,7 @@ class NPUTests(unittest.TestCase):
 
     def test_manual_description_is_authoritative(self):
         with patch.object(rknn, "classify") as classify:
-            result, chunks = index_file(dict(self.file, manual_caption="手动描述"), self.settings, self.ai)
+            result, chunks = self.index_file(dict(self.file, manual_caption="手动描述"), self.settings, self.ai)
         classify.assert_not_called()
         self.ai.caption_image.assert_not_called()
         self.assertEqual([c["content"] for c in chunks], ["手动描述"])
@@ -78,7 +81,7 @@ class NPUTests(unittest.TestCase):
     def test_worker_timeout_keeps_cpu_and_cools_down(self, _):
         with patch.object(rknn, "_run", side_effect=subprocess.TimeoutExpired("worker", 1)) as worker:
             for _ in range(2):
-                result, chunks = index_file(self.file, self.settings, self.ai)
+                result, chunks = self.index_file(self.file, self.settings, self.ai)
                 self.assertEqual(result["stages"]["vision"]["status"], "ready")
                 self.assertEqual(chunks[0]["content"], "原本的画面描述")
         self.assertEqual(worker.call_count, 1)

@@ -44,7 +44,7 @@ v1.5.0 增加可选的 **EmbeddingGemma 2 素材语义检索**：直接索引图
 
 公开安装版当前面向安装了 Docker Engine 与 Docker Compose v2 的 **x86-64 或 ARM64
 NAS / Linux 主机**。建议至少 8 GB 内存；12–16 GB 的使用体验更完整。
-ARM64 使用 CPU 方案；32 位 ARM 不支持。具体 ARM NAS 的驱动、内存和性能仍需按设备验证。默认只适合可信局域网，
+通用 ARM64 安装使用 CPU。8 GB 设备及 RK3588 用户可选[独立 ARM64 部署](docs/ARM64.md)，提供按需加载、硬件视频代理和本机 NPU 图片分类。32 位 ARM 不支持。具体 ARM NAS 的驱动、内存和性能仍需按设备验证。默认只适合可信局域网，
 公网访问需要额外配置 HTTPS 反向代理或 VPN。
 
 CPU 兼容性：v1.8.1 已在三台同型号 Xeon 运行器完成 AMX 旧版失败／新版成功的同机对照，并通过原生 amd64 与 ARM64 检查。适用范围和现有 NAS 升级结果见 [v1.8.1 验证记录](docs/ACCEPTANCE-v1.8.1.md)。
@@ -239,7 +239,7 @@ bash install-ai-space.sh --upgrade --directory /path/to/existing-ai-space
 
 发布验收状态：x86-64 CPU/Ollama 公共栈与 Intel NAS 栈已经在真实设备上跑通；
 Intel OpenVINO、AMD ROCm/Vulkan 和 NVIDIA 方案已通过 Compose 配置校验，
-但仍需使用者在对应真实 GPU 上验证驱动与加速。ARM64 Linux CPU 的原生测试覆盖应用接口、图片索引与检索以及默认 Qwen 模型运行；不是每款 ARM NAS 的整机性能验收。ARM NPU、GPU、Jetson 加速，以及 ARM 上的语音转录和完整安装/恢复生命周期不属于本轮实机验证范围，详见 [验证记录](docs/ACCEPTANCE-v1.7.3.md)。
+但仍需使用者在对应真实 GPU 上验证驱动与加速。ARM64 Linux CPU 的原生测试覆盖应用接口、图片索引与检索以及默认 Qwen 模型运行；不是每款 ARM NAS 的整机性能验收。[早期验证记录](docs/ACCEPTANCE-v1.7.3.md)仅覆盖 CPU 路径。另有[RK3588C 实机配置](docs/ARM64.md)，适用于驱动和运行库均兼容的设备。
 
 ### 常用命令
 

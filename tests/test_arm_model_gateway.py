@@ -130,16 +130,22 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn("--offline", args)
                 self.assertIn("--log-disable", args)
             self.assertIn("--mmproj", commands[arm.VISION])
+            vision = commands[arm.VISION]
+            self.assertEqual(vision[vision.index("--ctx-size") + 1], str(arm.CHAT_CONTEXT))
             self.assertIn("--embedding", commands[arm.EMBEDDING])
             for key in ("--ctx-size", "--batch-size", "--ubatch-size"):
                 args = commands[arm.EMBEDDING]
                 self.assertEqual(args[args.index(key) + 1], "4096")
             self.assertIn("--reasoning", commands[arm.RERANK])
             self.assertNotIn(arm.MEDIA, commands)
+            with self.assertRaisesRegex(ValueError, "ARM_REQUIRE_MEDIA"):
+                arm.commands(self.root, self.root, require_media=True)
             (self.root / arm.MEDIA_FILES[0]).write_bytes(b"GGUF")
             self.assertNotIn(arm.MEDIA, arm.commands(self.root, self.root))
+            with self.assertRaisesRegex(ValueError, "ARM_REQUIRE_MEDIA"):
+                arm.commands(self.root, self.root, require_media=True)
             (self.root / arm.MEDIA_FILES[1]).write_bytes(b"GGUF")
-            media = arm.commands(self.root, self.root)[arm.MEDIA]
+            media = arm.commands(self.root, self.root, require_media=True)[arm.MEDIA]
             self.assertEqual(media[media.index("--pooling") + 1], "mean")
             self.assertEqual(media[media.index("--ctx-size") + 1], "8192")
             self.assertEqual(media[media.index("--mmproj") + 1], str(self.root / arm.MEDIA_FILES[1]))
@@ -151,6 +157,60 @@ class RuntimeTests(unittest.TestCase):
             (self.root / names[-1]).write_bytes(b"bad")
             with self.assertRaises(ValueError):
                 arm.commands(self.root, self.root)
+
+
+class ChatContextTests(unittest.TestCase):
+    def setUp(self):
+        self.system = {"role": "system", "content": "只引用来源。" * 64}
+        self.evidence = "\n\n".join(f"[{n}] 文件：{'收件箱/' * 40}报告.txt\n匹配度：97%\n证据："
+                                   + f"代号{n}。" + "甲乙丙丁" * 240 + f"来源末尾{n}。"
+                                   for n in range(1, 13))
+
+    def fit(self, turns, max_tokens=180):
+        request = {"model": arm.VISION, "max_tokens": max_tokens, "messages": [self.system, *turns]}
+        arm.fit_chat(request)
+        self.assertEqual(request["messages"][0], self.system)
+        self.assertLessEqual(sum(len(m["content"].encode()) + 48 for m in request["messages"])
+                             + 128 + max_tokens, arm.CHAT_CONTEXT)
+        return request["messages"]
+
+    def test_oldest_pair_removed_without_orphaning_an_answer(self):
+        recent = [{"role": "user", "content": "昨天呢？"}, {"role": "assistant", "content": "晴。"},
+                  {"role": "user", "content": "今天呢？"}]
+        turns = [{"role": "user", "content": "旧问题" * 1000}, {"role": "assistant", "content": "旧回答"}]
+        self.assertEqual(self.fit(turns + recent), [self.system, *recent])
+
+    def test_long_evidence_keeps_each_number_and_exact_last_question(self):
+        suffix = "\n\n本轮问题：第十份的代号？\n\n本轮问题：此处是题目中的示例。"
+        history = [{"role": role, "content": "旧" * 2000} for role in ["user", "assistant"] * 3]
+        turns = self.fit(history + [{"role": "user", "content": "本轮检索资料：\n" + self.evidence + suffix}])
+        self.assertEqual(len(turns), 2)
+        content = turns[-1]["content"]
+        self.assertTrue(content.endswith(suffix))
+        for n in range(1, 13):
+            self.assertIn(f"[{n}] ", content)
+            self.assertIn(f"代号{n}。", content)
+            self.assertIn(f"来源末尾{n}。", content)
+
+    def test_artifact_and_retry_preserve_instructions_and_sources(self):
+        header = "成果标题：标题\n成果类型：报告\n具体要求：列出金额。\n\n资料：\n"
+        turns = self.fit([{"role": "user", "content": header + self.evidence}], max_tokens=1200)
+        self.assertTrue(turns[1]["content"].startswith(header))
+        self.assertIn("[12] ", turns[1]["content"])
+        retry = {"role": "user", "content": "上一次输出无有效具体事实。请重试。"}
+        turns = self.fit([{"role": "user", "content": "资料：\n" + self.evidence + "\n\n问题：共同点？"},
+                          {"role": "assistant", "content": "无效输出"}, retry], max_tokens=300)
+        self.assertEqual(turns[-1], retry)
+        self.assertTrue(turns[1]["content"].endswith("问题：共同点？"))
+        self.assertIn("[10] ", turns[1]["content"])
+
+    def test_never_compacts_images_or_reranker(self):
+        image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + "A" * 10000}}
+        for model, content in ((arm.RERANK, "长" * 9000), (arm.VISION, [image])):
+            request = {"model": model, "messages": [{"role": "user", "content": content}]}
+            snapshot = json.dumps(request)
+            arm.fit_chat(request)
+            self.assertEqual(snapshot, json.dumps(request))
 
 
 class GatewayTests(unittest.TestCase):
@@ -203,6 +263,14 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(self.request(CHAT, VISION)[0], 413)
         self.assertEqual(self.status()["loads"], 0)
         self.assertIsNone(self.status()["pid"])
+
+    def test_oversized_question_returns_context_error_without_waking_worker(self):
+        for content in ("非常长的问题" * 2000, "本轮检索资料：\n[1] 金额\n\n本轮问题：" + "长" * 3000):
+            body = dict(VISION, messages=[{"role": "user", "content": content}])
+            code, result = self.request(CHAT, body)
+            self.assertEqual(code, 400)
+            self.assertEqual(result["error"]["code"], "context_length_exceeded")
+        self.assertEqual(self.status()["loads"], 0)
 
     def test_media_text_image_and_audio_share_one_process(self):
         image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,YQ=="}}

@@ -88,3 +88,7 @@ The CAD fill reader and geometry helpers in app/static/vendor/cad/dxf-hatch come
 ## Pillow ImageMath
 
 The application builds the ImageMath extension from Pillow 13.0.0 with the [upstream fix](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08). See the [included source and license](third_party/pillow-imagemath/).
+
+## Optional Rockchip components
+
+The ARM profile can use the device's existing Rockchip MPP, FFmpeg and RKNN runtime. Host libraries are prepared locally and are not included in the project image. The optional classifier and label list come from [Rockchip's RKNN Toolkit2 repository](https://github.com/airockchip/rknn-toolkit2/tree/2c723177a94fac65cbc036d722907ddbc91980cf) and are retrieved only on request. See [ARM64 deployment](docs/ARM64.md) for the exact sources and local mounting procedure. Review the original model, dataset and runtime terms before redistribution.

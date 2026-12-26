@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import signal
@@ -28,6 +29,7 @@ MEDIA = "embeddinggemma2"
 MEDIA_FILES = ("embeddinggemma-2-Q8_0.gguf", "mmproj-embeddinggemma-2-Q8_0.gguf")
 ROUTES = {"/v1/chat/completions": (VISION, RERANK), "/v1/embeddings": (EMBEDDING, MEDIA)}
 MAX_BODY = 16 * 1024 * 1024
+CHAT_CONTEXT = 6144
 WORKER = ("127.0.0.1", 18080)
 
 
@@ -66,7 +68,7 @@ def weight(root, key, pattern):
     return str(matches[0])
 
 
-def commands(runtime, root=Path("/weights")):
+def commands(runtime, root=Path("/weights"), require_media=False):
     threads = str(max(1, min(8, int(os.getenv("ARM_MODEL_THREADS", "4")))))
     common = [str(runtime / "llama-server"), "--host", WORKER[0], "--port", str(WORKER[1]),
               "--offline", "--no-webui", "--log-disable", "--parallel", "1", "--threads", threads,
@@ -74,7 +76,7 @@ def commands(runtime, root=Path("/weights")):
     options = {
         VISION: ["--model", weight(root, "VISION_GGUF", "Qwen3-VL-2B-Instruct-Q4_K_M.gguf"),
                  "--mmproj", weight(root, "MMPROJ_GGUF", "mmproj-Qwen3-VL-2B-Instruct-*.gguf"),
-                 "--ctx-size", "3072", "--batch-size", "256", "--ubatch-size", "128",
+                 "--ctx-size", str(CHAT_CONTEXT), "--batch-size", "256", "--ubatch-size", "128",
                  "--no-mmproj-offload", "--image-min-tokens", "128", "--image-max-tokens", "384"],
         EMBEDDING: ["--model", weight(root, "EMBEDDING_GGUF", "Qwen3-Embedding-0.6B-*.gguf"),
                     "--ctx-size", "4096", "--batch-size", "4096", "--ubatch-size", "4096",
@@ -89,6 +91,8 @@ def commands(runtime, root=Path("/weights")):
         options[MEDIA] = ["--model", model, "--mmproj", projector, "--embedding", "--pooling", "mean",
                           "--ctx-size", "8192", "--batch-size", "2048", "--ubatch-size", "2048",
                           "--no-mmproj-offload"]
+    elif require_media:
+        raise ValueError("ARM_REQUIRE_MEDIA=1 requires both local EmbeddingGemma GGUF files")
     return {model: common + ["--alias", model] + args for model, args in options.items()}
 
 
@@ -254,10 +258,103 @@ def validate(path, payload):
             continue
         if not isinstance(item, dict) or model == EMBEDDING:
             raise ValueError
+        if not embedding and not isinstance(item.get("role"), str):
+            raise ValueError
         content = item.get("content")
         if not isinstance(content, str):
             validate_parts(content, model)
     return model
+
+
+class ContextLimit(ValueError):
+    pass
+
+
+def clip(text, size):
+    """Keep both ends without splitting UTF-8 characters. Only for source snippets."""
+    raw = text.encode()
+    if len(raw) <= size:
+        return text
+    if size < 16:
+        raise ContextLimit
+    tail = (size - 3) // 4
+    return raw[:size - 3 - tail].decode(errors="ignore") + "…" + raw[-tail:].decode(errors="ignore")
+
+
+def compact_sources(content, size):
+    # Only edit the three numbered-source envelopes produced by LocalAIClient.
+    # Unknown prompts, questions and instructions must never be silently sliced.
+    if content.startswith("成果标题："):
+        prefix, marker, evidence = content.rpartition("\n\n资料：\n")
+        prefix, suffix = prefix + marker, ""
+    elif content.startswith(("本轮检索资料：\n", "资料：\n")):
+        prefix, evidence = content.split("\n", 1)
+        evidence, marker, question = evidence.partition("\n\n本轮问题：" if prefix == "本轮检索资料：" else "\n\n问题：")
+        prefix, suffix = prefix + "\n", marker + question
+    else:
+        raise ContextLimit
+    if not marker:
+        raise ContextLimit
+    parts = re.split(r"\n\n(?=\[\d+\] )", evidence)
+    available = size - len((prefix + suffix).encode()) - 2 * (len(parts) - 1)
+    limit = available // len(parts)
+    result = []
+    for part in parts:
+        ref = re.match(r"\[\d+\] ", part)
+        if not ref or limit < len(ref[0]) + 24:
+            raise ContextLimit
+        if len(part.encode()) <= limit:
+            result.append(part)
+            continue
+        label = ref[0]
+        body = part[len(label):]
+        divider = "\n证据：" if "\n证据：" in body else "\n"
+        heading, separator, snippet = body.partition(divider)
+        if separator:
+            # A very long path must not consume the entire evidence allowance.
+            if limit >= 80:
+                label += clip(heading, min(96, limit // 3)) + separator
+            body = snippet
+        result.append(label + clip(body, limit - len(label.encode())))
+    return prefix + "\n\n".join(result) + suffix
+
+
+def fit_chat(payload):
+    messages = payload["messages"]
+    if (payload["model"] != VISION or messages[-1].get("role") != "user"
+            or not all(isinstance(m["content"], str) for m in messages)):
+        return
+    reserve = payload.get("max_completion_tokens") or payload.get("max_tokens") or 512
+    if type(reserve) is not int or reserve <= 0:
+        raise ContextLimit
+    # Qwen byte-level BPE cannot exceed the UTF-8 length. Leave explicit room
+    # for assistant prefill and each ChatML role wrapper, plus the output budget.
+    budget = CHAT_CONTEXT - reserve - 128
+    costs = [len(m["content"].encode()) + 48 for m in messages]
+    total = sum(costs)
+    if total <= budget:
+        return
+    current = len(messages) - 1
+    # Common-fact retries append an assistant result and a new instruction.
+    # Protect both the retry and the original evidence-bearing question.
+    if (current >= 2 and messages[current]["content"].startswith("上一次输出无有效具体事实。")
+            and messages[current-2]["content"].startswith("资料：\n")):
+        current -= 2
+    keep = [True] * len(messages)
+    for i in range(current):
+        if total <= budget and messages[i]["role"] == "user":
+            break
+        if messages[i]["role"] in ("user", "assistant"):
+            keep[i] = False
+            total -= costs[i]
+    if current < len(messages) - 1 and total > budget and messages[current+1]["role"] == "assistant":
+        keep[current+1] = False
+        total -= costs[current+1]
+    if total > budget:
+        content = messages[current]["content"]
+        messages[current] = {**messages[current], "content": compact_sources(
+            content, budget - total + len(content.encode()))}
+    payload["messages"] = [m for i, m in enumerate(messages) if keep[i]]
 
 
 def embedding_batches(texts):
@@ -330,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
             model = validate(self.path, payload)
             if model not in self.server.gateway.argv:
                 return self.error(404)
+            if model == VISION:
+                fit_chat(payload)
             many = model == EMBEDDING and isinstance(payload["input"], list) and len(payload["input"]) > 1
             if many and len(payload["input"]) > 128:
                 return self.error(413)
@@ -337,6 +436,9 @@ class Handler(BaseHTTPRequestHandler):
             del raw
             if not many:
                 del payload
+        except ContextLimit:
+            return self.reply(400, {"error": {"code": "context_length_exceeded", "message":
+                "无法完整保留系统指令、问题和来源编号，请缩短问题或减少引用资料。"}})
         except (ValueError, RecursionError):
             return self.error(400)
         except TimeoutError:
@@ -425,7 +527,7 @@ def main():
     idle = max(1, int(os.getenv("ARM_MODEL_IDLE_SECONDS", "60")))
     with tempfile.TemporaryDirectory(dir="/tmp") as stage:
         runtime = prepare_runtime(Path(stage))
-        gateway = Gateway(commands(runtime), idle)
+        gateway = Gateway(commands(runtime, require_media=os.getenv("ARM_REQUIRE_MEDIA") == "1"), idle)
         with Server(("0.0.0.0", 8080), gateway) as server:
             server.timeout = 0.5
             signal.signal(signal.SIGTERM, lambda *_: gateway.stopping.set())
