@@ -3,6 +3,14 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.22.0] - 2026-12-26
+
+- Recover truncated preview caches, reduce large PNGs and use a short video cover probe with a seek fallback.
+- Add seven days of local, admin-only runtime samples and a diagnostic export.
+- Identify camera companions by take and segment, check known frame counts and timecodes and tolerate incomplete legacy metadata.
+- Compare Resolve EDL, Premiere XML and Final Cut XML markers in the browser.
+- Pause browser capture on sign-in prompts and recheck the selected post before import in clipper 0.8.8.
+
 ## [1.21.1] - 2026-12-22
 
 - Ship the 1.21 features with Pillow's ImageMath fix for CVE-2026-137940 backported to 13.0.0.
