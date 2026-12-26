@@ -190,6 +190,10 @@ class SmartAlbumCreate(BaseModel):
     filters: dict[str, Any] = Field(default_factory=dict)
 
 
+class SmartAlbumUpdate(SmartAlbumCreate):
+    expected_updated_at: str = Field(min_length=1, max_length=64)
+
+
 class PersonMerge(BaseModel):
     target_id: int
     source_ids: list[int] = Field(min_length=1, max_length=100)
@@ -347,6 +351,7 @@ class AssetPatch(AssetUpdate):
 
 class AssetBatchUpdate(BaseModel):
     asset_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=500)
+    assignee_id: Optional[int] = Field(default=None, gt=0, lt=2**63)
     status: Optional[str] = Field(default=None, max_length=40)
     rating: Optional[int] = Field(default=None, ge=0, le=5)
     add_tags: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=12)
@@ -3415,7 +3420,7 @@ def list_project_assets(
     principal: Auth,
     file_filters: Annotated[ProjectFileFilters, Depends()],
     folder_id: Optional[int] = None,
-    asset_id: Optional[int] = Query(default=None, gt=0),
+    asset_id: Optional[list[Annotated[int, Field(gt=0, lt=2**63)]]] = Query(default=None, max_length=100),
     status: str = "",
     q: str = "",
     limit: int = Query(default=100, ge=1, le=200),
@@ -3428,8 +3433,9 @@ def list_project_assets(
     tag: Optional[list[Annotated[str, Field(max_length=40)]]] = Query(default=None, max_length=12),
     sort: str = Query(default="updated", pattern=r"^(updated|name|rating|rating_asc)$"),
     smart_folder_id: Optional[int] = Query(default=None, gt=0),
+    selection_only: bool = False,
 ) -> dict[str, Any]:
-    _project_context(project_id, principal)
+    _project_context(project_id, principal, EDIT_ROLES if selection_only else None)
     if min_duration is not None and max_duration is not None and min_duration > max_duration:
         raise HTTPException(status_code=400, detail="最短时长不能超过最长时长")
     try:
@@ -3442,10 +3448,12 @@ def list_project_assets(
             rules = saved
         page = state.workspaces.list_assets(
             project_id, **rules, limit=limit, offset=offset, sort=sort, include_tags=True,
-            asset_ids=[asset_id] if asset_id is not None else None,
+            asset_ids=asset_id, selection_only=selection_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if selection_only:
+        return page
     return {**page, "limit": limit, "offset": offset}
 
 
@@ -3507,6 +3515,7 @@ def batch_update_project_assets(project_id: int, payload: AssetBatchUpdate, prin
         updated = state.workspaces.batch_update_assets(
             project_id, payload.asset_ids, payload.status, payload.add_tags, rating=payload.rating, remove_tags=payload.remove_tags,
             move="folder_id" in payload.model_fields_set, folder_id=payload.folder_id,
+            assign="assignee_id" in payload.model_fields_set, assignee_id=payload.assignee_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -4495,23 +4504,44 @@ def _fill_review_media_metadata(rows: list[dict], format: str, source_timeline: 
         row["source_timecode"] = info.get("timecode")
 
 
+class ReviewExportOptions(BaseModel):
+    format: Literal["csv", "pdf", "xlsx", "fcpxml", "premiere", "edl", "prompt", "print"] = "csv"
+    scope: Literal["all", "external", "team"] = "all"
+    status: Literal["all", "open", "resolved"] = "all"
+    sort: Literal["time", "oldest", "newest"] = "time"
+    asset_id: Optional[int] = Field(default=None, gt=0)
+    version_id: Optional[int] = Field(default=None, gt=0)
+    timeline_start: str = Field(default="00:00:00:00", max_length=12)
+    drop_frame: bool = False
+    timeline_origin: Literal["manual", "source"] = "manual"
+    media_manifest: bool = False
+
+
 @app.get("/api/projects/{project_id}/review-export")
 def export_project_review(
-    project_id: int,
-    principal: Auth,
-    format: str = Query(default="csv", pattern=r"^(csv|pdf|xlsx|fcpxml|premiere|edl|prompt|print)$"),
-    scope: str = Query(default="all", pattern=r"^(all|external|team)$"),
-    status: Literal["all", "open", "resolved"] = "all",
-    sort: Literal["time", "oldest", "newest"] = "time",
-    asset_id: Optional[int] = Query(default=None, gt=0),
-    version_id: Optional[int] = Query(default=None, gt=0),
-    timeline_start: str = Query(default="00:00:00:00", max_length=12),
-    drop_frame: bool = False,
-    timeline_origin: Literal["manual", "source"] = "manual",
-    media_manifest: bool = False,
+    project_id: int, principal: Auth, options: Annotated[ReviewExportOptions, Query()],
 ) -> Response:
+    return _review_export_response(project_id, principal, options)
+
+
+@app.post("/api/projects/{project_id}/review-export/selection")
+def export_review_selection(
+    project_id: int, principal: Auth, options: Annotated[ReviewExportOptions, Query()],
+    comment_ids: Annotated[list[Annotated[int, Field(strict=True, gt=0)]], Body(min_length=1, max_length=10000)],
+) -> Response:
+    # Keep the free-text search in the browser. IDs can only narrow an authorized export.
+    if not options.asset_id or not options.version_id:
+        raise HTTPException(400, "请指定要导出的素材和版本")
+    return _review_export_response(project_id, principal, options, comment_ids)
+
+
+def _review_export_response(
+    project_id: int, principal: Auth, options: ReviewExportOptions, comment_ids: list[int] | None = None,
+) -> Response:
+    format, scope, status = options.format, options.scope, options.status
+    asset_id, version_id = options.asset_id, options.version_id
     project, _ = _project_context(project_id, principal)
-    if media_manifest and format not in {"premiere", "fcpxml"}:
+    if options.media_manifest and format not in {"premiere", "fcpxml"}:
         raise HTTPException(400, "仅剪辑 XML 支持原片匹配")
     clauses = ["a.project_id = ?", "rc.parent_id IS NULL"]
     params: list[Any] = [project_id]
@@ -4527,8 +4557,12 @@ def export_project_review(
     if status != "all":
         clauses.append("rc.resolved = ?")
         params.append(int(status == "resolved"))
+    if comment_ids is not None:
+        clauses.append("rc.id IN (SELECT value FROM json_each(?))")
+        clauses.append("EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = ? AND v.asset_id = a.id AND v.archived_at IS NULL)")
+        params.extend((json.dumps(comment_ids), version_id))
     order = {"time": "a.id, rc.time_start, rc.id", "oldest": "rc.created_at, rc.id",
-             "newest": "rc.created_at DESC, rc.id DESC"}[sort]
+             "newest": "rc.created_at DESC, rc.id DESC"}[options.sort]
     rows = state.database.fetchall(
         f"""SELECT a.id AS asset_id, a.title, av.file_name, av.version_number, av.kind, av.id AS version_id,
            f.id AS source_file_id, av.size AS source_bytes,
@@ -4564,6 +4598,8 @@ def export_project_review(
            WHERE {" AND ".join(clauses)} ORDER BY {order} LIMIT 10001""",
         params,
     )
+    if comment_ids is not None and len(rows) != len(comment_ids):
+        raise HTTPException(409, "筛选的意见或状态已变化，请重新打开素材核对后导出")
     if len(rows) > 10000:
         raise HTTPException(status_code=400, detail="单次导出最多支持 10,000 条意见，请缩小导出范围")
     if format == "print":
@@ -4576,11 +4612,11 @@ def export_project_review(
     safe_name = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(project["name"])).strip("-") or "project"
     if format in {"premiere", "edl", "fcpxml"}:
         try:
-            source_timeline = timeline_origin == "source"
+            source_timeline = options.timeline_origin == "source"
             _fill_review_media_metadata(rows, format, source_timeline)
             data, filename, mime = export_review_markers(
-                rows, format, timeline_start, drop_frame, source_timeline=source_timeline,
-                media_manifest=media_manifest,
+                rows, format, options.timeline_start, options.drop_frame, source_timeline=source_timeline,
+                media_manifest=options.media_manifest,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -4896,18 +4932,29 @@ async def _share_request(request: Request, model):
 @app.get("/api/shares/{share_id}/ratings")
 def get_share_ratings(share_id: int, principal: Auth, minimum: int = Query(0, ge=0, le=5),
                       maximum: int = Query(5, ge=0, le=5), offset: int = Query(0, ge=0),
-                      limit: int = Query(20, ge=1, le=100), export: bool = False):
+                      limit: int = Query(20, ge=1, le=100), export: bool = False,
+                      group_by: Literal["vote", "asset"] = "vote",
+                      minimum_votes: int = Query(1, ge=1, le=50000),
+                      minimum_average: float = Query(0, ge=0, le=5),
+                      asset_id: int | None = Query(None, gt=0)):
     share = _managed_share(share_id, principal, require_active=False)
     if minimum > maximum:
         raise HTTPException(422, "最低评级不能高于最高评级")
+    by_asset = group_by == "asset"
+    if by_asset and (minimum or maximum != 5 or asset_id is not None):
+        raise HTTPException(422, "素材汇总按全部有效票计算，请改用最低均分和票数筛选")
+    if not by_asset and (minimum_average or minimum_votes != 1):
+        raise HTTPException(422, "最低均分和票数仅适用于素材汇总")
     result = state.workspaces.share_ratings(share["project_id"], share_id, minimum, maximum,
-                                           50000 if export else limit, 0 if export else offset)
+                                           50000 if export else limit, 0 if export else offset,
+                                           by_asset=by_asset, minimum_votes=minimum_votes,
+                                           minimum_average=minimum_average, asset_id=asset_id)
     if not export:
         return result
     if result["total"] > len(result["items"]):
-        raise HTTPException(413, "选片超过五万条，请按评级分别导出")
+        raise HTTPException(413, "选片超过五万条，请缩小筛选范围后导出")
     from app.services.review_reports import selection_workbook
-    return Response(selection_workbook(share["name"], result["items"]),
+    return Response(selection_workbook(share["name"], result["items"], by_asset=by_asset),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="selection-{share_id}.xlsx"',
                              "Cache-Control": "no-store"})
@@ -5364,6 +5411,7 @@ async def public_share(token: str, payload: PublicShareAccess, request: Request,
             "layout": share["options"].get("layout", "list"),
             "editable_fields": share["options"].get("editable_fields", []),
             "permission_revision": share["options"].get("permission_revision", "initial"),
+            "watermark_revision": share["options"].get("watermark_revision", "initial"),
             "watermark_logo": share["options"].get("watermark_logo", False),
             "watermark_position": share["options"].get("watermark_position", "auto"),
             "watermark_scale": share["options"].get("watermark_scale", 55),
@@ -6856,17 +6904,53 @@ def _album_criteria(filters, principal, kind):
     return media
 
 
-@app.post("/api/smart-albums", status_code=201)
-def create_smart_album(payload: SmartAlbumCreate, principal: Auth) -> dict[str, Any]:
+def _validate_album(payload: SmartAlbumCreate, principal: Auth) -> None:
+    if not payload.name.strip():
+        raise HTTPException(400, "请输入相册名称")
     if payload.kind not in INDEX_KINDS:
         raise HTTPException(status_code=400, detail="不支持的文件类型")
-    if not payload.query.strip():
-        raise HTTPException(status_code=400, detail="智能相册需要保存一个搜索条件")
-    _search_project(payload.filters.get("project_id"), principal)
-    _minimum_match(payload.filters.get("min_score", 0))
-    _album_criteria(payload.filters, principal, payload.kind)
-    if payload.filters.get("scene") and payload.kind not in ("", "image", "video", "document"):
+    filters = payload.filters
+    for key in ("scene", "favorite"):
+        if key in filters and type(filters[key]) is not bool:
+            raise HTTPException(400, "请检查画面检索和收藏条件")
+    for key in ("tag", "date_from", "date_to"):
+        if key in filters and not isinstance(filters[key], str):
+            raise HTTPException(400, "请检查标签和日期条件")
+    if "tag" in filters:
+        filters["tag"] = filters["tag"].strip()
+    for key in ("date_from", "date_to"):
+        if filters.get(key):
+            try:
+                filters[key] = datetime.strptime(filters[key], "%Y-%m-%d").date().isoformat()
+            except ValueError:
+                raise HTTPException(400, "请检查日期条件") from None
+    if filters.get("date_from") and filters.get("date_to") and filters["date_from"] > filters["date_to"]:
+        raise HTTPException(400, "开始日期不能晚于结束日期")
+    for key in ("project_id", "library_id", "person_id", "place_id", "event_id"):
+        value = filters.get(key)
+        if value is not None and (type(value) is not int or not 0 < value < 2**63):
+            raise HTTPException(400, "请检查筛选范围")
+    _search_project(filters.get("project_id"), principal)
+    if filters.get("library_id") is not None:
+        _visible_library(filters["library_id"], principal)
+    _minimum_match(filters.get("min_score", 0))
+    media = _album_criteria(filters, principal, payload.kind)
+    if filters.get("scene") and payload.kind not in ("", "image", "video", "document"):
         raise HTTPException(400, "画面检索仅支持图片、视频和文档")
+    if not payload.query.strip() and not filters.get("source_id"):
+        if filters.get("scene"):
+            raise HTTPException(400, "请输入画面描述")
+        clauses: list[str] = []
+        media.apply(clauses, [])
+        if not (clauses or payload.kind or any(filters.get(k) for k in (
+                "project_id", "library_id", "person_id", "place_id", "event_id",
+                "favorite", "tag", "date_from", "date_to"))):
+            raise HTTPException(400, "请设置至少一个筛选条件或输入关键词")
+
+
+@app.post("/api/smart-albums", status_code=201)
+def create_smart_album(payload: SmartAlbumCreate, principal: Auth) -> dict[str, Any]:
+    _validate_album(payload, principal)
     return state.database.create_smart_album(
         _personal_user_id(principal),
         payload.name,
@@ -6876,17 +6960,32 @@ def create_smart_album(payload: SmartAlbumCreate, principal: Auth) -> dict[str, 
     )
 
 
+@app.put("/api/smart-albums/{album_id}")
+def update_smart_album(album_id: int, payload: SmartAlbumUpdate, principal: Auth) -> dict[str, Any]:
+    user_id = _personal_user_id(principal)
+    if not state.database.get_smart_album(album_id, user_id):
+        raise HTTPException(404, "智能相册不存在")
+    _validate_album(payload, principal)
+    result = state.database.update_smart_album(album_id, user_id, payload.expected_updated_at,
+                                               payload.name, payload.query, payload.kind, payload.filters)
+    if not result:
+        raise HTTPException(409, "相册已经修改或删除，请重新打开，或另存为新相册")
+    return result
+
+
 @app.get("/api/smart-albums/{album_id}/items")
 def smart_album_items(
     album_id: int,
     principal: Auth,
     limit: int = Query(default=40, ge=1, le=100),
-    offset: int = Query(default=0, ge=0, le=1000),
+    offset: int = Query(default=0, ge=0, le=2**31-1),
 ) -> dict[str, Any]:
     album = state.database.get_smart_album(album_id, _personal_user_id(principal))
     if not album:
         raise HTTPException(status_code=404, detail="智能相册不存在")
     filters = album.get("filters") or {}
+    if offset > 1000 and (filters.get("source_id") or album["query"].strip() or filters.get("scene")):
+        raise HTTPException(422, "检索结果过多，请缩小范围")
     common = dict(
         principal=principal, kind=str(album["kind"]), media=_album_criteria(filters, principal, album["kind"]),
         limit=limit, offset=offset, library_id=filters.get("library_id"), project_id=filters.get("project_id"),
@@ -7032,9 +7131,10 @@ def ticketed_media(ticket: str) -> FileResponse:
     )
 
 
-def _cached_thumbnail(row: dict, size: int, *, kind: str | None = None) -> Path:
+def _cached_thumbnail(row: dict, size: int, *, kind: str | None = None, compact: bool = False,
+                      box: tuple[int, int] | None = None) -> Path:
     from app.services.thumbnails import cached
-    return cached(settings, row, size, kind or row["kind"], create_thumbnail)
+    return cached(settings, row, size, kind or row["kind"], create_thumbnail, compact=compact, box=box)
 
 
 @app.get("/api/asset-versions/{version_id}/pages")
@@ -7077,14 +7177,17 @@ def _document_info(row):
 
 @app.get("/api/files/{file_id}/thumbnail")
 def file_thumbnail(file_id: int, principal: Auth, page: int | None = Query(None, ge=1, le=PAGE_LIMIT),
-                   large: bool = False) -> FileResponse:
+                   large: bool = False, compact: bool = False,
+                   card_width: Annotated[int, Query(ge=0, le=512)] = 0,
+                   card_height: Annotated[int, Query(ge=0, le=512)] = 0) -> FileResponse:
     row = _visible_file(file_id, principal)
     if not Path(row["path"]).is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
     try:
         kind = "image" if Path(row["path"]).suffix.lower() in DESIGN_EXTENSIONS else row["kind"]
         destination = (page_thumbnail(settings, row, page, large=large) if page is not None else
-                       _cached_thumbnail(row, settings.thumbnail_size, kind=kind))
+                       _cached_thumbnail(row, settings.thumbnail_size, kind=kind, compact=compact and not large,
+                                         box=(card_width, card_height) if card_width and card_height else None))
     except Exception as exc:
         raise HTTPException(status_code=415, detail=f"无法生成缩略图：{exc}") from exc
     return FileResponse(destination, media_type="image/jpeg")
@@ -7252,13 +7355,42 @@ def _natural_date_filter(query: str, now: Optional[datetime] = None) -> tuple[st
     return start.isoformat(), end.isoformat(), cleaned or query.strip()
 
 
+def _filtered_files(principal, kind, scope, libraries, limit, offset):
+    """Browse a saved rule without inventing an FTS query or invoking a model."""
+    if not scope and not kind:
+        raise HTTPException(400, "请设置筛选条件或输入关键词")
+    if kind not in INDEX_KINDS:
+        raise HTTPException(400, "不支持的文件类型")
+    criteria = ["l.enabled=1", "f.status <> 'missing'",
+                "f.id NOT IN (SELECT file_id FROM excluded_project_files)"]
+    params = []
+    if scope:
+        criteria.append(f"({scope[0]})")
+        params.extend(scope[1])
+    if libraries is not None:
+        criteria.append(f"f.library_id IN ({','.join('?' for _ in libraries)})" if libraries else "0")
+        params.extend(libraries)
+    if kind:
+        criteria.append("f.kind=?")
+        params.append(kind)
+    sql = "FROM files f JOIN libraries l ON l.id=f.library_id WHERE " + " AND ".join(criteria)
+    count = state.database.fetchone("SELECT COUNT(*) AS n " + sql, params)["n"]
+    items = state.database.fetchall(
+        "SELECT f.id,f.library_id,f.name,f.relative_path,f.extension,f.kind,f.mime_type,f.size,f.mtime_ns,"
+        "f.width,f.height,f.captured_at,f.duration,f.ai_caption " + sql +
+        " ORDER BY f.mtime_ns DESC,f.id DESC LIMIT ? OFFSET ?", [*params, limit, offset])
+    _personalize_files(items, principal)
+    return {"results": items, "total": count, "offset": offset, "has_more": offset + len(items) < count,
+            "mode": "filters", "semantic": False, "precise": False, "multimodal": False}
+
+
 @app.get("/api/search")
 def search(
     principal: Auth,
-    q: str = Query(min_length=1, max_length=1000),
+    q: str = Query(max_length=1000),
     kind: str = "",
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0, le=1000),
+    offset: int = Query(default=0, ge=0, le=2**31-1),
     precise: bool = True,
     semantic: bool = True,
     media_first: bool = False,
@@ -7276,6 +7408,8 @@ def search(
     media: Annotated[SearchMediaCriteria, Depends()] = None,
 ) -> dict[str, Any]:
     effective_query = q.strip()
+    if offset > 1000 and (effective_query or scene):
+        raise HTTPException(422, "检索结果过多，请缩小范围")
     inferred_from = inferred_to = ""
     if not date_from and not date_to:
         inferred_from, inferred_to, effective_query = _natural_date_filter(effective_query)
@@ -7285,6 +7419,8 @@ def search(
         library_scope_downstream=True, project_id=project_id, media=media,
     )
     libraries = _library_ids(principal)
+    if not scene and not q.strip():
+        return _filtered_files(principal, kind, filter_sql, libraries, limit, offset)
     if scene:
         if kind not in ("", "image", "video", "document") or not effective_query:
             raise HTTPException(400, "请输入画面描述，并选择图片、视频或文档")

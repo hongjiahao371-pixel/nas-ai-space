@@ -127,11 +127,83 @@ def check(browser, base, token, pid, hidden):
     print("PASS album 40+3, search 20+20+3, scope, model disabled, restore, exclusion", browser.browser_type.name)
 
 
+def check_filters(browser, base, token, pid, output):
+    errors = []
+    page = browser.new_page(viewport={"width": 1360, "height": 900})
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    get = page.locator
+    page.goto(base + "/assets/styles.css")
+    page.evaluate("""t => {localStorage.setItem('nasAiToken',t);
+        localStorage.setItem('nasAiOnboardingDismissed','1')}""", token)
+    page.goto(base + "/#search")
+    name = "图片规则 " + browser.browser_type.name
+    get('#kindFilters [data-kind="image"]').click()
+    cards = get("#searchResults [data-file]")
+    expect(cards).to_have_count(20)
+    expect(get("#searchSummary")).to_contain_text("共 43 个文件")
+    expect(get("#mainSearchInput")).to_have_value("")
+    get("#searchCriteria summary").click()
+    ext = get('#searchCriteria [data-media-field="file_extensions"]')
+    ext.fill("jpg")
+    ext.press("Tab")
+    get("#saveSmartAlbum").click()
+    get("#dialogInput").fill(name)
+    get("#dialogConfirm").click()
+    expect(get("#toast")).to_contain_text("智能相册已保存")
+    page.goto(base + "/#albums")
+    album = get("#smartAlbumList [data-smart-album]").filter(has_text=name)
+    album_id = album.get_attribute("data-smart-album")
+    album.click()
+    hits = get("#smartAlbumDetail [data-file]")
+    expect(hits).to_have_count(40)
+    get("[data-album-more]").click()
+    expect(hits).to_have_count(43)
+    get("[data-refresh-album]").click()
+    expect(hits).to_have_count(40)
+    get("[data-use-smart-album]").click()
+    expect(ext).to_have_value("jpg")
+    expect(get("#editingAlbumName")).to_contain_text(name)
+    get("#visualProjectFilter").select_option(str(pid))
+    expect(cards).to_have_count(2)
+    if output:
+        page.screenshot(path=output / f"{browser.browser_type.name}-edit.png", animations="disabled")
+    get("#updateSmartAlbum").click()
+    get("#dialogInput").fill(name + " 修改")
+    get("#dialogConfirm").click()
+    expect(get("#editingAlbumName")).to_contain_text("修改")
+    get("#saveSmartAlbum").click()
+    get("#dialogInput").fill(name + " 副本")
+    get("#dialogConfirm").click()
+    expect(get("#toast")).to_contain_text("智能相册已保存")
+    expect(get("#editingAlbumName")).to_contain_text("修改")
+    get("#cancelSmartAlbum").click()
+    expect(get("#editingAlbumName")).to_be_hidden()
+    page.goto(base + "/#albums")
+    updated = get(f'#smartAlbumList [data-smart-album="{album_id}"]')
+    clone = get("#smartAlbumList [data-smart-album]").filter(has_text=name + " 副本")
+    expect(clone).to_have_count(1)
+    assert clone.get_attribute("data-smart-album") != album_id
+    expect(updated).to_contain_text(name + " 修改")
+    updated.click()
+    expect(hits).to_have_count(2)
+    page.set_viewport_size({"width": 390, "height": 850})
+    expect(get("[data-refresh-album]")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    if output:
+        page.screenshot(path=output / f"{browser.browser_type.name}-mobile.png", full_page=True, animations="disabled")
+    assert not errors, errors
+    page.close()
+    print("PASS filter-only search, album refresh, edit in place, scope and mobile", browser.browser_type.name)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", required=True)
     parser.add_argument("--firefox", action="store_true")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.output:
+        args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder, private_app(Path(folder).resolve()) as (client, base, lib):
         seeded = seed(client, lib)
         with sync_playwright() as pw:
@@ -139,5 +211,6 @@ if __name__ == "__main__":
                 browser = engine.launch(**({"executable_path": args.chromium} if engine == pw.chromium else {}))
                 try:
                     check(browser, base, *seeded)
+                    check_filters(browser, base, *seeded[:2], args.output)
                 finally:
                     browser.close()

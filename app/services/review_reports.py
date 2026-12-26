@@ -44,21 +44,29 @@ def review_prompt(project_name: str, rows: list[dict[str, Any]]) -> str:
     )
 
 
-def selection_workbook(name: str, rows: list[dict]) -> bytes:
+def selection_workbook(name: str, rows: list[dict], *, by_asset: bool = False) -> bytes:
     from xlsxwriter import Workbook
 
     output = io.BytesIO()
     with Workbook(output, {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False}) as book:
-        sheet = book.add_worksheet("客户选片")
+        sheet = book.add_worksheet("选片汇总" if by_asset else "客户选片")
         header = book.add_format({"bold": True, "bg_color": "#18304A", "font_color": "#FFFFFF"})
-        sheet.write_row(0, 0, ["分享名称", "素材编号", "素材名称", "链接评级", "项目当前评级", "提交时间（UTC）", "选片人", "筛选内有效票", "筛选内均分"], header)
+        if by_asset:
+            columns = ["分享名称", "素材编号", "素材名称", "均分", "有效票数", "5 星", "4 星", "3 星", "2 星",
+                       "1 星", "项目当前评级", "最新有效评分时间（UTC）"]
+            fields = ["average", "votes", "stars5", "stars4", "stars3", "stars2", "stars1", "project_rating", "updated_at"]
+            widths = (24, 14, 42, 12, 14, 9, 9, 9, 9, 9, 18, 30)
+        else:
+            columns = ["分享名称", "素材编号", "素材名称", "链接评级", "项目当前评级", "提交时间（UTC）", "选片人", "筛选内有效票", "筛选内均分"]
+            fields = ["rating", "project_rating", "updated_at", "voter", "votes", "average"]
+            widths = (24, 14, 42, 14, 18, 30, 24, 16, 16)
+        sheet.write_row(0, 0, columns, header)
         for i, row in enumerate(rows, 1):
-            sheet.write_row(i, 0, [name, row["id"], row["title"], row["rating"], row["project_rating"], row["updated_at"],
-                                   row["voter"], row["votes"], row["average"]])
-        for i, width in enumerate((24, 14, 42, 14, 18, 30, 24, 16, 16)):
+            sheet.write_row(i, 0, [name, row["id"], row["title"], *(row[field] for field in fields)])
+        for i, width in enumerate(widths):
             sheet.set_column(i, i, width)
         sheet.freeze_panes(1, 0)
-        sheet.autofilter(0, 0, len(rows), 8)
+        sheet.autofilter(0, 0, len(rows), len(columns)-1)
     return output.getvalue()
 
 

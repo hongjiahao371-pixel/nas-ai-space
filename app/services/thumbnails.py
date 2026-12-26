@@ -61,10 +61,20 @@ def target_for(settings, source, stat, edge, kind):
 
 
 def reduce_image(image, destination, edge):
-    # Ask libjpeg to discard unneeded high-frequency data before decoding large originals.
     if image.format == "JPEG" and image.mode in {"L", "RGB"}:
-        image.draft(image.mode, (edge, edge))
-    if image.format == "PNG" and image.mode in {"L", "RGB", "RGBA"}:
+        # JPEG draft chooses a power of two from the *shorter* ratio. A square
+        # request wastes full-resolution decoding on panoramas and verticals.
+        width, height = image.size
+        longest = max(width, height)
+        if longest > edge:
+            final = (max(1, round(width * edge / longest)), max(1, round(height * edge / longest)))
+            draft = image.draft(image.mode, (edge, 1) if width >= height else (1, edge))
+            # Draft rounds the decoded dimensions up to whole pixels. Use the
+            # unrounded source box so odd sizes keep the original aspect ratio.
+            if image.size != final:
+                image = image.resize(final, Image.Resampling.BILINEAR, box=draft[1] if draft else None,
+                                     reducing_gap=1.0)
+    elif image.format == "PNG" and image.mode in {"L", "RGB", "RGBA"}:
         # Let Pillow choose the final size from the original aspect ratio before
         # integer reduction. Preserve real transparency during resampling.
         if (max(image.size) >= edge * 2 and image.mode == "RGBA"
@@ -73,7 +83,8 @@ def reduce_image(image, destination, edge):
         image.thumbnail((edge, edge), Image.Resampling.BILINEAR, reducing_gap=1.0)
     else:
         image.thumbnail((edge, edge), Image.Resampling.BILINEAR)
-    image = ImageOps.exif_transpose(image)
+    if image.getexif().get(274, 1) != 1:
+        image = ImageOps.exif_transpose(image)
     if image.mode not in {"RGB", "L"}:
         image = image.convert("RGB")
     image.save(destination, "JPEG", quality=82)
@@ -93,11 +104,41 @@ def _publish(source, stat, target, render):
         staged.replace(target)
 
 
-def cached(settings, row, edge, kind, renderer):
+@lru_cache(maxsize=2048)
+def _jpeg_dimensions(source, identity):
+    # During discovery the DB may not have image dimensions yet. Read the
+    # header only, keyed by source revision, before choosing a cache tier.
+    with Image.open(source) as image:
+        if image.getexif().get(274) in (5, 6, 7, 8):
+            return image.height, image.width
+        return image.size
+
+
+def _card_fits(source, stat, box):
+    if not box:
+        return True
+    try:
+        width, height = _jpeg_dimensions(source, (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    except (OSError, ValueError):
+        return False  # Let the regular renderer try its alternative decoders.
+    return max(width, height) * max(box[0] / width, box[1] / height) <= 512
+
+
+def cached(settings, row, edge, kind, renderer, *, compact=False, box=None):
     try:
         source = Path(row["path"])
         stat = source.stat()
         target = target_for(settings, source, stat, edge, kind)
+        if _usable(target):
+            with _guard:
+                _counters["hits"] += 1
+            return target
+        # A full preview (including index prefill) is always a usable card.
+        # Keep just one extra tier; never hand a smaller card to the viewer.
+        if (compact and edge > 512 and kind == "image" and source.suffix.lower() in {".jpg", ".jpeg"}
+                and _card_fits(source, stat, box)):
+            edge = 512
+            target = target_for(settings, source, stat, edge, kind)
         with _lock(target):
             if _usable(target):
                 with _guard:

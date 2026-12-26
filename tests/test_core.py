@@ -4051,6 +4051,51 @@ class APITests(unittest.TestCase):
                         self.assertEqual(len(xml.findall("./sequence/media/audio/track/clipitem")), channels)
                 self.assertEqual(state.database.get_file(file["id"])["metadata_json"], snapshot)
 
+    def test_review_selection_is_bounded_by_access_version_and_filters(self) -> None:
+        project_id = state.workspaces.create_project("按意见导出", "", "#7c8cff", None)["id"]
+        uploaded = self.client.post("/api/uploads", content=b"sample", headers={"X-Filename": "selection.txt"})
+        file = uploaded.json()["file"]
+        asset = state.workspaces.create_asset(project_id, file, None, "审阅素材", None)
+        version = asset["cover_version_id"]
+        older = state.workspaces.add_version(asset["id"], file, "其他版本", "", None)["id"]
+        endpoint = f"/api/assets/{asset['id']}/comments"
+
+        def post(text, **values):
+            response = self.client.post(endpoint, json={"body": text, "visibility": "external", **values})
+            self.assertEqual(response.status_code, 201, response.text)
+            return response.json()["id"]
+
+        first = post("第一处", version_id=version)
+        second = post("第二处", version_id=version)
+        reply = post("客户补充", version_id=version, parent_id=first)
+        shared = post("通用意见")
+        internal = post("团队沟通", version_id=version, visibility="team")
+        other = post("另一版", version_id=older)
+        path = f"/api/projects/{project_id}/review-export/selection"
+        options = {"format": "print", "scope": "external", "sort": "newest",
+                   "asset_id": asset["id"], "version_id": version}
+
+        def selected(ids, **changes):
+            return self.client.post(path, params=options | changes, json=ids)
+
+        result = selected([first, shared])
+        self.assertEqual(result.status_code, 200, result.text)
+        bodies = [row["body"] for row in result.json()["items"]]
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual(bodies[0], "通用意见")
+        self.assertIn("第一处", bodies[1])
+        self.assertIn("客户补充", bodies[1])
+        for ids in ([first, other], [internal], [reply], [first, first], [999999]):
+            self.assertEqual(selected(ids).status_code, 409)
+        for ids in ([], [0], ["1"], [True], [first] * 10001):
+            self.assertEqual(selected(ids).status_code, 422)
+        self.assertEqual(selected([shared], version_id=999999).status_code, 409)
+        self.assertEqual(selected([second], status="resolved").status_code, 409)
+        self.assertEqual(self.client.post(path, json=[first]).status_code, 400)
+        with patch("app.main.settings", replace(settings, api_token="private-review-token")):
+            self.assertEqual(self.client.post(path, params=options, json=[first],
+                                             headers={"Authorization": "Bearer invalid"}).status_code, 401)
+
     def test_review_reply_visibility_and_filtered_exports(self) -> None:
         project_id = state.workspaces.create_project("评论回复验收", "", "#7c8cff", None)["id"]
         uploaded = self.client.post("/api/uploads", content=b"sample", headers={"X-Filename": "review-thread.txt"})

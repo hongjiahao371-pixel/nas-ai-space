@@ -2697,6 +2697,23 @@ class Database:
         )
         return self.get_smart_album(album_id, user_id) or {}
 
+    def update_smart_album(self, album_id: int, user_id: int, expected: str, name: str,
+                           query: str, kind: str, filters: dict[str, Any]) -> dict[str, Any] | None:
+        # Keep the album identity and creation date. Compare the exact value
+        # read by the editor, including the second-resolution dates in old DBs.
+        with self.transaction() as conn:
+            row = conn.execute(
+                """UPDATE smart_albums SET name=?, query=?, kind=?, filters_json=?, updated_at=?
+                   WHERE id=? AND user_id=? AND updated_at=? RETURNING *""",
+                (name.strip(), query.strip(), kind, json.dumps(filters, ensure_ascii=False),
+                 datetime.now(timezone.utc).isoformat(timespec="microseconds"), album_id, user_id, expected),
+            ).fetchone()
+            if not row:
+                return None
+            album = dict(row)
+            album["filters"] = json.loads(album.pop("filters_json"))
+            return album
+
     def get_smart_album(self, album_id: int, user_id: int) -> dict[str, Any] | None:
         row = self.fetchone("SELECT * FROM smart_albums WHERE id = ? AND user_id = ?", (album_id, user_id))
         if row:

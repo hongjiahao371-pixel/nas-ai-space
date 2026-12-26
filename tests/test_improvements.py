@@ -461,6 +461,45 @@ class ApiImprovementsTests(unittest.TestCase):
    self.assertEqual(queries.call_count,2)
    self.assertTrue(all(not r["favorite"] and not r["tags"] for r in items))
 
+ def test_filter_only_album_edit_and_private_scope(self):
+  auth=self.client.post('/api/auth/bootstrap',json={'username':'albumowner','password':'TestAlbums2026++','display_name':'制片'})
+  headers={'Authorization':'Bearer '+auth.json()['token']}
+  url='/api/smart-albums'
+  def send(method,path,**kwargs):
+   return self.client.request(method,path,headers=headers,**kwargs)
+  for body in [{'name':'空条件'}, {'name':'   ','kind':'image'}, {'name':'画面','filters':{'scene':True}},
+               {'name':'标签','filters':{'tag':1}}, {'name':'空标签','filters':{'tag':'  '}},
+               {'name':'时间','filters':{'date_to':'2026-02-30'}},
+               {'name':'收藏','filters':{'favorite':'false'}},
+               {'name':'无效','filters':{'library_id':-1}}, {'name':'无效','filters':{'min_short_edge':-1}}]:
+   self.assertEqual(send('POST',url,json=body).status_code,400)
+  body={'name':'相册','query':'','filters':{'file_extensions':'jpg','library_id':self.lib['id']}}
+  first=send('POST',url,json=body).json()
+  record=f"{url}/{first['id']}"
+  with patch.object(self.main.state.search,'search',side_effect=AssertionError('no FTS')):
+   pages=[send('GET',record+'/items',params={'limit':1,'offset':i}).json() for i in (0,1)]
+   self.assertEqual([p['has_more'] for p in pages],[True,False])
+   self.assertEqual({p['results'][0]['id'] for p in pages},{r['id'] for r in self.files})
+   self.assertNotIn('path',pages[0]['results'][0])
+   self.assertEqual(send('GET',record+'/items?offset=1040').json()['results'],[])
+   self.assertEqual(send('GET','/api/search?q=&kind=image&offset=1040').json()['results'],[])
+   self.assertEqual(send('GET','/api/search?q=abc&offset=1040').status_code,422)
+  updated={**body,'name':'仅收藏','filters':{'favorite':True},'expected_updated_at':first['updated_at']}
+  response=send('PUT',record,json=updated)
+  self.assertEqual(response.status_code,200,response.text)
+  self.assertEqual(response.json()['id'],first['id'])
+  self.assertEqual(send('PUT',record,json=updated).status_code,409)
+  self.assertEqual(send('GET',record+'/items').json()['total'],0)
+  self.db.set_favorite(first['user_id'],self.files[0]['id'],True)
+  self.assertEqual(send('GET',record+'/items').json()['total'],1)
+  with patch.object(self.main,'_personal_user_id',return_value=first['user_id']+1):
+   self.assertEqual(send('PUT',record,json=updated).status_code,404)
+   self.assertEqual(send('GET',record+'/items').status_code,404)
+  with patch.object(self.main,'_library_ids',return_value=[]):
+   self.assertEqual(send('GET',record+'/items').json()['total'],0)
+  self.db.execute('UPDATE libraries SET enabled=0 WHERE id=?',(self.lib['id'],))
+  self.assertEqual(send('GET',record+'/items').json()['results'],[])
+
  def test_saved_scene_scope_is_checked_on_every_read(self):
   login=self.client.post('/api/auth/bootstrap',json={'username':'sceneowner','password':'SceneTest2026++','display_name':'制片'})
   headers={'Authorization':'Bearer '+login.json()['token']}

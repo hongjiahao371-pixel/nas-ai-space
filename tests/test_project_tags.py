@@ -63,6 +63,70 @@ class ProjectTagTests(unittest.TestCase):
     def rules(self, folder):
         return json.loads(self.db.fetchone("SELECT filters_json FROM project_smart_folders WHERE id=?", (folder,))["filters_json"])
 
+    def test_select_all_uses_filtered_snapshot_and_rejects_overflow(self):
+        path = f"/api/projects/{self.project}/assets"
+        with self.db.transaction() as connection:
+            connection.executemany(
+                "INSERT INTO assets(project_id, title, created_at, updated_at) VALUES(?, ?, '', '')",
+                [(self.project, f"take-{i:03}") for i in range(500)] +
+                [(self.project, "excluded"), (self.other, "take-outsider")],
+            )
+        response = self.client.get(path, params={"selection_only": True})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("500", response.json()["detail"])
+        params = {"selection_only": True, "q": "take", "limit": 1, "offset": 5, "sort": "name"}
+        result = self.client.get(path, params=params).json()
+        ids = [x["id"] for x in self.db.fetchall(
+            "SELECT id FROM assets WHERE project_id=? AND title LIKE 'take-%' ORDER BY title", (self.project,),
+        )]
+        self.assertEqual(result, {"asset_ids": ids, "total": 500})
+        subset = self.client.get(path, params={**params, "asset_id": [ids[0], ids[-1], ids[-1]+1]})
+        self.assertEqual(subset.json(), {"asset_ids": [ids[0], ids[-1]], "total": 2})
+        self.assertEqual(self.client.get(path, params={**params, "asset_id": ids[:101]}).status_code, 422)
+        edit = self.client.patch(path + "/batch", json={"asset_ids": ids, "rating": 5, "assignee_id": self.owner})
+        self.assertEqual(edit.json(), {"selected": 500, "updated": 500})
+        remaining = self.client.get(path, params={"assignee_id": 0}).json()
+        self.assertEqual([x["title"] for x in remaining["items"]], ["excluded"])
+
+    def test_batch_assignment_permissions_and_atomicity(self):
+        path = f"/api/projects/{self.project}/assets"
+        ids = [self.asset("team"), self.asset("team")]
+        changes = {"asset_ids": ids, "assignee_id": self.member, "add_tags": ["done"], "rating": 3}
+        self.assertEqual(self.client.patch(path + "/batch", json=changes).status_code, 409)
+        self.ws.set_member(self.project, self.member, "editor")
+        self.db.execute("UPDATE users SET enabled = 0 WHERE id = ?", (self.member,))
+        self.assertEqual(self.client.patch(path + "/batch", json=changes).status_code, 409)
+        with self.assertRaisesRegex(ValueError, "负责人"):
+            self.ws.update_asset(ids[0], {"assignee_id": self.member}, partial=True)
+        self.db.execute("UPDATE users SET enabled = 1 WHERE id = ?", (self.member,))
+        for aid in ids:
+            self.assertEqual(self.assigned(aid), ["team"])
+            self.assertIsNone(self.ws.asset_detail(aid)["assignee_id"])
+            self.assertEqual(self.ws.asset_detail(aid)["rating"], 0)
+        self.actor.update(user_id=self.member, username="member")
+        self.assertEqual(self.client.patch(path + "/batch", json=changes).json()["updated"], 2)
+        self.assertEqual(self.client.patch(path + "/batch", json=changes).json()["updated"], 0)
+        self.ws.set_member(self.project, self.member, "viewer")
+        self.assertEqual(self.client.get(path, params={"selection_only": True}).status_code, 403)
+        self.assertEqual(self.client.patch(path + "/batch", json=changes).status_code, 403)
+        self.assertEqual(self.client.get(path, params={"assignee_id": self.member}).json()["total"], 2)
+
+    def test_smart_selection_keeps_omitted_fields_and_clears_explicit_values(self):
+        path = f"/api/projects/{self.project}/assets"
+        ids = [self.asset("set"), self.asset("set", "ready"), self.asset("set", "ready")]
+        changes = {"asset_ids": ids, "rating": 5, "assignee_id": self.owner, "status": "review"}
+        self.assertEqual(self.client.patch(path + "/batch", json=changes).json()["updated"], 3)
+        self.client.patch(path + "/batch", json={"asset_ids": [ids[-1]], "rating": 3}).raise_for_status()
+        smart = self.folder("Assigned", ["set", "ready"], min_rating=4, assignee_id=self.owner)
+        params = {"selection_only": True, "smart_folder_id": smart}
+        self.assertEqual(self.client.get(path, params=params).json(), {"asset_ids": [ids[1]], "total": 1})
+        clear = {"asset_ids": [ids[1]], "assignee_id": None, "status": "", "rating": 0}
+        self.assertEqual(self.client.patch(path + "/batch", json=clear).json()["updated"], 1)
+        self.assertEqual(self.client.get(path, params=params).json(), {"asset_ids": [], "total": 0})
+        empty = {"selection_only": True, "assignee_id": 0, "status_is_empty": True, "max_rating": 0}
+        self.assertEqual(self.client.get(path, params=empty).json()["asset_ids"], [ids[1]])
+        self.assertEqual(self.ws.asset_detail(ids[-1])["assignee_id"], self.owner)
+
     def page(self, **params):
         response = self.client.get(self.path, params=params)
         self.assertEqual(response.status_code, 200, response.text)

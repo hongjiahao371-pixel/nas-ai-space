@@ -1176,6 +1176,7 @@ class WorkspaceService:
         reviewer_vote: tuple[int, str] | None = None,
         pick: str = "",
         loaded_ids: list[int] | None = None,
+        selection_only: bool = False,
     ) -> dict[str, Any]:
         clauses = ["a.project_id = ?"]
         params: list[Any] = [project_id]
@@ -1271,6 +1272,14 @@ class WorkspaceService:
                         where += " AND a.id NOT IN (SELECT value FROM json_each(?))"
                         params.append(json.dumps(loaded_ids))
             total = connection.execute(f"SELECT COUNT(*) {source} WHERE {where}", params).fetchone()[0]
+            if selection_only:
+                # Take the whole selection in one snapshot. Never act on a truncated page.
+                if total > 500:
+                    raise ValueError("一次最多选择 500 项素材，请缩小筛选范围")
+                ids = [row[0] for row in connection.execute(
+                    f"SELECT a.id {source} WHERE {where} ORDER BY {order_by}", params,
+                )]
+                return {"total": total, "asset_ids": ids}
             rows = [dict(row) for row in connection.execute(
                 f"""SELECT a.*, av.id AS version_id, av.version_number, av.file_id, av.file_name,
                 av.mime_type, av.kind, av.size, {duration_sql} AS duration,
@@ -1354,14 +1363,14 @@ class WorkspaceService:
     def batch_update_assets(
         self, project_id: int, asset_ids: list[int], status: str | None, names: list[str],
         *, rating: int | None = None, remove_tags: list[str] | None = None, move: bool = False,
-        folder_id: int | None = None,
+        folder_id: int | None = None, assign: bool = False, assignee_id: int | None = None,
     ) -> int:
         asset_ids = list(dict.fromkeys(asset_ids))
         tags = normalize_project_tags(names)
         removed = normalize_project_tags(remove_tags or [])
         if rating is not None and not 0 <= rating <= 5:
             raise ValueError("评分必须在 0 到 5 之间")
-        if not move and status is None and rating is None and not tags and not removed:
+        if not move and not assign and status is None and rating is None and not tags and not removed:
             raise ValueError("请填写至少一项素材修改")
         if tags.keys() & removed.keys():
             raise ValueError("同一个标签不能同时添加和移除")
@@ -1370,11 +1379,16 @@ class WorkspaceService:
         updated = 0
         with self.database.transaction() as connection:
             rows = connection.execute(
-                f"SELECT id, status, rating, folder_id FROM assets WHERE project_id = ? AND id IN ({slots})",
+                f"SELECT id, status, rating, folder_id, assignee_id FROM assets WHERE project_id = ? AND id IN ({slots})",
                 [project_id, *asset_ids],
             ).fetchall()
             if len(rows) != len(asset_ids):
                 raise ValueError("部分素材已移除或不属于当前项目，请刷新后重选")
+            if assign and assignee_id is not None and not connection.execute(
+                """SELECT 1 FROM project_members pm JOIN users u ON u.id = pm.user_id
+                   WHERE pm.project_id = ? AND pm.user_id = ? AND u.enabled = 1""", (project_id, assignee_id),
+            ).fetchone():
+                raise ValueError("负责人不是可用的项目成员，请刷新后重选")
             if status and not connection.execute(
                 "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project_id, status),
             ).fetchone():
@@ -1397,10 +1411,12 @@ class WorkspaceService:
                 target = status if status is not None else row["status"]
                 target_folder = folder_id if move else row["folder_id"]
                 target_rating = row["rating"] if rating is None else rating
-                if added or deleted or (target, target_rating, target_folder) != (row["status"], row["rating"], row["folder_id"]):
+                owner = assignee_id if assign else row["assignee_id"]
+                fields = (target, target_rating, target_folder, owner)
+                if added or deleted or fields != (row["status"], row["rating"], row["folder_id"], row["assignee_id"]):
                     connection.execute(
-                        "UPDATE assets SET status = ?, rating = ?, folder_id = ?, updated_at = ? WHERE id = ?",
-                        (target, target_rating, target_folder, now, asset_id),
+                        "UPDATE assets SET status = ?, rating = ?, folder_id = ?, assignee_id = ?, updated_at = ? WHERE id = ?",
+                        (*fields, now, asset_id),
                     )
                     updated += 1
         return updated
@@ -1556,10 +1572,16 @@ class WorkspaceService:
                 "SELECT 1 FROM project_statuses WHERE project_id = ? AND key = ?", (project, allowed["status"]),
             ).fetchone():
                 raise ValueError("素材状态不存在")
-            if allowed.get("assignee_id") is not None and not connection.execute(
-                "SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?", (project, allowed["assignee_id"]),
-            ).fetchone():
-                raise ValueError("负责人不是项目成员")
+            if allowed.get("assignee_id") is not None:
+                member = connection.execute(
+                    """SELECT u.enabled FROM project_members pm JOIN users u ON u.id = pm.user_id
+                       WHERE pm.project_id = ? AND pm.user_id = ?""",
+                    (project, allowed["assignee_id"]),
+                ).fetchone()
+                if not member:
+                    raise ValueError("负责人不是项目成员")
+                if not member["enabled"]:
+                    raise ValueError("负责人账号已停用，请刷新后重选")
             columns = ", ".join(f"{key} = ?" for key in allowed)
             connection.execute(f"UPDATE assets SET {columns}, updated_at = ? WHERE id = ?",
                                (*allowed.values(), utc_now(), asset_id))
@@ -1603,17 +1625,43 @@ class WorkspaceService:
                     (guest_share["id"], asset_id, values["rating"], utc_now()),
                 )
 
-    def share_ratings(self, project_id, share_id, minimum, maximum, limit, offset):
+    def share_ratings(self, project_id, share_id, minimum, maximum, limit, offset, *,
+                      by_asset=False, minimum_votes=1, minimum_average=0, asset_id=None):
         source = """FROM (
             SELECT asset_id,share_id,rating,updated_at,display_name||' · '||substr(reviewer,1,6) voter
                 FROM reviewer_votes WHERE share_id=?
             UNION ALL SELECT asset_id,share_id,rating,updated_at,'旧版共用' FROM share_ratings WHERE share_id=?
             ) r JOIN assets a ON a.id=r.asset_id
             JOIN share_links s ON s.id=r.share_id AND s.project_id=a.project_id
-            WHERE a.project_id=? AND r.share_id=? AND r.rating BETWEEN ? AND ?"""
-        params = (share_id, share_id, project_id, share_id, minimum, maximum)
+            WHERE a.project_id=? AND r.share_id=?"""
+        params = (share_id, share_id, project_id, share_id)
         with self.database.connect() as conn:
             conn.execute("BEGIN")
+            if by_asset:
+                # Apply thresholds after counting every current, non-cleared vote.
+                # Filtering individual votes first would artificially inflate the average.
+                grouped = """SELECT a.id, a.title, a.rating AS project_rating,
+                    max(r.updated_at) AS updated_at, count(*) AS votes, avg(r.rating) AS mean,
+                    sum(r.rating=5) AS stars5, sum(r.rating=4) AS stars4, sum(r.rating=3) AS stars3,
+                    sum(r.rating=2) AS stars2, sum(r.rating=1) AS stars1 """ + source + """
+                    AND r.rating>0 GROUP BY a.id
+                    HAVING count(*)>=? AND avg(r.rating)>=?"""
+                params += (minimum_votes, minimum_average)
+                rows = [dict(row) for row in conn.execute(
+                    "SELECT *, round(mean, 2) AS average, count(*) OVER () AS total FROM (" + grouped +
+                    ") ORDER BY mean DESC, votes DESC, id LIMIT ? OFFSET ?", (*params, limit, offset))]
+                total = rows[0]["total"] if rows else 0
+                if offset and not rows:
+                    total = conn.execute("SELECT count(*) FROM (" + grouped + ")", params).fetchone()[0]
+                for row in rows:
+                    row.pop("total")
+                    row.pop("mean")
+                return {"total": total, "items": rows}
+            source += " AND r.rating BETWEEN ? AND ?"
+            params += (minimum, maximum)
+            if asset_id is not None:
+                source += " AND a.id=?"
+                params += (asset_id,)
             total = conn.execute("SELECT count(*) " + source, params).fetchone()[0]
             rows = conn.execute("""SELECT a.id, a.title, a.rating AS project_rating, r.rating, r.updated_at, r.voter,
                 count(nullif(r.rating,0)) OVER (PARTITION BY a.id) AS votes,

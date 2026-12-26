@@ -61,6 +61,7 @@ class ProjectFileFilters(BaseModel):
     min_size_mib: float | None = Field(default=None, ge=0, le=2**32, allow_inf_nan=False)
     max_size_mib: float | None = Field(default=None, ge=0, le=2**32, allow_inf_nan=False)
     creator_id: int | None = Field(default=None, ge=0)
+    assignee_id: int | None = Field(default=None, ge=0, lt=2**63)
     created_from: date | None = None
     created_to: date | None = None
     updated_from: date | None = None
@@ -122,6 +123,9 @@ class ProjectFileFilters(BaseModel):
         if self.creator_id is not None:
             clauses.append("COALESCE(a.created_by, 0) = ?")
             params.append(self.creator_id)
+        if self.assignee_id is not None:
+            clauses.append("COALESCE(a.assignee_id, 0) = ?")
+            params.append(self.assignee_id)
         for size, operator in ((self.min_size_mib, ">="), (self.max_size_mib, "<=")):
             if size is not None:
                 clauses.append(f"av.size {operator} ?")

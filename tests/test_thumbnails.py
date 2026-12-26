@@ -84,6 +84,51 @@ class ThumbnailTests(TestCase):
         self.get()
         self.render.assert_called_once()
 
+    def test_compact_cards_preserve_full_size_and_reuse_existing_cache(self):
+        def render(compact):
+            return thumbnails.cached(self.settings, self.file, 640, "image", self.render, compact=compact)
+        small = render(True)
+        with Image.open(small) as im:
+            self.assertEqual(im.size, (256, 512))
+        small.write_bytes(small.read_bytes()[:100])
+        self.assertEqual(render(True), small)
+        with Image.open(small) as im:
+            im.verify()
+        full = render(False)
+        self.assertNotEqual(full, small)
+        with Image.open(full) as im:
+            self.assertEqual(im.size, (320, 640))
+        self.assertEqual(render(True), full)
+        self.assertEqual(self.render.call_count, 3)
+        # A configured edge below the card maximum is never enlarged.
+        configured = thumbnails.cached(self.settings, self.file, 320, "image", self.render, compact=True)
+        self.assertEqual(self.get(), configured)
+        self.assertEqual(self.render.call_count, 4)
+
+    def test_card_covers_physical_pixels_even_before_indexing_orientation(self):
+        def render(width, height):
+            return thumbnails.cached(self.settings, self.file, 640, "image", self.render,
+                                     compact=True, box=(width, height))
+        # The 2:1 JPEG becomes 1:2 after EXIF. The card needs 274px across.
+        with Image.open(render(200, 145)) as im:
+            self.assertEqual(im.size, (256, 512))
+        with Image.open(render(274, 145)) as im:
+            self.assertEqual(im.size, (320, 640))
+        self.assertEqual(self.render.call_count, 2)
+
+    def test_odd_jpegs_reduce_by_long_edge_without_distorting_panoramas(self):
+        dest = self.settings.cache_dir / "output.jpg"
+        for w, h, expected in [(4097, 593, (512, 74)), (591, 4097, (74, 512)),
+                               (2173, 1217, (512, 287)), (390, 237, (390, 237))]:
+            Image.new("RGB", (w, h), "orange").save(self.source)
+            with Image.open(self.source) as im:
+                thumbnails.reduce_image(im, dest, 512)
+                if max(w, h) == 4097:
+                    self.assertLessEqual(max(im.size), 513)
+            with Image.open(dest) as out:
+                self.assertEqual(out.size, expected)
+                self.assertGreater(out.getpixel((0, 0))[0], 245)
+
     def test_rebuild_truncated_cache_and_never_publish_partial_output(self):
         path = self.get()
         complete = path.read_bytes()

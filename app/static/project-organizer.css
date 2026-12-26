@@ -73,3 +73,42 @@
   #projectListQuery { flex-basis: 100%; }
   #projectListTools select { flex: 1 1 40%; }
 }
+
+#projectAssets .asset-assignee {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#projectBatchForm:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  scroll-margin-top: 164px;
+}
+#projectBatchForm label:has(input) { grid-column: span 2; }
+#projectBatchForm button.primary { grid-column: 1 / -1; justify-self: end; }
+#selectProjectMatches:enabled { color: var(--accent); }
+#workflowSummary .workflow-row {
+  width: 100%;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+  background: transparent;
+}
+#workflowSummary .workflow-row span { overflow-wrap: anywhere; }
+#workflowSummary .workflow-row:hover { background: var(--hover); color: var(--text); }
+#workflowSummary .workflow-row[aria-pressed="true"],
+#workflowSummary .workflow-row.asset-drop-target { background: var(--accent-soft); color: var(--accent); }
+@media (max-width: 1050px) {
+  #projectBatchForm:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #projectBatchForm label:has(input) { grid-column: span 1; }
+}
+@media (max-width: 560px) {
+  #projectBatchForm button.primary { justify-self: stretch; }
+  #projectBatchForm input, #projectBatchForm select { font-size: 13px; }
+}

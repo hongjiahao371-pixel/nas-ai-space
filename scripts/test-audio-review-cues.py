@@ -26,7 +26,7 @@ from playwright.sync_api import expect, sync_playwright
 
 
 @contextmanager
-def private_app(work, *, extra_env=None):
+def private_app(work, *, extra_env=None, bind_port=0):
     root = Path(__file__).resolve().parents[1]
     lib = work / "library"
     lib.mkdir()
@@ -47,7 +47,8 @@ def private_app(work, *, extra_env=None):
         check=True,
     )
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", bind_port))
         port = sock.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         env = {k: v for k, v in os.environ.items() if not k.startswith("NAS_AI_")}

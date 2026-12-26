@@ -416,6 +416,63 @@ class ExistingShareSettingsTests(unittest.TestCase):
         self.assertEqual(self.db.fetchall("SELECT * FROM share_ratings WHERE share_id=?", (sid,)),[])
         self.assertEqual(self.client.get(other + "/ratings").json()["total"],1)
 
+    def test_selection_summary_groups_full_votes_before_thresholds(self):
+        import zipfile
+        url, _, token = self.link(editable_fields=["rating"])
+        _, _, other_token = self.link(editable_fields=["rating"])
+        a, b = self.asset["id"], self.excluded["id"]
+        self.db.execute("UPDATE assets SET title='=1+2' WHERE id=?", (a,))
+
+        def vote(asset, reviewer, stars, link=token):
+            res = self.client.patch(f"/api/public/shares/{link}/assets/{asset}",
+                                    json={"rating":stars, "reviewer_key":reviewer * 64, "reviewer_name":"姓名"})
+            self.assertEqual(res.status_code, 200, res.text)
+
+        path = url + "/ratings?group_by=asset"
+        self.assertEqual(self.client.get(path).json(), {"total":0, "items":[]})
+        vote(a, "a", 2)
+        vote(a, "a", 5)
+        vote(a, "b", 3)
+        vote(a, "c", 0)
+        vote(a, "d", 1, other_token)
+        vote(b, "", 5)  # Legacy shared vote
+        result = self.client.get(path + "&limit=1").json()
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["items"][0]["id"], b)
+        self.assertEqual(self.client.get(path + "&offset=2").json(), {"total":2, "items":[]})
+        row, = self.client.get(path + "&offset=1").json()["items"]
+        self.assertEqual((row["id"], row["average"], row["votes"], row["stars5"], row["stars3"]), (a,4,2,1,1))
+        self.assertNotIn("voter", row)
+        self.assertNotIn("姓名", str(row))
+        self.assertEqual(self.client.get(path + "&minimum_average=4.5&minimum_votes=2").json()["total"], 0)
+        self.assertEqual(self.client.get(path + "&minimum_average=4&minimum_votes=2").json()["items"], [row])
+        votes = self.client.get(url + f"/ratings?asset_id={a}&minimum=1").json()["items"]
+        self.assertEqual([v["rating"] for v in votes], [5,3])
+        for query in ["&minimum=4", "&asset_id=1", "&minimum_votes=0", "&minimum_average=5.1"]:
+            self.assertEqual(self.client.get(path + query).status_code, 422)
+        exported = self.client.get(path + "&minimum_votes=2&export=true")
+        self.assertEqual(exported.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as book:
+            sheet = book.read("xl/worksheets/sheet1.xml")
+            self.assertEqual(sheet.count(b"<row "), 2)
+            self.assertNotIn(b"<f>", sheet)
+            self.assertIn(b"=1+2", book.read("xl/sharedStrings.xml"))
+            self.assertNotIn("姓名", book.read("xl/sharedStrings.xml").decode())
+        vote(a, "a", 0)
+        vote(a, "b", 0)
+        self.assertEqual(self.client.get(path).json()["total"], 1)
+        # The average is displayed with the same rounding in both views, but
+        # the threshold applies to the actual mean (25 / 8), not its display.
+        for reviewer, rating in zip("1234567", [3, 3, 3, 3, 3, 3, 2]):
+            vote(b, reviewer, rating)
+        detail = self.client.get(url + f"/ratings?asset_id={b}&minimum=1").json()["items"][0]
+        self.assertEqual(self.client.get(path).json()["items"][0]["average"], detail["average"])
+        self.assertEqual(self.client.get(path + "&minimum_average=3.13").json()["total"], 0)
+        self.actor.update(role="member", user_id=self.member)
+        self.ws.set_member(self.project, self.member, "editor")
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.get(path + "&export=true").status_code, 403)
+
     def test_rating_range_sort_and_smart_scope(self):
         root = f"/api/projects/{self.project}"
         self.db.execute("UPDATE assets SET rating=4 WHERE id=?", (self.asset["id"],))
