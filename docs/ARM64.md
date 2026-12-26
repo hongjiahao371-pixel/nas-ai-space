@@ -1,6 +1,6 @@
 # ARM64 离线部署
 
-v1.24.0 提供支持 amd64、arm64 的公共应用和媒体镜像。这里的轻量配置使用独立 Compose 项目、数据库和管理命令，适合 8 GB ARM NAS。请与通用安装分开目录及端口。启用该配置后，健康接口另外返回 `edition=arm-1`。仅更新通用版镜像不会更改驱动映射和模型服务。
+v1.24.1 提供支持 amd64、arm64 的公共应用和媒体镜像。这里的轻量配置使用独立 Compose 项目、数据库和管理命令，适合 8 GB ARM NAS。请与通用安装分开目录及端口。启用该配置后，健康接口另外返回 `edition=arm-1`。仅更新通用版镜像不会更改驱动映射和模型服务。
 
 ## 硬件与资源
 
@@ -19,9 +19,9 @@ v1.24.0 提供支持 amd64、arm64 的公共应用和媒体镜像。这里的轻
 3. 使用 Docker 拉取应用、媒体和向量库镜像。另按下方命令构建语音服务，或用 `NAS_AI_ARM_SPEECH_IMAGE` 指向已核验、提供 faster-whisper、Flask 和 Waitress 的本机镜像。公开媒体镜像已包含按需模型网关。
 
 ```bash
-docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0
+docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.1
 docker build -f Dockerfile.arm-speech -t nas-ai-space:arm-speech .
-docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0-media
+docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.1-media
 docker pull qdrant/qdrant:v1.18.2-unprivileged
 ```
 

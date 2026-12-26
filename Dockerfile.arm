@@ -3,4 +3,4 @@ ARG NAS_AI_ARM_BASE=ghcr.io/hongjiahao371-pixel/nas-ai-space@sha256:0efdbe95e84a
 FROM ${NAS_AI_ARM_BASE}
 COPY app /app/app
 COPY integrations/browser-clipper /app/integrations/browser-clipper
-LABEL org.opencontainers.image.version="1.24.0"
+LABEL org.opencontainers.image.version="1.24.1"

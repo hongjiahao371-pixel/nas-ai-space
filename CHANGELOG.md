@@ -3,6 +3,10 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.24.1] - 2026-12-26
+
+- Give FFmpeg host-side NV12 frames for Intel Quick Sync filters. Use the low-power H.264 bitrate mode supported by the Intel media driver, with classic QSV and software fallback.
+
 ## [1.24.0] - 2026-12-26
 
 - Publish a shared amd64 and arm64 application with Intel media drivers on amd64 and an optional low-memory ARM deployment.

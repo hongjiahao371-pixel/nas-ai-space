@@ -33,7 +33,7 @@ x-common: &common
 services:
   app:
     <<: *locked
-    image: ${NAS_AI_ARM_APP_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0}
+    image: ${NAS_AI_ARM_APP_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.1}
     ports:
       - "${NAS_AI_BIND:-127.0.0.1}:${NAS_AI_PORT:-8766}:8000"
     depends_on:
@@ -71,7 +71,7 @@ services:
 
   indexer:
     <<: *locked
-    image: ${NAS_AI_ARM_APP_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0}
+    image: ${NAS_AI_ARM_APP_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.1}
     command: ["python", "-m", "app.services.multimodal_worker"]
     depends_on:
       app: {condition: service_healthy}
@@ -92,7 +92,7 @@ services:
 
   models:
     <<: *locked
-    image: ${NAS_AI_ARM_MEDIA_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0-media}
+    image: ${NAS_AI_ARM_MEDIA_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.1-media}
     entrypoint: ["python3", "-Bu", "/opt/arm_model_gateway.py"]
     environment:
       HOME: /tmp

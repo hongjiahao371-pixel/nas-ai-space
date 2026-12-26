@@ -380,7 +380,9 @@ def ffmpeg_input_args() -> list[str]:
     if backend == "cuda":
         return ["-hwaccel", "cuda"]
     if backend == "qsv":
-        return ["-hwaccel", "qsv"]
+        # Our scaling and thumbnail filters operate on host frames. Some FFmpeg
+        # builds otherwise keep opaque QSV surfaces through the filter graph.
+        return ["-hwaccel", "qsv", "-hwaccel_output_format", "nv12"]
     if backend == "vaapi":
         device = next((path for path in detect_hardware().dri_devices if "renderD" in path), "")
         return ["-hwaccel", "vaapi", "-vaapi_device", device] if device else []

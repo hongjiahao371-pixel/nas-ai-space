@@ -178,13 +178,14 @@ def _run(command: list[str], timeout: int = 7200) -> None:
 
 def _encode_h264(inputs: list[str], destination: Path, profile: str, rate: str, audio: str,
                  codec: list[str], *, allow_mpp: bool = True) -> None:
+    pixel_format = "nv12" if codec[1] == "h264_qsv" else "yuv420p"
     output = ["-c:a", "aac", "-b:a", audio, "-movflags", "+faststart"]
     if allow_mpp and rockchip.try_encode(inputs, output, destination, profile, rate):
         return
     started = time.monotonic()
     try:
         _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *inputs, *codec,
-              "-pix_fmt", "yuv420p", *output, str(destination)])
+              "-pix_fmt", pixel_format, *output, str(destination)])
     except (RuntimeError, OSError, subprocess.SubprocessError):
         rockchip.logger.warning("proxy_encode profile=%s encoder=%s status=failed", profile, codec[1])
         raise
@@ -202,7 +203,15 @@ def _encode_video(source: Path, destination: Path, hardware: bool) -> None:
     if backend == "cuda":
         codec = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"]
     elif backend == "qsv":
-        codec = ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "24"]
+        # The free Intel media driver can expose VDEnc without ICQ. Try the
+        # low-power bitrate mode before the classic QSV path on older GPUs.
+        try:
+            _encode_h264(inputs, destination, "main", "4400k", "128k", [
+                "-c:v", "h264_qsv", "-low_power", "1", "-preset", "medium", "-b:v", "4400k",
+            ], allow_mpp=False)
+            return
+        except RuntimeError:
+            codec = ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "24"]
     elif backend == "vaapi":
         codec = ["-c:v", "h264_vaapi", "-qp", "24"]
     else:
