@@ -3,6 +3,14 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.23.0] - 2026-12-26
+
+- Size JPEG thumbnails for the current card and display density, reuse full cache entries and prioritize visible cards.
+- Select matching assets across pages, edit ratings and assignments in batches and check the selection again before applying changes.
+- Browse by filters without a query, then save, edit or duplicate a personal smart album.
+- Find discussions and export matching threads. Keep separate drafts for each version during review.
+- Summarize client votes by asset and recheck downloads when a preview or its permissions change.
+
 ## [1.22.1] - 2026-12-26
 
 - Attach design PDF pages to the writer before watermarking and retry hard-to-read QR codes with a different layout.
