@@ -12,6 +12,8 @@ required=(
   app/static/source-setup.js app/static/source-setup.css
   app/static/scene-search.css app/static/project-organizer.css app/static/guest-review.css app/static/file-navigation.css
   app/static/delivery-selections.css
+  compose.arm.yml scripts/nas-ai-arm scripts/arm-profile.py scripts/prepare-arm-models.py
+  scripts/prepare-rkmpp.py scripts/prepare-rknn.py docker/arm_model_gateway.py Dockerfile.arm-speech
   compose.media.yml docker/multimodal-runtime.Dockerfile docker/prepare-multimodal.py
 )
 for path in "${required[@]}"; do
@@ -28,7 +30,7 @@ if command -v git >/dev/null 2>&1 && [ -d .git ]; then
 else
   release_files=$(find . -type f -print | sed 's#^\./##')
 fi
-if printf '%s\n' "$release_files" | grep -Eq '(^|/)\.env$|\.(db|sqlite|sqlite3)$|(^|/)(uploads|recycle|runtime)/|^(data|library)/'; then
+if printf '%s\n' "$release_files" | grep -Ev '^\.env\.example$' | grep -E '(^|/)\.env(\..*)?$|\.(db|sqlite|sqlite3)$|(^|/)(uploads|recycle|runtime)/|^(vectors|data|library)/' > /dev/null; then
   printf 'Tracked runtime data or secret configuration detected.\n' >&2
   exit 1
 fi
@@ -65,6 +67,13 @@ compose_source = Path("docker-compose.yml").read_text(encoding="utf-8")
 compose_image = re.search(r"ghcr\.io/hongjiahao371-pixel/nas-ai-space:([0-9.]+)", compose_source)
 if not compose_image or compose_image.group(1) != version:
     raise SystemExit("Default application image tag does not match app version")
+arm = Path("compose.arm.yml").read_text(encoding="utf-8")
+package = f"ghcr.io/hongjiahao371-pixel/nas-ai-space:{version}"
+for role, suffix, count in (("APP", "", 2), ("MEDIA", "-media", 1)):
+    if arm.count("${NAS_AI_ARM_" + role + "_IMAGE:-" + package + suffix + "}") != count:
+        raise SystemExit(f"ARM {role} image tag does not match app version")
+if "COPY docker/arm_model_gateway.py /opt/arm_model_gateway.py" not in Path("docker/multimodal-runtime.Dockerfile").read_text():
+    raise SystemExit("Missing ARM gateway in media image")
 manager = Path("scripts/nas-ai").read_text(encoding="utf-8")
 if f"ghcr.io/hongjiahao371-pixel/nas-ai-space:{version}" not in manager:
     raise SystemExit("Doctor image probe does not match app version")

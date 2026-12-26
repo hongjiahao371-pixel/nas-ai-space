@@ -1,6 +1,6 @@
 # ARM64 离线部署
 
-这是独立的 ARM 部署配置，与通用安装的 Compose 项目、数据库和管理命令分开。已有实例请使用独立目录和端口。源码以 v1.23.0 为基础，应用健康接口另外返回 `edition=arm-1`。使用仓库中的 `Dockerfile.arm` 构建，旧版公开镜像没有这些改动。
+v1.24.0 提供支持 amd64、arm64 的公共应用和媒体镜像。这里的轻量配置使用独立 Compose 项目、数据库和管理命令，适合 8 GB ARM NAS。请与通用安装分开目录及端口。启用该配置后，健康接口另外返回 `edition=arm-1`。仅更新通用版镜像不会更改驱动映射和模型服务。
 
 ## 硬件与资源
 
@@ -16,16 +16,22 @@
 
 1. 在 `runtime/offline.zip` 放入现有 ARM64 图文离线包。文件清单和摘要见 [媒体模型清单](../deploy/embeddinggemma2-manifest.json)。把四份 Qwen GGUF 放入 `runtime/weights`，精确文件名和 SHA-256 见 [准备脚本](../scripts/prepare-arm-models.py)。脚本校验并从离线包补齐两份图文权重。
 2. 将 [Whisper tiny](https://huggingface.co/Systran/faster-whisper-tiny) 的 model.bin、config.json、tokenizer.json 和词表实际文件放入 `runtime/whisper`。请从可信来源取得并自行验证语音权重，准备脚本只记录这些文件的摘要。运行用户需要能读取这些资源。
-3. 在目标机器执行以下命令准备镜像。可在 `.env` 中通过 `NAS_AI_ARM_MEDIA_IMAGE` 和 `NAS_AI_ARM_SPEECH_IMAGE` 指向已核验的本地同等镜像。媒体运行时要包含清单和准备脚本，语音镜像要有 faster-whisper、Flask 和 Waitress。
+3. 使用 Docker 拉取应用、媒体和向量库镜像。另按下方命令构建语音服务，或用 `NAS_AI_ARM_SPEECH_IMAGE` 指向已核验、提供 faster-whisper、Flask 和 Waitress 的本机镜像。公开媒体镜像已包含按需模型网关。
 
 ```bash
-docker build -f Dockerfile.arm -t nas-ai-space:1.23.0-arm.1 .
+docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0
 docker build -f Dockerfile.arm-speech -t nas-ai-space:arm-speech .
-docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space@sha256:9c1a1929cee4b3c049099265261e7972b67f99d3facf7e1c6f8a85b9843285ea
+docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0-media
 docker pull qdrant/qdrant:v1.18.2-unprivileged
 ```
 
 4. RK3588 或 RK3588C 可在联网时执行 `python3 scripts/prepare-rknn.py --download`，也可离线复制校验过的两个文件到 `runtime/rknn`。脚本使用[瑞芯微官方 MobileNet V1 样例](https://github.com/airockchip/rknn-toolkit2/tree/2c723177a94fac65cbc036d722907ddbc91980cf/rknpu2/examples/rknn_api_demo)，固定版本并核对摘要。要保留 CPU 路径可不准备这两个文件。系统需要已安装 RKNN 驱动与 `librknnrt.so`。RKMPP 自动尝试准备宿主机的 FFmpeg 及其依赖。硬件准备过程不修改宿主机设备权限。识别设备失败则不映射该设备。
+
+## 从 ARM 预览版升级
+
+在旧目录中先备份部署文件、.env、数据卷、模型和挂载关系。停止旧版后将同版源码解压至原目录，保留本机配置与运行数据。在 `.env` 中检查 `NAS_AI_ARM_APP_IMAGE` 和 `NAS_AI_ARM_MEDIA_IMAGE`，如指向旧镜像，请更新为上面的版本或去掉这两项覆盖。保留可用的语音镜像设置和已验证权重。
+
+联网时可用 `sudo bash scripts/nas-ai-arm pull` 准备应用、索引、媒体和向量服务镜像。离线时先导入相同版本的镜像。启动命令只使用本机镜像。回退时一起还原旧版部署文件、配置和对应的镜像，重新启动前检查数据一致性。
 
 ## 首次启动与维护
 

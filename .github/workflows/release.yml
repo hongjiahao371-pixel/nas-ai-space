@@ -37,8 +37,9 @@ jobs:
           python scripts/pillow-backport.py audit
           node --check app/static/app.js
           node --check app/static/source-setup.js
-          bash -n install.sh scripts/nas-ai scripts/nas-ai-multimodal scripts/*.sh
+          for entry in install.sh scripts/nas-ai scripts/nas-ai-arm scripts/nas-ai-multimodal scripts/*.sh; do bash -n "$entry"; done
           scripts/release-check.sh
+          NAS_AI_API_TOKEN=compose-validation-only docker compose -f compose.arm.yml config --quiet
           docker compose -f docker-compose.yml config --quiet
           docker compose -f docker-compose.yml -f compose.media.yml config --quiet
   build-test:

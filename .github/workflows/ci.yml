@@ -80,9 +80,10 @@ jobs:
           node --check app/static/source-setup.js
           node scripts/test-workspace-links.mjs
           node scripts/test-design-models.mjs
-          bash -n scripts/nas-ai scripts/nas-ai-multimodal scripts/*.sh
+          for entry in install.sh scripts/nas-ai scripts/nas-ai-arm scripts/nas-ai-multimodal scripts/*.sh; do bash -n "$entry"; done
           git diff --check
           scripts/release-check.sh
+          NAS_AI_API_TOKEN=compose-validation-only docker compose -f compose.arm.yml config --quiet
       - name: Validate Compose profiles
         run: |
           docker compose -f docker-compose.yml config --quiet

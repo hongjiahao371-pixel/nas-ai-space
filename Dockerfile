@@ -47,6 +47,11 @@ COPY scripts/pillow-backport.py /tmp/pillow-backport.py
 COPY third_party/pillow-imagemath/ /usr/local/share/nas-ai-space/pillow-imagemath/
 RUN python /tmp/pillow-backport.py install --output /tmp/imagemath && rm -rf /tmp/imagemath /tmp/pillow-backport.py
 
+# The same amd64 release also serves NAS installations using Intel Quick Sync.
+RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+        apt-get update && apt-get install -y --no-install-recommends intel-media-va-driver libmfx-gen1.2 \
+        && rm -rf /var/lib/apt/lists/*; fi
+
 COPY scripts/pin-search-pages.py /usr/local/bin/nas-ai-pin-search-pages.py
 COPY scripts/pin-runtime-code.py /usr/local/bin/nas-ai-pin-runtime-code.py
 COPY app ./app
@@ -54,6 +59,8 @@ COPY integrations/browser-clipper ./integrations/browser-clipper
 COPY models ./models
 COPY scripts/restore-recovery.py ./scripts/restore-recovery.py
 
+# Retain the Intel deployment's code paths and its independent data mount.
+RUN mkdir -p /opt/nas-ai-space && ln -s /app/app /app/scripts /app/models /app/integrations /app/requirements.txt /app/requirements.lock.txt /opt/nas-ai-space/
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"

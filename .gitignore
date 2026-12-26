@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 .nas-ai-profile
 .venv/
 .codex-backup*/
@@ -42,3 +44,5 @@ runtime-evidence/
 ollama-runtime-evidence/
 integrations/review-proxy/registered/
 vectors/
+uploads/
+recycle/

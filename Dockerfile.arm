@@ -1,6 +1,6 @@
-# Reuse the verified native release dependencies without downloading packages.
+# Optional offline rebuild using the verified ARM64 dependencies from v1.23.0 without downloading packages.
 ARG NAS_AI_ARM_BASE=ghcr.io/hongjiahao371-pixel/nas-ai-space@sha256:0efdbe95e84a62bfeee32b170d3f0501bfbaad9d2d1d1cd22dd5be6bda3a1e20
 FROM ${NAS_AI_ARM_BASE}
 COPY app /app/app
 COPY integrations/browser-clipper /app/integrations/browser-clipper
-LABEL org.opencontainers.image.version="1.23.0-arm.1"
+LABEL org.opencontainers.image.version="1.24.0"

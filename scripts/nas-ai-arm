@@ -57,8 +57,9 @@ PY
 
 case "${1:-status}" in
     prepare) prepare ;;
+    pull) prepare; stack pull app indexer models qdrant ;;
     up) prepare; stack up -d --pull never --no-build --wait --wait-timeout 240 ;;
     status) stack ps ;;
     stop) stack stop ;;
-    *) echo "用法：scripts/nas-ai-arm prepare|up|status|stop" >&2; exit 2 ;;
+    *) echo "用法：scripts/nas-ai-arm prepare|pull|up|status|stop" >&2; exit 2 ;;
 esac

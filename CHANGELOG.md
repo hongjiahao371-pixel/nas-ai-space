@@ -3,6 +3,13 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.24.0] - 2026-12-26
+
+- Publish a shared amd64 and arm64 application with Intel media drivers on amd64 and an optional low-memory ARM deployment.
+- Load local ARM models on demand, reuse the active worker, limit long prompts and release idle workers.
+- Use Rockchip MPP for compatible H.264 proxies with software fallback. Add searchable RK3588 NPU image classifications while preserving manual captions.
+- Include the ARM model gateway in the media image. Keep weights, device-specific drivers and private configuration outside the release.
+
 ## [1.23.0] - 2026-12-26
 
 - Size JPEG thumbnails for the current card and display density, reuse full cache entries and prioritize visible cards.

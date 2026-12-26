@@ -33,10 +33,7 @@ x-common: &common
 services:
   app:
     <<: *locked
-    image: ${NAS_AI_ARM_APP_IMAGE:-nas-ai-space:1.23.0-arm.1}
-    build:
-      context: .
-      dockerfile: Dockerfile.arm
+    image: ${NAS_AI_ARM_APP_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0}
     ports:
       - "${NAS_AI_BIND:-127.0.0.1}:${NAS_AI_PORT:-8766}:8000"
     depends_on:
@@ -74,7 +71,7 @@ services:
 
   indexer:
     <<: *locked
-    image: ${NAS_AI_ARM_APP_IMAGE:-nas-ai-space:1.23.0-arm.1}
+    image: ${NAS_AI_ARM_APP_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0}
     command: ["python", "-m", "app.services.multimodal_worker"]
     depends_on:
       app: {condition: service_healthy}
@@ -95,7 +92,7 @@ services:
 
   models:
     <<: *locked
-    image: ${NAS_AI_ARM_MEDIA_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space@sha256:9c1a1929cee4b3c049099265261e7972b67f99d3facf7e1c6f8a85b9843285ea}
+    image: ${NAS_AI_ARM_MEDIA_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.0-media}
     entrypoint: ["python3", "-Bu", "/opt/arm_model_gateway.py"]
     environment:
       HOME: /tmp
@@ -103,7 +100,6 @@ services:
       ARM_MODEL_IDLE_SECONDS: ${ARM_MODEL_IDLE_SECONDS:-60}
       ARM_MODEL_THREADS: ${ARM_MODEL_THREADS:-4}
     volumes:
-      - ./docker/arm_model_gateway.py:/opt/arm_model_gateway.py:ro
       - ./runtime/offline.zip:/offline.zip:ro
       - ./runtime/weights:/weights:ro
     tmpfs: ["/tmp:rw,exec,nosuid,nodev,size=160m"]
