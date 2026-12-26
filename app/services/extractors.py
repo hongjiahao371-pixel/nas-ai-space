@@ -23,6 +23,7 @@ import resvg_py
 from PIL import ExifTags, Image, ImageDraw, ImageFont, ImageOps
 
 from app.config import Settings, settings
+from app.services import rknn
 from app.services.braw import braw_preview_frame
 from app.services.hardware import ffmpeg_input_args
 from app.services.local_ai import LocalAIClient
@@ -742,6 +743,12 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
                 _convert_image(path, prepared_path)
             if prepared_path != path:
                 prefill(settings, file, prepared_path)
+            prediction = None if manual_caption else rknn.classify(prepared_path)
+            if prediction:
+                result["metadata"]["npu_classification"] = prediction
+                # FTS reads extracted_text and ai_caption, not vector chunks.
+                result["text"] = "\n".join(filter(None, (result["text"], prediction["keywords"])))
+                structured_chunks.append({"content": prediction["keywords"], "source_label": "NPU 图片分类"})
             if manual_caption:
                 result["caption"] = manual_caption
                 result["metadata"].update({"caption_version": 4, "caption_source": "manual"})

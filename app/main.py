@@ -1650,6 +1650,7 @@ def _clear_rate_attempts(
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {
+        **({"edition": "arm-1"} if os.getenv("NAS_AI_ARM_PROFILE") else {}),
         "ok": True,
         "version": app.version,
         "auth_enabled": bool(settings.api_token),

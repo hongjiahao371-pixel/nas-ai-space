@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Offline ARM stack. This entry point never replaces a running public installation.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "$(uname -sm)" in 'Linux aarch64'|'Linux arm64') ;; *) echo "需要 ARM64 Linux" >&2; exit 2;; esac
+stack() {
+    docker compose --env-file .env -f compose.arm.yml -f runtime/arm-profile.json "$@"
+}
+
+prepare() {
+    if [[ -e .nas-ai-profile ]]; then
+        echo "检测到通用安装，请使用独立目录部署 ARM 服务。" >&2
+        exit 1
+    fi
+    python3 -B scripts/prepare-arm-models.py --runtime runtime
+    if [[ -e runtime/rknn ]]; then
+        python3 -B scripts/prepare-rknn.py
+    fi
+    if [[ -c /dev/mpp_service && ! -e runtime/rkmpp && -x /usr/bin/ffmpeg ]]; then
+        python3 -B scripts/prepare-rkmpp.py || echo "本机编码环境不兼容，使用软件转码。" >&2
+    fi
+    python3 -B - <<'PY'
+import os
+from pathlib import Path
+import secrets
+root = Path(".")
+env = root / ".env"
+if not env.exists():
+    uid = int(os.environ.get("SUDO_UID", os.getuid())) or 1000
+    gid = int(os.environ.get("SUDO_GID", os.getgid())) or 1000
+    with os.fdopen(os.open(env, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+        print("NAS_AI_API_TOKEN=" + secrets.token_hex(36), file=stream)
+        print(f"NAS_UID={uid}\nNAS_GID={gid}\nNAS_AI_BIND=127.0.0.1\nNAS_AI_PORT=8766", file=stream)
+if env.is_symlink() or not env.is_file():
+    raise SystemExit("需要使用本目录内的普通 .env 文件")
+values = dict(line.split("=",1) for line in env.read_text().splitlines() if "=" in line and not line.startswith("#"))
+uid, gid = (int(os.getenv(k,values.get(k,"1000"))) for k in ("NAS_UID","NAS_GID"))
+if uid <= 0 or gid <= 0:
+    raise SystemExit("请填写非 root 的 NAS_UID 和 NAS_GID")
+if len(os.getenv("NAS_AI_API_TOKEN",values.get("NAS_AI_API_TOKEN","")).strip()) < 32:
+    raise SystemExit("请设置至少 32 位的随机 NAS_AI_API_TOKEN")
+for name in ["data", "uploads", "library", "recycle", "vectors"]:
+    path = root / name
+    if path.is_symlink():
+        raise SystemExit(f"拒绝将符号链接用作运行目录 {name}")
+    owner = (1000, 1000) if name == "vectors" else (uid,gid)
+    if not path.exists():
+        path.mkdir(mode=0o700)
+        if os.getuid()==0:
+            os.chown(path, *owner)
+    if not path.is_dir() or (name != "library" and path.stat().st_uid != owner[0]):
+        raise SystemExit(f"请检查 {name} 的所有者，应允许 UID {owner[0]} 写入")
+PY
+    python3 -B scripts/arm-profile.py --runtime runtime --output runtime/arm-profile.json
+    stack config -q
+}
+
+case "${1:-status}" in
+    prepare) prepare ;;
+    up) prepare; stack up -d --pull never --no-build --wait --wait-timeout 240 ;;
+    status) stack ps ;;
+    stop) stack stop ;;
+    *) echo "用法：scripts/nas-ai-arm prepare|up|status|stop" >&2; exit 2 ;;
+esac

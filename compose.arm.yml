@@ -1,0 +1,161 @@
+# Native offline ARM64 deployment. Supply runtime/arm-profile.json as the last overlay.
+name: nas-ai-space-arm
+x-locked: &locked
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  user: "${NAS_UID:-1000}:${NAS_GID:-1000}"
+  read_only: true
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+x-common: &common
+  TZ: ${TZ:-Asia/Shanghai}
+  HOME: /tmp
+  NO_PROXY: "*"
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  NAS_AI_DATA_DIR: /app/data
+  NAS_AI_CACHE_DIR: /app/data/cache
+  NAS_AI_UPLOAD_ROOT: /uploads
+  NAS_AI_SCAN_ROOT: /library
+  NAS_AI_RECYCLE_ROOT: /recycle
+  NAS_AI_QDRANT_URL: http://qdrant:6333
+  NAS_AI_MULTIMODAL_ENABLED: "true"
+  NAS_AI_MULTIMODAL_URL: http://models:8080
+  NAS_AI_MULTIMODAL_QUERY_URL: ""
+  NAS_AI_MULTIMODAL_BATCH_SIZE: "1"
+  NAS_AI_MULTIMODAL_POLL_SECONDS: "15"
+  NAS_AI_MULTIMODAL_MEMORY_FLOOR_MB: "1536"
+  NAS_AI_VECTORS_ON_DISK: "true"
+
+services:
+  app:
+    <<: *locked
+    image: ${NAS_AI_ARM_APP_IMAGE:-nas-ai-space:1.23.0-arm.1}
+    build:
+      context: .
+      dockerfile: Dockerfile.arm
+    ports:
+      - "${NAS_AI_BIND:-127.0.0.1}:${NAS_AI_PORT:-8766}:8000"
+    depends_on:
+      models: {condition: service_healthy}
+      speech: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
+    environment:
+      <<: *common
+      NAS_AI_API_TOKEN: ${NAS_AI_API_TOKEN:?Set a random API token in .env}
+      NAS_AI_LOCAL_AI_URL: http://models:8080
+      NAS_AI_CHAT_URL: http://models:8080
+      NAS_AI_VISION_URL: http://models:8080
+      NAS_AI_EMBEDDING_URL: http://models:8080
+      NAS_AI_RERANK_URL: http://models:8080
+      NAS_AI_EMBEDDING_MODEL: qwen3-embedding:0.6b
+      NAS_AI_VISION_MODEL: qwen3-vl:2b
+      NAS_AI_CHAT_MODEL: qwen3-vl:2b
+      NAS_AI_RERANK_MODEL: qwen3:0.6b
+      NAS_AI_TRANSCRIPTION_URL: http://speech:8000
+      NAS_AI_TRANSCRIPTION_MODEL: Systran/faster-whisper-tiny
+      NAS_AI_AUTO_INDEX_ENABLED: ${NAS_AI_AUTO_INDEX_ENABLED:-false}
+      NAS_AI_AUTOMATIC_BACKUP_ENABLED: ${NAS_AI_AUTOMATIC_BACKUP_ENABLED:-true}
+      NAS_AI_WATCH_ENABLED: ${NAS_AI_WATCH_ENABLED:-true}
+      NAS_AI_ALLOW_QUERY_TOKEN: "false"
+      NAS_AI_ALLOW_CLOUD_ENDPOINTS: "false"
+      NAS_AI_LIBRARY_LABEL: "${NAS_AI_LIBRARY_LABEL:-}"
+    volumes:
+      - ./data:/app/data
+      - ${NAS_LIBRARY_PATH:-./library}:/library:ro
+      - ./uploads:/uploads
+      - ./recycle:/recycle
+    tmpfs: ["/tmp:rw,exec,nosuid,nodev,size=640m"]
+    cpus: 2.0
+    mem_limit: 1536m
+
+  indexer:
+    <<: *locked
+    image: ${NAS_AI_ARM_APP_IMAGE:-nas-ai-space:1.23.0-arm.1}
+    command: ["python", "-m", "app.services.multimodal_worker"]
+    depends_on:
+      app: {condition: service_healthy}
+    environment: *common
+    volumes:
+      - ./data:/app/data
+      - ${NAS_LIBRARY_PATH:-./library}:/library:ro
+      - ./uploads:/uploads:ro
+    cpus: 1.0
+    mem_limit: 640m
+    tmpfs: ["/tmp:size=192m"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sqlite3,time; c=sqlite3.connect('file:/app/data/multimodal-index.db?mode=ro',uri=True); r=c.execute('select heartbeat from worker_status where id=1').fetchone(); assert r and time.time()-r[0]<900"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+
+  models:
+    <<: *locked
+    image: ${NAS_AI_ARM_MEDIA_IMAGE:-ghcr.io/hongjiahao371-pixel/nas-ai-space@sha256:9c1a1929cee4b3c049099265261e7972b67f99d3facf7e1c6f8a85b9843285ea}
+    entrypoint: ["python3", "-Bu", "/opt/arm_model_gateway.py"]
+    environment:
+      HOME: /tmp
+      ARM_REQUIRE_MEDIA: "1"
+      ARM_MODEL_IDLE_SECONDS: ${ARM_MODEL_IDLE_SECONDS:-60}
+      ARM_MODEL_THREADS: ${ARM_MODEL_THREADS:-4}
+    volumes:
+      - ./docker/arm_model_gateway.py:/opt/arm_model_gateway.py:ro
+      - ./runtime/offline.zip:/offline.zip:ro
+      - ./runtime/weights:/weights:ro
+    tmpfs: ["/tmp:rw,exec,nosuid,nodev,size=160m"]
+    mem_limit: 3300m
+    memswap_limit: 3300m
+    cpus: 4.0
+    stop_grace_period: 25s
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 4
+
+  speech:
+    <<: *locked
+    image: ${NAS_AI_ARM_SPEECH_IMAGE:-nas-ai-space:arm-speech}
+    entrypoint: ["python","-Bu","-m","waitress","--listen=0.0.0.0:8000","--threads=2","speech_adapter:app"]
+    environment:
+      HOME: /tmp
+      PYTHONPATH: /opt
+      HF_HUB_OFFLINE: "1"
+      SPEECH_DEVICE: cpu
+      SPEECH_LOCAL_FILES_ONLY: "true"
+      SPEECH_MODEL: /speech
+      SPEECH_COMPUTE_TYPE: int8
+      SPEECH_CPU_THREADS: "3"
+      SPEECH_IDLE_UNLOAD_SECONDS: ${ARM_MODEL_IDLE_SECONDS:-60}
+    volumes:
+      - ./docker/speech_adapter.py:/opt/speech_adapter.py:ro
+      - ./runtime/whisper:/speech:ro
+    tmpfs: ["/tmp:size=320m"]
+    mem_limit: 832m
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:v1.18.2-unprivileged
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    volumes:
+      - ./vectors:/qdrant/storage
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333"]
+      interval: 10s
+      timeout: 3s
+      retries: 10

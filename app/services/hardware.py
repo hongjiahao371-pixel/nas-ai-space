@@ -141,7 +141,13 @@ class HardwareInventory:
     plan: AccelerationPlan
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        report = asdict(self)
+        profile = os.getenv("NAS_AI_ARM_PROFILE")
+        if profile:
+            from app.services import rknn, rockchip
+            report["arm"] = {"profile": profile, "npu": rknn.status(),
+                             "video_encoder": "h264_rkmpp" if rockchip.available() else "libx264"}
+        return report
 
 
 def _detect_gpus() -> list[GPU]:
@@ -243,7 +249,15 @@ def _make_plan(
         inference = "cpu"
         reasons.append("未发现可用 GPU 推理 Provider，使用 CPU")
 
-    if "nvidia" in vendors and "cuda" in accelerators:
+    arm_profile = os.getenv("NAS_AI_ARM_PROFILE")
+    if arm_profile:
+        # The DRM device mounted for neural inference is not a VA-API decoder.
+        from app.services import rknn, rockchip
+        media = "rkmpp" if rockchip.available() else "cpu"
+        reasons.append("视频代理采用 RKMPP 硬件编码" if media == "rkmpp" else "视频代理采用 CPU 编码")
+        if rknn.configured():
+            reasons.append("图片分类已配置 RKNN，详细描述与问答由 CPU 按需处理")
+    elif "nvidia" in vendors and "cuda" in accelerators:
         media = "cuda"
         reasons.append("媒体解码使用 NVDEC/CUDA")
     elif "intel" in vendors and "qsv" in accelerators and dri:
@@ -262,6 +276,9 @@ def _make_plan(
     ram_gib = memory / (1024**3) if memory else 4
     index_workers = max(1, min(8, cpus // 3 or 1, int(ram_gib // 2) or 1))
     media_workers = 1 if media == "cpu" else max(1, min(3, len(gpus) + 1))
+    if arm_profile == "light":
+        reasons.append("轻量模式限制后台并发，模型闲置后自动卸载")
+        index_workers = media_workers = 1
     inference_workers = 1
     if inference in {"cuda", "rocm"} and any(gpu.memory_bytes >= 16 * 1024**3 for gpu in gpus):
         inference_workers = 2

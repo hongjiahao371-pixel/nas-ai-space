@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterable
 
 from app.config import Settings
 from app.database import Database
+from app.services import rockchip
 from app.services.braw import braw_proxy
 from app.services.scanner import indexed_source_path
 from app.services.hardware import detect_hardware, ffmpeg_input_args
@@ -88,13 +89,11 @@ def _render_low_bitrate(source: Path, output: Path, quality: str, input_format: 
     scale = f"scale='min(iw,{max_w})':'min(ih,{max_h})':force_original_aspect_ratio=decrease:force_divisible_by=2"
     if fit_portrait:
         scale += ",setsar=1"
-    _run([
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *input_options,
-        "-i", str(source), "-map", "0:v:0?" if input_format else "0:v:0", "-map", "0:a:0?",
-        "-vf", scale,
+    inputs = [*input_options, "-i", str(source), "-map", "0:v:0?" if input_format else "0:v:0",
+              "-map", "0:a:0?", "-vf", scale]
+    _encode_h264(inputs, output, quality, rate, audio_rate, [
         "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "25",
-        "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", audio_rate, "-movflags", "+faststart", str(output),
+        "-maxrate", rate, "-bufsize", buffer,
     ])
 
 
@@ -177,36 +176,38 @@ def _run(command: list[str], timeout: int = 7200) -> None:
         raise RuntimeError(detail[-2000:])
 
 
-def _video_command(source: Path, destination: Path, hardware: bool) -> list[str]:
-    backend = detect_hardware().plan.media_backend if hardware else "cpu"
-    command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-    if hardware:
-        command.extend(ffmpeg_input_args())
-    if source.suffix.lower() in {".r3d", ".xocn", ".nev", ".crm"}:
-        command.extend(["-xerror", "-err_detect", "explode"])
-    command.extend([
-        "-i", str(source),
-        "-map", "0:v:0",
-        "-map", "0:a?",
-        "-vf", "scale='min(1920,iw)':-2",
-    ])
-    if backend == "cuda":
-        command.extend(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"])
-    elif backend == "qsv":
-        command.extend(["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "24"])
-    elif backend == "vaapi":
-        command.extend(["-c:v", "h264_vaapi", "-qp", "24"])
-    else:
-        command.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"])
-    command.extend([
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-movflags", "+faststart",
-        str(destination),
-    ])
-    return command
+def _encode_h264(inputs: list[str], destination: Path, profile: str, rate: str, audio: str,
+                 codec: list[str], *, allow_mpp: bool = True) -> None:
+    output = ["-c:a", "aac", "-b:a", audio, "-movflags", "+faststart"]
+    if allow_mpp and rockchip.try_encode(inputs, output, destination, profile, rate):
+        return
+    started = time.monotonic()
+    try:
+        _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *inputs, *codec,
+              "-pix_fmt", "yuv420p", *output, str(destination)])
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        rockchip.logger.warning("proxy_encode profile=%s encoder=%s status=failed", profile, codec[1])
+        raise
+    rockchip.logger.info("proxy_encode profile=%s encoder=%s status=ok ms=%d",
+                         profile, codec[1], round((time.monotonic() - started) * 1000))
 
+
+def _encode_video(source: Path, destination: Path, hardware: bool) -> None:
+    mpp = hardware and rockchip.available()
+    backend = detect_hardware().plan.media_backend if hardware and not mpp else "cpu"
+    inputs = ffmpeg_input_args() if hardware and not mpp else []
+    if source.suffix.lower() in {".r3d", ".xocn", ".nev", ".crm"}:
+        inputs.extend(["-xerror", "-err_detect", "explode"])
+    inputs.extend(["-i", str(source), "-map", "0:v:0", "-map", "0:a?", "-vf", "scale='min(1920,iw)':-2"])
+    if backend == "cuda":
+        codec = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"]
+    elif backend == "qsv":
+        codec = ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "24"]
+    elif backend == "vaapi":
+        codec = ["-c:v", "h264_vaapi", "-qp", "24"]
+    else:
+        codec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+    _encode_h264(inputs, destination, "main", "4400k", "128k", codec, allow_mpp=mpp)
 
 
 def _decode_professional_source(settings: Settings, source: Path, staged: Path, cancelled: Callable[[], bool]) -> None:
@@ -230,7 +231,7 @@ def _decode_professional_source(settings: Settings, source: Path, staged: Path, 
         finally:
             if process.poll() is None:
                 process.kill()
-    _run(_video_command(destination, staged, hardware=False))
+    _encode_video(destination, staged, hardware=False)
 
 
 def _render_video_proxy(settings: Settings, source: Path, staged: Path, cancelled: Callable[[], bool]) -> None:
@@ -241,10 +242,10 @@ def _render_video_proxy(settings: Settings, source: Path, staged: Path, cancelle
         _decode_professional_source(settings, source, staged, cancelled)
         return
     try:
-        _run(_video_command(source, staged, hardware=True))
+        _encode_video(source, staged, hardware=True)
     except (RuntimeError, subprocess.SubprocessError):
         try:
-            _run(_video_command(source, staged, hardware=False))
+            _encode_video(source, staged, hardware=False)
         except (RuntimeError, subprocess.SubprocessError) as exc:
             if source.suffix.lower() not in {".r3d", ".mxf", ".nev", ".crm"}:
                 raise
@@ -281,28 +282,18 @@ def _complete_r3d_proxy(source: Path, staged: Path, error: str) -> bool:
         return False
 
 
-def _look_video_command(source: Path, lut: Path, destination: Path, hardware: bool, lut_filter: str) -> list[str]:
-    backend = detect_hardware().plan.media_backend if hardware else "cpu"
-    command = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-        "-i", str(source),
-        "-t", "30",
-        "-map", "0:v:0",
-        "-map", "0:a?",
+def _encode_look_video(source: Path, lut: Path, destination: Path, hardware: bool, lut_filter: str) -> None:
+    mpp = hardware and rockchip.available()
+    backend = detect_hardware().plan.media_backend if hardware and not mpp else "cpu"
+    inputs = [
+        "-i", str(source), "-t", "30", "-map", "0:v:0", "-map", "0:a?",
         "-vf", f"{lut_filter}=file={lut},scale='min(1280,iw)':-2",
     ]
     if backend == "cuda":
-        command.extend(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22"])
+        codec = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22"]
     else:
-        command.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "22"])
-    command.extend([
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-movflags", "+faststart",
-        str(destination),
-    ])
-    return command
+        codec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22"]
+    _encode_h264(inputs, destination, "look", "3000k", "128k", codec, allow_mpp=mpp)
 
 
 def _render_audio_proxy(source: Path, staged: Path) -> None:
@@ -606,10 +597,12 @@ def generate_look_preview(
             progress(0.08, f"正在应用 {lut_file['name']}")
             if version["kind"] == "video":
                 try:
-                    _run(_look_video_command(source, lut, staged, hardware=True, lut_filter=lut_filter))
+                    _encode_look_video(source, lut, staged, hardware=True, lut_filter=lut_filter)
+                except InterruptedError:
+                    raise
                 except Exception:
                     staged.unlink(missing_ok=True)
-                    _run(_look_video_command(source, lut, staged, hardware=False, lut_filter=lut_filter))
+                    _encode_look_video(source, lut, staged, hardware=False, lut_filter=lut_filter)
             else:
                 _run([
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",

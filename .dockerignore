@@ -33,3 +33,4 @@ __pycache__
 integrations/review-proxy/registered/
 integrations/nikon-camera-proxy/registered/
 integrations/nikon-camera-proxy/nikon-ffmpeg
+vectors
