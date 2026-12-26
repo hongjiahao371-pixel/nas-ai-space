@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import sys
+import shutil
 import tempfile
 import time
 import unittest
@@ -12,6 +13,13 @@ from lxml import etree
 from pypdf import PdfReader
 from app.services.design_documents import sanitize_idml, safe_xml, render_design_pdf, _run
 from app.services.scanner import file_kind, MODEL_EXTENSIONS
+
+
+def _design_tools(executable):
+    # Isolate discovery from libraries that also call shutil.which, including pypdf.
+    tools = Mock(wraps=shutil)
+    tools.which.return_value = executable
+    return patch('app.services.design_documents.shutil', tools)
 
 
 def package(path, extra=None):
@@ -83,7 +91,7 @@ class DesignDocumentTests(unittest.TestCase):
         source = self.root/'drawing.cdr'; source.write_bytes(b'fixture')
         svg=b'<html xmlns="http://www.w3.org/1999/xhtml"><svg xmlns="http://www.w3.org/2000/svg" width="8in" height="12in" viewBox="0 0 600 900"><rect x="20" y="20" width="100" height="100" fill="red"/></svg></html>'
         def invoke(command, stage, cancelled, stdout=None, **kw): stdout.write(svg)
-        with patch('app.services.design_documents.shutil.which',return_value='/fake/cdr2xhtml'),patch('app.services.design_documents._run',side_effect=invoke):
+        with _design_tools('/fake/cdr2xhtml'),patch('app.services.design_documents._run',side_effect=invoke):
             out=render_design_pdf(source,self.root/'result.pdf')
         page=PdfReader(out).pages[0]; self.assertEqual(len(PdfReader(out).pages),1)
         self.assertLessEqual(float(page.mediabox.height),2000)
@@ -93,7 +101,7 @@ class DesignDocumentTests(unittest.TestCase):
     def test_cdr_external_image_is_rejected(self):
         source=self.root/'a.cdr';source.write_bytes(b'fixture')
         def invoke(command,stage,cancelled,stdout=None,**kw): stdout.write(b'<x><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><image href="file:///etc/passwd"/></svg></x>')
-        with patch('app.services.design_documents.shutil.which',return_value='/fake'),patch('app.services.design_documents._run',side_effect=invoke),self.assertRaises(ValueError):
+        with _design_tools('/fake'),patch('app.services.design_documents._run',side_effect=invoke),self.assertRaises(ValueError):
             render_design_pdf(source,self.root/'result.pdf')
         self.assertFalse((self.root/'result.pdf').exists())
 
@@ -105,7 +113,7 @@ class DesignDocumentTests(unittest.TestCase):
 
     def test_invalid_indd_never_publishes_a_partial_document(self):
         source=self.root/'a.indd';source.write_bytes(b'not an InDesign document')
-        with patch('app.services.design_documents.shutil.which',return_value='/fake/scribus'),self.assertRaisesRegex(ValueError,'InDesign'):
+        with _design_tools('/fake/scribus'),self.assertRaisesRegex(ValueError,'InDesign'):
             render_design_pdf(source,self.root/'result.pdf')
         self.assertFalse((self.root/'result.pdf').exists())
         self.assertEqual(list(self.root.glob('.design-*')),[])
@@ -120,12 +128,20 @@ class DesignDocumentTests(unittest.TestCase):
         for ext in ['.cdr','.idml','.indd']:
             source=self.root/('sample'+ext);source.write_bytes(b'original fixture')
             pdf=office_pdf_path(settings,source);pdf.parent.mkdir(parents=True,exist_ok=True)
-            writer=PdfWriter();writer.add_blank_page(width=600,height=800);writer.write(pdf)
+            writer=PdfWriter()
+            writer.add_blank_page(width=600,height=800)
+            writer.add_blank_page(width=600,height=800).rotate(90)
+            writer.write(pdf)
+            before = pdf.read_bytes()
             database=Mock();database.get_file.return_value={'path':str(source)}
             copy=watermark_copy(database,settings,{'id':1,'watermark_text':'REVIEW','options':{}},{'id':2,'file_id':3,'kind':'document'})
             self.assertEqual(copy.source,pdf);self.assertEqual(copy.kind,'pdf')
             render_watermark(copy)
-            self.assertEqual(len(PdfReader(copy.destination).pages),1)
+            pages = PdfReader(copy.destination).pages
+            self.assertEqual([(int(p.mediabox.width), int(p.mediabox.height)) for p in pages],
+                             [(600, 800), (800, 600)])
+            self.assertTrue(all(p.rotation == 0 and p.get_contents().get_data() for p in pages))
+            self.assertEqual(pdf.read_bytes(), before)
             self.assertNotEqual(copy.destination.read_bytes(),pdf.read_bytes())
             self.assertEqual(source.read_bytes(),b'original fixture')
 

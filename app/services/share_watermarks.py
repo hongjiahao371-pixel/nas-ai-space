@@ -444,7 +444,9 @@ def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool], settin
             with copy.source.open("rb") as source:
                 reader = PdfReader(source)
                 writer = PdfWriter()
-                for page in reader.pages:
+                for original_page in reader.pages:
+                    # pypdf 7 requires writer-owned pages for content changes.
+                    page = writer.add_page(original_page)
                     page.transfer_rotation_to_content()
                     width, height = float(page.mediabox.width), float(page.mediabox.height)
                     label = _overlay(copy, max(1, int(width * 2)), max(1, int(height * 2)))
@@ -457,7 +459,6 @@ def _render_watermark(copy: WatermarkCopy, cancelled: Callable[[], bool], settin
                     canvas.save()
                     stream.seek(0)
                     page.merge_page(PdfReader(stream).pages[0])
-                    writer.add_page(page)
                 writer.write(output)
         else:
             video = copy.source

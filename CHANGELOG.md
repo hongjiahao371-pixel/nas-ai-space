@@ -3,6 +3,11 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.22.1] - 2026-12-26
+
+- Attach design PDF pages to the writer before watermarking and retry hard-to-read QR codes with a different layout.
+- Ship the 1.22 features with pypdf 7.2.0. Version 1.22.0 stopped at the dependency check before image publication.
+
 ## [1.22.0] - 2026-12-26
 
 - Recover truncated preview caches, reduce large PNGs and use a short video cover probe with a seek fallback.

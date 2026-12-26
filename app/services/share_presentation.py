@@ -99,9 +99,28 @@ def normalize_share_origin(value: str) -> str:
 
 
 def share_qr_png(url: str) -> str:
-    matrix = cv2.QRCodeEncoder_create().encode(url)
-    quiet = cv2.copyMakeBorder(matrix, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
-    image = cv2.resize(quiet, None, fx=6, fy=6, interpolation=cv2.INTER_NEAREST)
+    # Some symbol patterns are hard for the local reader to detect.
+    # Keep the URL unchanged and try a different symbol layout when readback fails.
+    detector = cv2.QRCodeDetector()
+    image = None
+    for level, scale in ((cv2.QRCodeEncoder_CORRECT_LEVEL_L, 6),
+                         (cv2.QRCodeEncoder_CORRECT_LEVEL_M, 8),
+                         (cv2.QRCodeEncoder_CORRECT_LEVEL_Q, 7)):
+        try:
+            params = cv2.QRCodeEncoder_Params()
+            params.correction_level = level
+            matrix = cv2.QRCodeEncoder_create(params).encode(url)
+            quiet = cv2.copyMakeBorder(matrix, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+            rendered = cv2.resize(quiet, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+            if image is None:
+                image = rendered
+            if detector.detectAndDecode(rendered)[0] == url:
+                image = rendered
+                break
+        except (cv2.error, UnicodeDecodeError):
+            continue
+    if image is None:
+        raise RuntimeError("二维码生成失败")
     ok, png = cv2.imencode(".png", image)
     if not ok:
         raise RuntimeError("二维码生成失败")

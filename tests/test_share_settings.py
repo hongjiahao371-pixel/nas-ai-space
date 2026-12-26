@@ -99,6 +99,13 @@ class ExistingShareSettingsTests(unittest.TestCase):
         self.assertEqual(self.edit(url, name="Managed").status_code, 200)
         self.assertEqual(self.ws.share(sid)["name"], "Managed")
 
+    def test_qr_preserves_url_for_hard_to_detect_symbol_pattern(self):
+        from app.services.share_presentation import share_qr_png
+        url = "https://review.example:9443/share/v2.OyzgKYFSVvO-TlQPXS6-nEc_gBNBkGoFTtCOIZ59kEh"
+        raw = np.frombuffer(base64.b64decode(share_qr_png(url).split(",")[1]), dtype=np.uint8)
+        image = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
+        self.assertEqual(cv2.QRCodeDetector().detectAndDecode(image)[0], url)
+
     def test_verify_original_token_no_visit_no_url_leak_and_real_local_qr(self):
         url, sid, token = self.link(code="PRIVATE-HASH", file_watermark=True, watermark_resolution="480p")
         _, _, other = self.link()
