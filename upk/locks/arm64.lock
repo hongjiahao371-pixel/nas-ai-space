@@ -1,0 +1,7 @@
+'https://deb.debian.org/debian/pool/main/l/leptonlib/liblept5_1.82.0-3%2bb3_arm64.deb' liblept5_1.82.0-3+b3_arm64.deb 972528 SHA256:8558ed0ca34daace46cedebb8f13374d4248c4f47faf337c736f1ad1dfcc23fd
+'https://deb.debian.org/debian/pool/main/t/tesseract/libtesseract5_5.3.0-2_arm64.deb' libtesseract5_5.3.0-2_arm64.deb 1122688 SHA256:d6c8de87768190ab1adfc9a9954bfb3c79c9dbd51b43eab06812db471f4ad1c3
+'https://deb.debian.org/debian/pool/main/t/tesseract/tesseract-ocr_5.3.0-2_arm64.deb' tesseract-ocr_5.3.0-2_arm64.deb 363072 SHA256:b547619f12d974916322ca9a2c7628dff8fbcb4b097adc8e277891b03239a6c1
+'https://deb.debian.org/debian/pool/main/t/tesseract-lang/tesseract-ocr-chi-sim_4.1.0-2_all.deb' tesseract-ocr-chi-sim_1%3a4.1.0-2_all.deb 1636436 SHA256:035f20a3e317343c1b88f6db546225eda9b5857078729c009662e0b3e0fb5d57
+'https://deb.debian.org/debian/pool/main/t/tesseract-lang/tesseract-ocr-eng_4.1.0-2_all.deb' tesseract-ocr-eng_1%3a4.1.0-2_all.deb 1593640 SHA256:9242d054563262398f8cf41fbd96fcc72f9dde70db16de18539882a6cff74f9d
+'https://deb.debian.org/debian/pool/main/t/tesseract-lang/tesseract-ocr-osd_4.1.0-2_all.deb' tesseract-ocr-osd_1%3a4.1.0-2_all.deb 2992152 SHA256:72cc0ba5a04e4d38e5d7901ae2f0319f4941fddaa4a77d1a86110909c036bacb
+'https://deb.debian.org/debian-security/pool/updates/main/liba/libarchive/libarchive13_3.6.2-1%2bdeb12u5_arm64.deb' libarchive13_3.6.2-1+deb12u5_arm64.deb 318348 SHA256:0be76b2a5c9f1ff3f97ed44731175a5bf69fe0b89a8ebfb3cee7ad77777ee918

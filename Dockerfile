@@ -36,6 +36,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ghostscript libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw libcdr-tools scribus ffmpeg poppler-utils libgl1 libglib2.0-0 pciutils fonts-wqy-zenhei tzdata \
+        tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

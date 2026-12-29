@@ -1,0 +1,161 @@
+services:
+  app:
+    image: nasaispace/app:ugos-1.25.0-r6
+    entrypoint: ["python", "-Bu", "/opt/space_start.py"]
+    restart: unless-stopped
+    ports:
+      - "18766:8000"
+    depends_on: [models, speech, qdrant]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    mem_limit: 1536m
+    cpus: 2.0
+    environment:
+      - OMP_THREAD_LIMIT=1
+      - NAS_AI_SETUP_PASSWORD=${SETUP_PASSWORD}
+      - HOME=/tmp
+      - TZ=Asia/Shanghai
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+      - NAS_AI_DATA_DIR=/app/data
+      - NAS_AI_CACHE_DIR=/app/data/cache
+      - NAS_AI_SCAN_ROOT=/library
+      - NAS_AI_UPLOAD_ROOT=/uploads
+      - NAS_AI_RECYCLE_ROOT=/recycle
+      - NAS_AI_QDRANT_URL=http://qdrant:6333
+      - NAS_AI_MULTIMODAL_ENABLED=true
+      - NAS_AI_MULTIMODAL_URL=http://models:8080
+      - NAS_AI_MULTIMODAL_QUERY_URL=
+      - NAS_AI_MULTIMODAL_BATCH_SIZE=1
+      - NAS_AI_MULTIMODAL_MEMORY_FLOOR_MB=1536
+      - NAS_AI_VECTORS_ON_DISK=true
+      - NAS_AI_LOCAL_AI_URL=http://models:8080
+      - NAS_AI_CHAT_URL=http://models:8080
+      - NAS_AI_VISION_URL=http://models:8080
+      - NAS_AI_EMBEDDING_URL=http://models:8080
+      - NAS_AI_RERANK_URL=http://models:8080
+      - NAS_AI_EMBEDDING_MODEL=qwen3-embedding:0.6b
+      - NAS_AI_VISION_MODEL=qwen3-vl:2b
+      - NAS_AI_CHAT_MODEL=qwen3-vl:2b
+      - NAS_AI_RERANK_MODEL=qwen3:0.6b
+      - NAS_AI_TRANSCRIPTION_URL=http://speech:8000
+      - NAS_AI_TRANSCRIPTION_MODEL=Systran/faster-whisper-tiny
+      - NAS_AI_AUTO_INDEX_ENABLED=false
+      - NAS_AI_AUTOMATIC_BACKUP_ENABLED=true
+      - NAS_AI_WATCH_ENABLED=true
+      - NAS_AI_ALLOW_QUERY_TOKEN=false
+      - NAS_AI_ALLOW_CLOUD_ENDPOINTS=false
+      - NAS_AI_TASK_WORKERS=1
+      - NAS_AI_INDEX_WORKERS=1
+      - NAS_AI_FACE_WORKERS=1
+      - NAS_AI_CAPTION_UPGRADE_WORKERS=1
+      - NAS_AI_VISION_CONCURRENCY=1
+    volumes:
+      - ./data:/app/data
+      - ${MEDIA_DIR}:/library:ro
+      - ./uploads:/uploads
+      - ./recycle:/recycle
+  indexer:
+    image: nasaispace/app:ugos-1.25.0-r6
+    restart: unless-stopped
+    entrypoint: ["python", "-Bu", "/opt/space_start.py", "indexer"]
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 640m
+    cpus: 1.0
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      - HOME=/tmp
+      - TZ=Asia/Shanghai
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+      - NAS_AI_DATA_DIR=/app/data
+      - NAS_AI_CACHE_DIR=/app/data/cache
+      - NAS_AI_SCAN_ROOT=/library
+      - NAS_AI_UPLOAD_ROOT=/uploads
+      - NAS_AI_RECYCLE_ROOT=/recycle
+      - NAS_AI_QDRANT_URL=http://qdrant:6333
+      - NAS_AI_MULTIMODAL_ENABLED=true
+      - NAS_AI_MULTIMODAL_URL=http://models:8080
+      - NAS_AI_MULTIMODAL_QUERY_URL=
+      - NAS_AI_MULTIMODAL_BATCH_SIZE=1
+      - NAS_AI_MULTIMODAL_POLL_SECONDS=15
+      - NAS_AI_MULTIMODAL_MEMORY_FLOOR_MB=1536
+      - NAS_AI_VECTORS_ON_DISK=true
+    volumes:
+      - ./data:/app/data
+      - ${MEDIA_DIR}:/library:ro
+      - ./uploads:/uploads:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sqlite3,time; c=sqlite3.connect('file:/app/data/multimodal-index.db?mode=ro',uri=True); r=c.execute('select heartbeat from worker_status where id=1').fetchone(); assert r and time.time()-r[0]<900"]
+      interval: 30s
+      timeout: 6s
+      start_period: 120s
+  models:
+    image: nasaispace/models:ugos-1.25.0-r6
+    entrypoint: ["python3", "-Bu", "/opt/start.py"]
+    user: "1000:1000"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - HOME=/tmp
+      - ARM_REQUIRE_MEDIA=1
+      - ARM_MODEL_IDLE_SECONDS=60
+      - ARM_MODEL_THREADS=3
+      - ARM_MODEL_ADAPTIVE=1
+    mem_limit: 3300m
+    cpus: 3.0
+    stop_grace_period: 25s
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 15s
+      timeout: 6s
+      start_period: 60s
+  speech:
+    image: nasaispace/app:ugos-1.25.0-r6
+    entrypoint: ["python","-Bu","-m","waitress","--listen=0.0.0.0:8000","--threads=2","speech_adapter:app"]
+    user: "1000:1000"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - HOME=/tmp
+      - PYTHONPATH=/opt:/opt/speechlibs
+      - HF_HUB_OFFLINE=1
+      - SPEECH_DEVICE=cpu
+      - SPEECH_LOCAL_FILES_ONLY=true
+      - SPEECH_MODEL=/speech
+      - SPEECH_COMPUTE_TYPE=int8
+      - SPEECH_CPU_THREADS=2
+      - SPEECH_IDLE_UNLOAD_SECONDS=60
+    mem_limit: 832m
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 20s
+      timeout: 6s
+      start_period: 60s
+  qdrant:
+    image: nasaispace/vectors:ugos-1.25.0-r6
+    user: "0:0"
+    entrypoint: ["/bin/sh","-ec","chown 1000:1000 /qdrant/storage; exec setpriv --reuid=1000 --regid=1000 --clear-groups ./entrypoint.sh"]
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./vectors:/qdrant/storage
+    environment:
+      - QDRANT__TELEMETRY_DISABLED=true
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s

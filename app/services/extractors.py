@@ -26,7 +26,7 @@ from app.config import Settings, settings
 from app.services import rknn
 from app.services.braw import braw_preview_frame
 from app.services.hardware import ffmpeg_input_args
-from app.services.local_ai import LocalAIClient
+from app.services.local_ai import LocalAIClient, ModelMemoryPressure
 from app.services.gpr_preview import render_gpr
 from app.services.thumbnails import prefill, reduce_image
 from app.services.look_files import LUT_EXTENSIONS
@@ -201,6 +201,8 @@ def _extract_pdf_sections(
                     try:
                         text = ai.ocr_document_page(rendered, page_number).strip()
                         ocr_pages += 1
+                    except ModelMemoryPressure:
+                        raise
                     except Exception as exc:
                         errors.append(f"ocr: 第{page_number}页 {exc}")
             if not text:
@@ -554,6 +556,12 @@ def split_chunks(text: str, max_chars: int = 1200, overlap: int = 120) -> list[d
     return chunks
 
 
+def _prepared_name(path: Path) -> str:
+    # Keep original filename cues even after reducing a large screenshot.
+    stem = re.sub(r"[^\w.-]+", "-", path.stem, flags=re.UNICODE).strip("-.")[:80] or "image"
+    return f"{stem}.jpg"
+
+
 @contextmanager
 def prepare_caption_upgrade_image(
     file: dict[str, Any],
@@ -587,8 +595,7 @@ def prepare_caption_upgrade_image(
         yield path
         return
     with tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="caption-upgrade-") as directory:
-        stem = re.sub(r"[^\w.-]+", "-", path.stem, flags=re.UNICODE).strip("-.")[:80] or "image"
-        destination = Path(directory) / f"{stem}.jpg"
+        destination = Path(directory) / _prepared_name(path)
         if supported and not requires_conversion:
             try:
                 with Image.open(path) as source:
@@ -628,8 +635,11 @@ def caption_upgrade_content(
     if manual_caption:
         caption = manual_caption
         source = "manual"
+        metadata.pop("vision_route", None)
     else:
         caption = ai.caption_image(prepared_path).strip()
+        if isinstance(ai, LocalAIClient):
+            metadata["vision_route"] = ai.last_vision_route()
         source = "ai"
     if not caption:
         raise RuntimeError("视觉模型未返回描述")
@@ -669,7 +679,10 @@ def upgrade_image_caption(
     return caption, metadata, chunks
 
 
-def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def index_file(
+    file: dict[str, Any], settings: Settings, ai: LocalAIClient, *, defer_embedding: bool = False,
+    checkpoint_photo: bool = False, skip_vision_mb: int = 0,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     path = Path(file["path"])
     if not path.exists():
         raise FileNotFoundError(path)
@@ -711,6 +724,7 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
         result["metadata"]["ocr_pages"] = ocr_pages
         if ocr_errors:
             result["metadata"].setdefault("ai_errors", []).extend(ocr_errors)
+            result["stages"]["vision"] = {"status": "error", "error": ocr_errors[0]}
     elif kind == "image":
         prepared_path = path
         temporary: tempfile.TemporaryDirectory[str] | None = None
@@ -739,29 +753,53 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
                     result["captured_at"] = source_probe.get("captured_at") or result.get("captured_at")
             if file["size"] > 24 * 1024 * 1024 and prepared_path == path:
                 temporary = tempfile.TemporaryDirectory(dir=settings.cache_dir, prefix="image-large-")
-                prepared_path = Path(temporary.name) / "resized.jpg"
+                prepared_path = Path(temporary.name) / _prepared_name(path)
                 _convert_image(path, prepared_path)
             if prepared_path != path:
                 prefill(settings, file, prepared_path)
             prediction = None if manual_caption else rknn.classify(prepared_path)
             if prediction:
-                result["metadata"]["npu_classification"] = prediction
+                engine = "gpu" if prediction.get("backend") == "openvino-gpu" else "npu"
+                result["metadata"][f"{engine}_classification"] = prediction
                 # FTS reads extracted_text and ai_caption, not vector chunks.
                 result["text"] = "\n".join(filter(None, (result["text"], prediction["keywords"])))
-                structured_chunks.append({"content": prediction["keywords"], "source_label": "NPU 图片分类"})
+                structured_chunks.append({"content": prediction["keywords"], "source_label": f"{engine.upper()} 图片分类"})
+            previous = {}
+            if checkpoint_photo and file.get("ai_caption"):
+                try:
+                    cached = json.loads(file.get("metadata_json") or "{}")
+                    if isinstance(cached, dict):
+                        previous = cached
+                except (TypeError, json.JSONDecodeError):
+                    pass
             if manual_caption:
                 result["caption"] = manual_caption
                 result["metadata"].update({"caption_version": 4, "caption_source": "manual"})
                 result["stages"]["vision"] = {"status": "ready", "error": ""}
+            elif (checkpoint_photo and previous.get("arm_photo_stage") == "embedding"
+                  and file.get("ai_caption") and result["quick_hash"] == file.get("quick_hash")):
+                result["caption"] = file["ai_caption"]
+                result["metadata"].update(caption_version=4, caption_source="ai")
+                if "vision_route" in previous:
+                    result["metadata"]["vision_route"] = previous["vision_route"]
+                result["stages"]["vision"] = {"status": "ready", "error": ""}
             elif settings.vision_base_url and settings.vision_model:
                 try:
+                    if skip_vision_mb:
+                        raise ModelMemoryPressure(skip_vision_mb)
                     result["caption"] = ai.caption_image(prepared_path)
+                    if isinstance(ai, LocalAIClient):
+                        result["metadata"]["vision_route"] = ai.last_vision_route()
                     result["metadata"]["caption_version"] = 4
                     result["metadata"]["caption_source"] = "ai"
                     result["stages"]["vision"] = {
                         "status": "ready" if result["caption"] else "missing",
                         "error": "" if result["caption"] else "vision: 模型未返回描述",
                     }
+                except ModelMemoryPressure as exc:
+                    if checkpoint_photo:
+                        exc.photo_result = result
+                    raise
                 except Exception as exc:
                     error = f"vision: {exc}"
                     result["metadata"].setdefault("ai_errors", []).append(error)
@@ -790,6 +828,8 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
                         if description:
                             descriptions.append(f"[{timestamp:.1f}秒] {description}")
                             visual_segments.append({"timestamp": timestamp, "content": description})
+                    except ModelMemoryPressure:
+                        raise
                     except Exception as exc:
                         error = f"vision: {exc}"
                         result["metadata"].setdefault("ai_errors", []).append(error)
@@ -832,6 +872,8 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
                     }
                     if not has_transcript:
                         result["metadata"]["transcription_empty"] = True
+                except ModelMemoryPressure:
+                    raise
                 except Exception as exc:
                     error = f"transcription: {exc}"
                     result["metadata"].setdefault("ai_errors", []).append(error)
@@ -859,14 +901,29 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
         chunks.extend({**chunk, "source_label": "画面描述"} for chunk in split_chunks(result["caption"]))
     if not chunks and result["text"]:
         chunks = [{**chunk, "source_label": "全文"} for chunk in split_chunks(result["text"])]
+    if chunks and defer_embedding:
+        result["stages"]["embedding"] = {"status": "pending", "error": ""}
+    else:
+        embed_index_chunks(result, chunks, settings, ai)
+    return result, chunks
+
+
+def embed_index_chunks(
+    result: dict[str, Any], chunks: list[dict[str, Any]], settings: Settings, ai: LocalAIClient,
+) -> None:
+    """Complete one file in isolation, including its own retry/error metadata."""
     if chunks and settings.embedding_base_url and settings.embedding_model:
         result["stages"]["embedding"] = {"status": "pending", "error": ""}
         for start in range(0, len(chunks), 32):
             batch = chunks[start:start + 32]
             try:
                 embeddings = ai.embeddings([chunk["content"] for chunk in batch])
+                if len(embeddings) != len(batch) or any(not row for row in embeddings):
+                    raise RuntimeError("Embedding 返回向量不完整")
                 for chunk, embedding in zip(batch, embeddings):
                     chunk["embedding"] = embedding
+            except ModelMemoryPressure:
+                raise
             except Exception as exc:
                 error = f"embedding: {exc}"
                 result["metadata"].setdefault("ai_errors", []).append(error)
@@ -879,7 +936,6 @@ def index_file(file: dict[str, Any], settings: Settings, ai: LocalAIClient) -> t
         for name in ("vision", "transcription")
     ):
         result["stages"]["embedding"] = {"status": "blocked", "error": "embedding: 上游内容提取未完成"}
-    return result, chunks
 
 
 def create_thumbnail(path: Path, destination: Path, kind: str, size: int) -> None:

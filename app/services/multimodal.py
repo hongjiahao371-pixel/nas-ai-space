@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+from concurrent.futures import Future
 from contextlib import closing, contextmanager
 from datetime import datetime
 import base64
@@ -19,7 +20,7 @@ import uuid
 import wave
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from PIL import Image, ImageOps
@@ -58,16 +59,18 @@ class MultimodalService:
         self.vectors = VectorStore(replace(settings, qdrant_collection=settings.multimodal_collection,
             vector_backup_dir=settings.vector_backup_dir / "multimodal"))
         self._http = httpx.Client(timeout=httpx.Timeout(180, connect=5))
+        self._validator = LocalAIClient(settings)
         self._gate = threading.Lock()
         self._query_gate = threading.Lock()
         self._cache_lock = threading.Lock()
-        self._cache: dict[str | bytes, tuple[float, list[float]]] = {}
+        self._cache: dict[str | bytes, tuple[float, tuple[float, ...]]] = {}
+        self._inflight: dict[str | bytes, Future[tuple[float, ...]]] = {}
         self.state_path = settings.data_dir / "multimodal-index.db"
         self.stopping=lambda:False
 
     def embed(self, content: Any, timeout: float = 180, *, query_only: bool = False) -> list[float]:
         query_url = self.settings.multimodal_query_url if query_only else ""
-        endpoint = LocalAIClient(self.settings)._validate_endpoint(query_url or self.settings.multimodal_base_url)
+        endpoint = self._validator._validate_endpoint(query_url or self.settings.multimodal_base_url)
         with self._query_gate if query_url else self._gate:
             response = self._http.post(
                 endpoint + "/v1/embeddings",
@@ -80,24 +83,45 @@ class MultimodalService:
                 raise ValueError("多模态服务返回数量不匹配")
             return validate_embedding(data[0]["embedding"])
 
-    def query_embedding(self, query: str) -> list[float]:
+    def _cached_embedding(self, key: str | bytes, ttl: int, infer: Callable[[], list[float]]) -> list[float]:
+        # Only the input vector may be shared. Each caller looks up live results
+        # independently, with its own filters, permissions and freshness checks.
         with self._cache_lock:
-            cached = self._cache.get(query)
-            if cached and time.monotonic() - cached[0] < 600:
+            cached = self._cache.get(key)
+            if cached and time.monotonic() - cached[0] < ttl:
                 return list(cached[1])
-        with self.interactive_request():
+            pending = self._inflight.get(key)
+            owner = pending is None
+            if owner:
+                pending = self._inflight[key] = Future()
+        if not owner:
+            return list(pending.result())
+        try:
+            with self.interactive_request():
+                vector = tuple(infer())
+            with self._cache_lock:
+                if key not in self._cache and len(self._cache) >= 128:
+                    self._cache.pop(next(iter(self._cache)))
+                self._cache[key] = (time.monotonic(), vector)
+            pending.set_result(vector)
+            return list(vector)
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        finally:
+            with self._cache_lock:
+                del self._inflight[key]
+
+    def query_embedding(self, query: str) -> list[float]:
+        def infer():
             content = "task: search result | query: " + query
             # Byte length bounds token count without a second tokenizer. Keep very
             # long inputs on the original, larger context for compatibility.
             if self.settings.multimodal_query_url and len(content.encode("utf-8")) <= 2000:
-                vector = self.embed(content, timeout=60, query_only=True)
-            else:
-                vector = self.embed("task: search result | query: " + query, timeout=60)
-        with self._cache_lock:
-            if len(self._cache) >= 128:
-                self._cache.pop(next(iter(self._cache)))
-            self._cache[query] = (time.monotonic(), vector)
-        return vector
+                return self.embed(content, timeout=60, query_only=True)
+            return self.embed(content, timeout=60)
+
+        return self._cached_embedding(query, 600, infer)
 
     def search(self, query: str, limit: int, kind: str = "", library_ids=None, file_ids=None) -> list[dict]:
         if not self.enabled or kind not in {"", "image", "video", "audio", "document"}:
@@ -239,7 +263,7 @@ class MultimodalService:
             return {'enabled':False,'reachable':False}
         try:
             base_url = self.settings.multimodal_query_url if query_only else self.settings.multimodal_base_url
-            endpoint = LocalAIClient(self.settings)._validate_endpoint(base_url or self.settings.multimodal_base_url)
+            endpoint = self._validator._validate_endpoint(base_url or self.settings.multimodal_base_url)
             response = self._http.get(endpoint+'/health', timeout=5)
             return {'enabled':True,'reachable':response.is_success, 'status':response.json().get('status','unknown')}
         except (httpx.HTTPError,ValueError,KeyError,RuntimeError) as exc:
@@ -288,17 +312,7 @@ class MultimodalService:
         # Changing filters need not rerun inference. Cache vectors, never the
         # reference pixels or the caller's authorized results.
         key = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).digest()
-        with self._cache_lock:
-            cached = self._cache.get(key)
-        if cached and time.monotonic() - cached[0] < 120:
-            vector = cached[1]
-        else:
-            with self.interactive_request():
-                vector = self.embed(content, timeout=90)
-            with self._cache_lock:
-                if len(self._cache) >= 128:
-                    self._cache.pop(next(iter(self._cache)))
-                self._cache[key] = (time.monotonic(), vector)
+        vector = self._cached_embedding(key, 120, lambda: self.embed(content, timeout=90))
         return self.visual_hits(vector, limit, kind, library_ids, file_ids)
 
     def scene_search(self, query: str, limit: int, kind="", library_ids=None, file_ids=None):

@@ -4,9 +4,11 @@ from contextlib import asynccontextmanager
 import asyncio
 import json
 import logging
+import sqlite3
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,16 +18,17 @@ from app.database import Database, utc_now
 from app.services.extractors import (
     caption_upgrade_content,
     embed_caption_upgrade,
+    embed_index_chunks,
     index_file,
     prepare_caption_upgrade_image,
 )
 from app.services.faces import analyze_people
 from app.services.hardware import detect_hardware, memory_runtime
-from app.services import project_colors
+from app.services import arm_photos, project_colors
 from app.services.backup_schedule import BackupSchedule
 from app.services.recovery import create_database_backup, database_points
 from app.services.ingest import collect_project_inbox
-from app.services.local_ai import LocalAIClient
+from app.services.local_ai import LocalAIClient, ModelMemoryPressure
 from app.services.albums import analyze_events, analyze_places
 from app.services.organizer import analyze_duplicates, analyze_similar
 from app.services.proxy import generate_comment_video, generate_library_proxy, generate_look_preview, generate_proxy
@@ -38,6 +41,32 @@ from app.services.workspaces import WorkspaceService
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _PendingImage:
+    """Only small extraction results survive the turn. No decoded frames are kept."""
+
+    original: dict[str, Any]
+    result: dict[str, Any]
+    chunks: list[dict[str, Any]]
+
+    def matches(self, current: dict[str, Any] | None) -> bool:
+        if not current or current.get("status") == "missing":
+            return False
+        for key in ("path", "kind", "size", "mtime_ns", "inode", "manual_caption", "manual_transcript"):
+            if current.get(key) != self.original.get(key):
+                return False
+        try:
+            info = Path(current["path"]).stat()
+        except OSError:
+            return False
+        return (info.st_size == current["size"] and info.st_mtime_ns == current["mtime_ns"]
+                and (not current.get("inode") or info.st_ino == current["inode"]))
+
+
+class _IndexSuperseded(Exception):
+    """A queued source changed while another file was being described."""
 
 
 class TaskManager:
@@ -67,7 +96,12 @@ class TaskManager:
         self.recovery = RecoveryService(database,settings,vectors)
         self.external_notifications = NotificationService(database,settings)
         self.completed_since_prune = 0
+        self._photo_timers: dict[int, asyncio.TimerHandle] = {}
         self._last_album_refresh_at = 0.0
+        self._file_locks = [threading.Lock() for _ in range(64)]
+        self._memory_floor_mb = 0
+        self._memory_retry_at = 0.0
+        self._memory_probe_used = False
         self.runtime_history = RuntimeHistory(settings, database)
         self.maintenance_state: dict[str, Any] = {
             "last_run_at": None,
@@ -115,6 +149,9 @@ class TaskManager:
 
     async def stop(self) -> None:
         self.stopping = True
+        for timer in self._photo_timers.values():
+            timer.cancel()
+        self._photo_timers.clear()
         tasks = [*self.workers, *self.light_workers]
         tasks.extend(task for task in (self.scheduler, self.maintenance, self.backup_scheduler, self.ingest_worker) if task is not None)
         for task in tasks:
@@ -199,7 +236,10 @@ class TaskManager:
         user_id: int | None = None,
     ) -> tuple[int, bool]:
         # 按文件去重：同一文件已有排队/进行中的同类任务时直接复用，避免重复提交堆积重资源任务
-        existing = self.database.active_task_with_file(task_type, file_id)
+        # Running jobs may already have read the old manual values. Coalesce
+        # repeated edits into one pending successor for this file only.
+        manual = task_type == "index_files" and payload.get("source") in {"manual_caption", "manual_transcript"}
+        existing = self.database.active_task_with_file(task_type, file_id, pending_only=manual)
         if existing:
             return int(existing["id"]), True
         return await self.submit(task_type, payload, priority, user_id), False
@@ -223,6 +263,47 @@ class TaskManager:
         except Exception:
             logger.exception("Failed to record task notification")
 
+    def _retry_photo_later(self, task_id: int, priority: int, delay: float) -> None:
+        def enqueue():
+            self._photo_timers.pop(task_id, None)
+            # The worker rechecks task state and handles transient database
+            # errors. A read here could lose the only timer on a locked DB.
+            if not self.stopping:
+                self.queue.put_nowait((priority, task_id))
+        previous = self._photo_timers.pop(task_id, None)
+        if previous:
+            previous.cancel()
+        self._photo_timers[task_id] = asyncio.get_running_loop().call_later(delay, enqueue)
+
+    async def _pause_for_memory(
+        self, task_id: int, priority: int, pressure: ModelMemoryPressure, *, can_resume: bool,
+    ) -> None:
+        if self.stopping or self.database.is_task_cancelled(task_id):
+            self.database.mark_task_cancelled(task_id)
+            return
+        if can_resume and isinstance(pressure, arm_photos.DeferredPhotos):
+            # Retry the transaction only, never the inference. park() checks for
+            # cancellation inside the same transaction on both attempts.
+            try:
+                parked = await asyncio.to_thread(arm_photos.park, self.database, task_id, pressure)
+            except sqlite3.OperationalError:
+                await asyncio.sleep(0.25)
+                parked = await asyncio.to_thread(arm_photos.park, self.database, task_id, pressure)
+            if parked:
+                self._retry_photo_later(task_id, priority, 60)
+            else:
+                self.database.mark_task_cancelled(task_id)
+            return
+        # Keep the job retryable through the existing task center.
+        self._memory_floor_mb = pressure.required_mb
+        self._memory_retry_at = time.monotonic() + 60
+        reason = "内存压力过高，已暂停本批，未完成的文件保留原索引。内存恢复后可重试。"
+        current = self.database.get_task(task_id)
+        self.database.update_task(task_id, current["progress"], reason)
+        self.database.fail_task_with_notification(
+            task_id, current.get("user_id"), reason, title="内存不足，已暂停处理",
+        )
+
     async def _worker(self, _: int, queue: asyncio.PriorityQueue[tuple[int, int]]) -> None:
         while not self.stopping:
             queue_priority, task_id = await queue.get()
@@ -231,6 +312,7 @@ class TaskManager:
             try:
                 while self.quiescing and not self.stopping:
                     await asyncio.sleep(.1)
+                resume = None
                 task = self.database.get_task(task_id)
                 if not task or task["cancel_requested"]:
                     self.database.mark_task_cancelled(task_id)
@@ -239,11 +321,26 @@ class TaskManager:
                 # two copies of its queue entry with the same task id.
                 if task["type"] == "generate_look_preview" and task["status"] != "pending":
                     continue
+                if arm_photos.enabled() and task["type"] in arm_photos.INDEX_TASKS:
+                    if task["status"] != "pending":
+                        continue
+                    resume = self.database.fetchone("SELECT * FROM photo_resume WHERE task_id=?", (task_id,))
+                    if resume:
+                        delay = resume["retry_at"] - time.time()
+                        available = memory_runtime()["available_bytes"]
+                        if delay > 0 or (available and available < resume["required_mb"] * 1024**2):
+                            self.database.execute("UPDATE tasks SET heartbeat_at=? WHERE id=? AND status='pending'",
+                                                  (utc_now(), task_id))
+                            self._retry_photo_later(task_id, queue_priority, min(60, delay) if delay > 0 else 60)
+                            continue
                 self.database.start_task(task_id)
                 task_started = True
                 self.running_workers += 1
                 message = "完成"
-                if task["type"] == "scan_library":
+                if resume:
+                    ids = await asyncio.to_thread(arm_photos.resume_ids, self.database, resume)
+                    message = await self._index_file_ids(task_id, ids)
+                elif task["type"] == "scan_library":
                     message = await self._scan_and_index(task_id, int(task["payload"]["library_id"]))
                 elif task["type"] == "scan_only":
                     message = await self._scan_only(task_id, int(task["payload"]["library_id"]))
@@ -512,6 +609,9 @@ class TaskManager:
                 if self.database.is_task_cancelled(task_id):
                     self.database.mark_task_cancelled(task_id)
                 else:
+                    if task["type"] in {"index_files", "index_pending", "repair_index", "upgrade_captions"}:
+                        self._memory_floor_mb = 0
+                        self._memory_probe_used = False
                     self.database.finish_task_with_notification(
                         task_id,
                         int(task["user_id"]) if task.get("user_id") is not None else None,
@@ -519,6 +619,26 @@ class TaskManager:
                     )
                     if task['type'] not in {'scan_only','scan_library'}:
                         self.external_notifications.enqueue(f'task:{task_id}:completed','task.completed','处理任务已完成',message)
+            except ModelMemoryPressure as exc:
+                try:
+                    exhausted = (isinstance(exc, arm_photos.DeferredPhotos) and resume
+                                 and resume["attempts"] >= 5 and len(exc.files) >= len(ids))
+                    await self._pause_for_memory(task_id, queue_priority, exc, can_resume=not exhausted)
+                except Exception:
+                    # Exceptions inside this handler bypass the worker's outer
+                    # exception branches. Never lose the only ARM worker.
+                    logger.exception("任务 %s 保存暂停进度失败", task_id)
+                    try:
+                        current = self.database.get_task(task_id)
+                        if current and current["status"] == "running":
+                            if current["cancel_requested"]:
+                                self.database.mark_task_cancelled(task_id)
+                            else:
+                                self.database.fail_task_with_notification(
+                                    task_id, current.get("user_id"), "未能保存暂停进度，请检查数据库后重试",
+                                )
+                    except Exception:
+                        logger.exception("任务 %s 暂时无法写入状态，服务重启后将恢复未完成的任务", task_id)
             except InterruptedError:
                 self.database.mark_task_cancelled(task_id)
             except asyncio.CancelledError:
@@ -647,6 +767,14 @@ class TaskManager:
         )
         return await self._index_file_ids(task_id, file_ids, start_progress)
 
+    def _manual_changed(self, file: dict[str, Any]) -> bool:
+        if file.get("kind") not in {"image", "video", "audio"}:
+            return False
+        current = self.database.fetchone(
+            "SELECT manual_caption,manual_transcript FROM files WHERE id=?", (file["id"],)
+        )
+        return not current or any(current[k] != file.get(k, "") for k in ("manual_caption", "manual_transcript"))
+
     async def _index_file_ids(self, task_id: int, file_ids: list[int], start_progress: float = 0.0) -> str:
         file_ids = self.database.allowed_index_files(file_ids)
         total = len(file_ids)
@@ -658,16 +786,29 @@ class TaskManager:
         plan = detect_hardware().plan
         max_workers = self.settings.index_workers or plan.index_workers
         max_workers = max(1, min(max_workers, total))
+        checkpoint = (arm_photos.enabled() and max_workers == 1
+                      and (self.database.get_task(task_id) or {}).get("type") in arm_photos.INDEX_TASKS)
+        # A mixed batch can also hit pressure on a document or a manually captioned
+        # photo. Preserve these IDs alongside the remaining automatic photos.
+        if checkpoint:
+            checkpoint = any(self.database.fetchone(
+                f"SELECT 1 FROM files WHERE kind='image' AND id IN ({','.join('?' for _ in batch)}) LIMIT 1",
+                batch,
+            ) for batch in (file_ids[i:i+800] for i in range(0, total, 800)))
+        waiting = []
+        required_mb = 0
         indexed = 0
         partial = 0
         failed = 0
+        skipped = 0
         pressure_lock = threading.Lock()
         low_memory_lock = threading.Lock()
         pressure_notice_at = 0.0
+        paused = threading.Event()
 
         def wait_for_resources(target: int, message: str) -> bool:
             nonlocal pressure_notice_at
-            while not self.stopping and not self.database.is_task_cancelled(task_id):
+            while not paused.is_set() and not self.stopping and not self.database.is_task_cancelled(task_id):
                 memory = memory_runtime()
                 available = memory["available_bytes"]
                 swap_free = max(0, memory["swap_total_bytes"] - memory["swap_used_bytes"])
@@ -685,24 +826,59 @@ class TaskManager:
                         pressure_notice_at = now
                         self.database.update_task(
                             task_id,
-                            start_progress + (1 - start_progress) * (indexed + partial + failed) / total,
+                            start_progress + (1 - start_progress) * (indexed + partial + failed + skipped) / total,
                             (
                                 f"Swap 仅剩 {swap_free / 1024**2:.0f} MB，等待系统释放资源"
                                 if not swap_ready
                                 else f"可用内存仅 {available / 1024**2:.0f} MB，{message}"
                             ),
                         )
-                time.sleep(2)
+                paused.wait(0.5)
             return False
 
-        def index_one(file_id: int) -> tuple[int, str, str]:
+        def index_one(
+            file_id: int, defer: bool, staged: _PendingImage | None,
+        ) -> tuple[int, str, str] | _PendingImage:
+            with self._file_locks[file_id % len(self._file_locks)]:
+                if paused.is_set() or self.stopping or self.database.is_task_cancelled(task_id):
+                    return file_id, "cancelled", "cancelled"
+                return index_locked(file_id, defer, staged)
+
+        def index_locked(
+            file_id: int, defer: bool, staged: _PendingImage | None,
+        ) -> tuple[int, str, str] | _PendingImage:
+            nonlocal required_mb
             if self.database.ai_excluded(file_id):
                 return file_id, "cancelled", "excluded"
             file = self.database.get_file(file_id)
             if not file:
                 return file_id, "error", "missing"
+            resumable = checkpoint and file["kind"] == "image" and not file.get("manual_caption")
+            guard = staged or (_PendingImage(file, {}, []) if checkpoint else None)
+            result = {}
             try:
-                result, chunks = index_file(file, self.settings, self.ai)
+                if staged is not None:
+                    if not staged.matches(file):
+                        return file_id, "cancelled", "changed"
+                    result, chunks = staged.result, staged.chunks
+                    embed_index_chunks(result, chunks, self.settings, self.ai)
+                elif resumable:
+                    result, chunks = index_file(file, self.settings, self.ai, defer_embedding=True,
+                                                checkpoint_photo=True, skip_vision_mb=required_mb)
+                    if defer and chunks:
+                        return _PendingImage(file, result, chunks)
+                    embed_index_chunks(result, chunks, self.settings, self.ai)
+                elif defer and file["kind"] == "image" and not file.get("manual_caption"):
+                    result, chunks = index_file(file, self.settings, self.ai, defer_embedding=True)
+                    if chunks:
+                        return _PendingImage(file, result, chunks)
+                else:
+                    result, chunks = index_file(file, self.settings, self.ai)
+                if paused.is_set() or self.stopping or self.database.is_task_cancelled(task_id):
+                    return file_id, "cancelled", "cancelled"
+                if (self._manual_changed(file)
+                        or guard is not None and not guard.matches(self.database.get_file(file_id))):
+                    return file_id, "cancelled", "changed"
                 if self.database.ai_excluded(file_id):
                     return file_id, "cancelled", "excluded"
                 stages = result.get("stages") or {}
@@ -733,6 +909,10 @@ class TaskManager:
                 previous_points = self.vectors.file_points(file_id) if previous_content and embedded else []
                 new_ids = self.vectors.stage_file(file, chunks) if embedded else []
                 try:
+                    if (paused.is_set() or self.stopping or self.database.is_task_cancelled(task_id)
+                            or self.database.ai_excluded(file_id) or self._manual_changed(file)
+                            or guard is not None and not guard.matches(self.database.get_file(file_id))):
+                        raise _IndexSuperseded()
                     final_status = self.database.finish_file_index(
                         file_id,
                         result,
@@ -757,7 +937,27 @@ class TaskManager:
                     except Exception:
                         logger.warning("Failed to remove stale index vectors for file %s", file_id, exc_info=True)
                 return file_id, final_status, ""
+            except ModelMemoryPressure as exc:
+                if checkpoint:
+                    if (self.stopping or self.database.is_task_cancelled(task_id)
+                            or self.database.ai_excluded(file_id)
+                            or not _PendingImage(file, {}, []).matches(self.database.get_file(file_id))):
+                        return file_id, "cancelled", "changed"
+                    ready = getattr(exc, "photo_result", result)
+                    if resumable:
+                        arm_photos.checkpoint(self.database, task_id, file, ready)
+                    required_mb = max(required_mb, exc.required_mb)
+                    waiting.append((file_id, file["size"], file["mtime_ns"], file["inode"],
+                                    file["status"], file.get("indexed_at"), file["path"],
+                                    arm_photos.edit_signature(file)))
+                    return file_id, "waiting", ""
+                paused.set()
+                raise
+            except _IndexSuperseded:
+                return file_id, "cancelled", "changed"
             except Exception as exc:
+                if paused.is_set() or self._manual_changed(file):
+                    return file_id, "cancelled", "changed"
                 self.database.fail_file_index(
                     file_id,
                     f"{type(exc).__name__}: {exc}",
@@ -766,7 +966,9 @@ class TaskManager:
                 )
                 return file_id, "error", str(exc)
 
-        def process(file_id: int) -> tuple[int, str, str]:
+        def process(
+            file_id: int, *, defer: bool = False, staged: _PendingImage | None = None,
+        ) -> tuple[int, str, str] | _PendingImage:
             if self.stopping or self.database.is_task_cancelled(task_id):
                 return file_id, "cancelled", "cancelled"
             minimum = self.settings.min_available_memory_bytes
@@ -776,15 +978,69 @@ class TaskManager:
                 with low_memory_lock:
                     if not wait_for_resources(emergency, "进入低内存单路模式"):
                         return file_id, "cancelled", "cancelled"
-                    return index_one(file_id)
+                    return index_one(file_id, defer, staged)
             if not wait_for_resources(minimum, "等待系统释放资源"):
                 return file_id, "cancelled", "cancelled"
-            return index_one(file_id)
+            return index_one(file_id, defer, staged)
 
         loop = asyncio.get_running_loop()
 
+        def record(outcome: tuple[int, str, str]) -> None:
+            nonlocal indexed, partial, failed, skipped
+            _, final_status, _ = outcome
+            if final_status == "waiting":
+                return
+            if final_status == "cancelled":
+                if self.stopping or self.database.is_task_cancelled(task_id):
+                    return
+                skipped += 1
+            indexed += int(final_status == "ready")
+            partial += int(final_status == "partial")
+            failed += int(final_status not in {"ready", "partial", "cancelled"})
+            done = indexed + partial + failed + skipped
+            if done and (done % 10 == 0 or done == total):
+                progress = start_progress + (1 - start_progress) * done / total
+                self.database.update_task(
+                    task_id, progress,
+                    f"已处理 {done:,}/{total:,}，完整 {indexed:,}，部分完成 {partial:,}，失败 {failed:,}"
+                    + (f"，跳过 {skipped:,}" if skipped else ""),
+                    done, total,
+                )
+
+        def run_serial() -> None:
+            # On a shared single-worker endpoint, alternate VV EE instead of
+            # VE VE. Never wait for a future task or hold multiple decoded images.
+            i = 0
+            while i < total and not self.stopping and not self.database.is_task_cancelled(task_id):
+                file_id = file_ids[i]
+                i += 1
+                pair = bool(
+                    i < total and file_ids[i] != file_id
+                    and self.database.fetchone(
+                        "SELECT 1 FROM files WHERE id = ? AND kind = 'image' AND manual_caption = ''",
+                        (file_ids[i],),
+                    )
+                    and self._background_resource_state()["mode"] != "blocked"
+                )
+                first = process(file_id, defer=pair)
+                if not isinstance(first, _PendingImage):
+                    record(first)
+                    continue
+                if self._background_resource_state()["mode"] == "blocked":
+                    record(process(file_id, staged=first))
+                    continue
+                second_id = file_ids[i]
+                i += 1
+                second = process(second_id, defer=True)
+                record(process(file_id, staged=first))
+                record(process(second_id, staged=second) if isinstance(second, _PendingImage) else second)
+
         def run_pool() -> tuple[int, int, int]:
-            nonlocal indexed, partial, failed
+            if (total > 1 and max_workers == 1 and self.settings.vision_base_url
+                    and self.settings.embedding_base_url == self.settings.vision_base_url
+                    and self.settings.vision_model and self.settings.embedding_model):
+                run_serial()
+                return indexed, partial, failed
             with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="index") as executor:
                 iterator = iter(file_ids)
                 pending = set()
@@ -800,33 +1056,31 @@ class TaskManager:
                         break
                     completed, pending = wait(pending, return_when=FIRST_COMPLETED)
                     for future in completed:
-                        _, final_status, _ = future.result()
-                        indexed += int(final_status == "ready")
-                        partial += int(final_status == "partial")
-                        failed += int(final_status not in {"ready", "partial", "cancelled"})
-                        done = indexed + partial + failed
-                        if done % 10 == 0 or done == total:
-                            progress = start_progress + (1 - start_progress) * done / total
-                            self.database.update_task(
-                                task_id,
-                                progress,
-                                f"已处理 {done:,}/{total:,}，完整 {indexed:,}，部分完成 {partial:,}，失败 {failed:,}",
-                                done,
-                                total,
-                            )
+                        record(future.result())
                         try:
                             pending.add(executor.submit(process, next(iterator)))
                         except StopIteration:
                             pass
             return indexed, partial, failed
 
-        await loop.run_in_executor(None, run_pool)
+        try:
+            await loop.run_in_executor(None, run_pool)
+            if waiting:
+                raise arm_photos.DeferredPhotos(required_mb, waiting)
+        except ModelMemoryPressure:
+            done = indexed + partial + failed + skipped
+            self.database.update_task(
+                task_id, start_progress + (1 - start_progress) * done / total,
+                "内存不足，已暂停本批", done, total,
+            )
+            raise
         if indexed:
             await self._queue_album_refresh()
         remaining = int(self.database.pending_summary()["total"])
         return (
             f"本批完整索引 {indexed:,} 个，部分完成 {partial:,}，失败 {failed:,}，"
-            f"全库待处理 {remaining:,}，待修复 {self.database.repair_count():,}"
+            + (f"跳过 {skipped:,}，" if skipped else "")
+            + f"全库待处理 {remaining:,}，待修复 {self.database.repair_count():,}"
         )
 
     def _background_resource_state(self, memory: dict[str, int] | None = None) -> dict[str, Any]:
@@ -885,13 +1139,24 @@ class TaskManager:
         stage_totals = {"prepare": 0.0, "vision": 0.0, "embedding": 0.0, "commit": 0.0}
         input_bytes = 0
 
+        paused = threading.Event()
+
+        def check_cancelled():
+            if paused.is_set() or self.stopping or self.database.is_task_cancelled(task_id):
+                raise InterruptedError()
+
         def retry_stage(callback: Any) -> Any:
             last_error: Exception | None = None
             for attempt, delay in enumerate((0, 5, 15), 1):
-                if delay:
-                    time.sleep(delay)
+                for _ in range(2 * delay):
+                    check_cancelled()
+                    time.sleep(0.5)
+                check_cancelled()
                 try:
                     return callback()
+                except ModelMemoryPressure:
+                    paused.set()
+                    raise
                 except Exception as exc:
                     last_error = exc
                     text = f"{type(exc).__name__}: {exc}"
@@ -902,6 +1167,10 @@ class TaskManager:
             raise RuntimeError("模型阶段未完成")
 
         def upgrade_one(file_id: int) -> tuple[bool, str, dict[str, float | int]]:
+            with self._file_locks[file_id % len(self._file_locks)]:
+                return upgrade_locked(file_id)
+
+        def upgrade_locked(file_id: int) -> tuple[bool, str, dict[str, float | int]]:
             metrics: dict[str, float | int] = {
                 "prepare": 0.0, "vision": 0.0, "embedding": 0.0, "commit": 0.0, "input_bytes": 0,
             }
@@ -922,11 +1191,17 @@ class TaskManager:
                 embedding_started = time.monotonic()
                 retry_stage(lambda: embed_caption_upgrade(chunks, self.ai))
                 metrics["embedding"] = time.monotonic() - embedding_started
+                check_cancelled()
+                if self._manual_changed(file) or self.database.ai_excluded(file_id):
+                    return False, "素材已更新", metrics
                 commit_started = time.monotonic()
                 previous_points = self.vectors.file_points(file_id)
                 previous_ids = [int(point["id"]) for point in previous_points]
                 new_ids = self.vectors.stage_file(file, chunks)
                 try:
+                    check_cancelled()
+                    if self._manual_changed(file) or self.database.ai_excluded(file_id):
+                        raise _IndexSuperseded()
                     self.database.apply_caption_upgrade(file_id, caption, metadata, chunks)
                 except Exception:
                     if previous_points:
@@ -945,7 +1220,14 @@ class TaskManager:
                     logger.warning("Failed to remove stale caption vectors for file %s", file_id, exc_info=True)
                 metrics["commit"] = time.monotonic() - commit_started
                 return True, "", metrics
+            except ModelMemoryPressure:
+                paused.set()
+                raise
+            except (_IndexSuperseded, InterruptedError):
+                return False, "处理已暂停或素材已更新", metrics
             except Exception as exc:
+                if paused.is_set() or self._manual_changed(file):
+                    return False, "处理已暂停或素材已更新", metrics
                 last_error = f"{type(exc).__name__}: {exc}"
             self.database.record_caption_upgrade_failure(
                 file_id,
@@ -993,7 +1275,7 @@ class TaskManager:
                             processed,
                             total,
                         )
-                        abort = abort or consecutive_service_errors >= 3
+                        abort = abort or paused.is_set() or consecutive_service_errors >= 3
                         if not abort:
                             try:
                                 pending.add(executor.submit(upgrade_one, next(iterator)))
@@ -1242,6 +1524,12 @@ class TaskManager:
                     return update("submitted", "正在补充项目素材颜色", last_task_id=task_id)
             return update("idle", "没有待处理项目")
 
+        if self._memory_floor_mb:
+            if self._memory_probe_used:
+                return update("waiting_resources", "模型仍缺少内存，请在内存恢复后从任务中心重试")
+            if time.monotonic() < self._memory_retry_at or resource["available_memory_bytes"] < self._memory_floor_mb << 20:
+                return update("waiting_resources", f"模型等待至少 {self._memory_floor_mb} MiB 可用内存")
+
         if repair_count or pending_count:
             if resource["mode"] != "ready":
                 return update("waiting_resources", resource["reason"])
@@ -1272,6 +1560,8 @@ class TaskManager:
                 {"limit": limit, "source": "schedule", "resource_mode": resource["mode"]},
                 priority=1,
             )
+        if self._memory_floor_mb:
+            self._memory_probe_used = True
         submitted_at = datetime.now().astimezone().isoformat(timespec="seconds")
         return update(
             "submitted",

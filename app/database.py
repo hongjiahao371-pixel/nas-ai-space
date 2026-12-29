@@ -119,6 +119,17 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_priority ON tasks(status, priority DESC, id);
 
+CREATE TABLE IF NOT EXISTS photo_resume (
+    task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    files TEXT NOT NULL, required_mb INTEGER NOT NULL, attempts INTEGER NOT NULL, retry_at REAL NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS clear_photo_resume AFTER UPDATE OF status ON tasks
+WHEN NEW.status NOT IN ('pending','running')
+BEGIN
+    DELETE FROM photo_resume WHERE task_id=NEW.id;
+END;
+
 CREATE TABLE IF NOT EXISTS caption_upgrade_attempts (
     file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
     target_version INTEGER NOT NULL DEFAULT 4,
@@ -1005,6 +1016,9 @@ class Database:
                 "longitude": "ALTER TABLE files ADD COLUMN longitude REAL",
                 "perceptual_hash": "ALTER TABLE files ADD COLUMN perceptual_hash TEXT NOT NULL DEFAULT ''",
                 "content_hash": "ALTER TABLE files ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''",
+                "ai_caption": "ALTER TABLE files ADD COLUMN ai_caption TEXT NOT NULL DEFAULT ''",
+                "metadata_json": "ALTER TABLE files ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'",
+                "inode": "ALTER TABLE files ADD COLUMN inode INTEGER NOT NULL DEFAULT 0",
                 "manual_caption": "ALTER TABLE files ADD COLUMN manual_caption TEXT NOT NULL DEFAULT ''",
                 "manual_transcript": "ALTER TABLE files ADD COLUMN manual_transcript TEXT NOT NULL DEFAULT ''",
                 "metadata_status": "ALTER TABLE files ADD COLUMN metadata_status TEXT NOT NULL DEFAULT 'ready'",
@@ -1234,7 +1248,11 @@ class Database:
     def _normalize_pending_stages(connection: sqlite3.Connection) -> None:
         connection.execute(
             """UPDATE files SET metadata_status = 'ready',
-               vision_status = CASE WHEN kind IN ('image', 'video') THEN 'pending' ELSE 'not_applicable' END,
+               vision_status = CASE
+                 WHEN kind='image' AND ai_caption<>'' AND vision_status='ready'
+                      AND CASE WHEN json_valid(metadata_json)
+                               THEN json_extract(metadata_json, '$.arm_photo_stage')='embedding' END THEN 'ready'
+                 WHEN kind IN ('image', 'video') THEN 'pending' ELSE 'not_applicable' END,
                transcription_status = CASE WHEN kind IN ('video', 'audio') THEN 'pending' ELSE 'not_applicable' END,
                embedding_status = CASE
                  WHEN kind IN ('image', 'video', 'audio', 'document') THEN 'pending'
@@ -1401,17 +1419,17 @@ class Database:
                 roots = (mount_path(Path(row["path"])) for row in connection.execute("SELECT path FROM libraries"))
                 nested = tuple(str(root) + os.sep for root in roots if root != scan_root and root.is_relative_to(scan_root))
             paths = sorted({str(values["path"]) for values in values_list})
-            existing_by_path: dict[str, tuple[int, Any, Any, str, str, str, int]] = {}
+            existing_by_path: dict[str, tuple[int, Any, Any, str, str, str, int, int]] = {}
             for start in range(0, len(paths), 900):  # SQLite 单条语句变量上限 999，留余量分批
                 batch = paths[start:start + 900]
                 placeholders = ",".join("?" for _ in batch)
                 for row in connection.execute(
-                    f"SELECT id, path, size, mtime_ns, kind, status, mime_type, library_id FROM files WHERE path IN ({placeholders})",
+                    f"SELECT id, path, size, mtime_ns, kind, status, mime_type, library_id, inode FROM files WHERE path IN ({placeholders})",
                     batch,
                 ):
                     existing_by_path[str(row["path"])] = (
                         int(row["id"]), row["size"], row["mtime_ns"], row["kind"], row["status"],
-                        row["mime_type"], row["library_id"],
+                        row["mime_type"], row["library_id"], row["inode"],
                     )
             unchanged: list[tuple[Any, ...]] = []
             for values in values_list:
@@ -1421,7 +1439,9 @@ class Database:
                         continue
                     if not existing and nested and values["path"].startswith(nested):
                         continue
-                changed = not existing or existing[1:4] != (values["size"], values["mtime_ns"], values["kind"]) or existing[4] == "missing"
+                changed = (not existing or existing[1:4] != (values["size"], values["mtime_ns"], values["kind"])
+                           or existing[4] == "missing"
+                           or (values["kind"] == "image" and existing[7] != values["inode"]))
                 if existing and changed:
                     connection.execute(
                         """UPDATE files SET library_id = ?, relative_path = ?, name = ?, extension = ?, kind = ?,
@@ -1438,6 +1458,13 @@ class Database:
                             values.get("scan_token", ""), now, existing[0],
                         ),
                     )
+                    if existing[3] == "image" and existing[4] == "pending":
+                        cleared = connection.execute(
+                            """UPDATE files SET metadata_json='{}', extracted_text='', ai_caption=''
+                               WHERE id=? AND indexed_at IS NULL AND manual_caption=''
+                               AND metadata_json LIKE '%"arm_photo_stage"%'""", (existing[0],))
+                        if cleared.rowcount:
+                            connection.execute("DELETE FROM files_fts WHERE rowid=?", (existing[0],))
                     connection.execute("DELETE FROM similarity_group_files WHERE file_id = ?", (existing[0],))
                     if existing[3] == "other" and values["kind"] in {"image", "video"}:
                         connection.execute(
@@ -1456,7 +1483,7 @@ class Database:
                         )
                     existing_by_path[values["path"]] = (
                         existing[0], values["size"], values["mtime_ns"], values["kind"], "pending",
-                        values["mime_type"], values["library_id"],
+                        values["mime_type"], values["library_id"], values["inode"],
                     )
                     results.append((existing[0], True))
                 elif existing:
@@ -1482,7 +1509,7 @@ class Database:
                     new_id = int(cursor.lastrowid)
                     existing_by_path[values["path"]] = (
                         new_id, values["size"], values["mtime_ns"], values["kind"], "pending",
-                        values["mime_type"], values["library_id"],
+                        values["mime_type"], values["library_id"], values["inode"],
                     )
                     results.append((new_id, True))
             if unchanged:
@@ -2198,11 +2225,15 @@ class Database:
                 return row
         return None
 
-    def active_task_with_file(self, task_type: str, file_id: int) -> dict[str, Any] | None:
+    def active_task_with_file(
+        self, task_type: str, file_id: int, *, pending_only: bool = False,
+    ) -> dict[str, Any] | None:
         rows = self.fetchall(
             """SELECT * FROM tasks WHERE type = ? AND status IN ('pending', 'running')
+               AND cancel_requested = 0 AND (? = 0 OR
+                   (status = 'pending' AND NOT EXISTS (SELECT 1 FROM photo_resume WHERE task_id=tasks.id)))
                ORDER BY priority DESC, id""",
-            (task_type,),
+            (task_type, int(pending_only)),
         )
         for row in rows:
             try:

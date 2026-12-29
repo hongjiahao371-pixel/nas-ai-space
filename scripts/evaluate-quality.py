@@ -37,6 +37,13 @@ def matches(value: str, patterns: list[str]) -> bool:
     return any(pattern.casefold() in normalized for pattern in patterns)
 
 
+def labels(case: dict, key: str) -> list[str]:
+    values = case.get(key)
+    if not isinstance(values, list):
+        return []
+    return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+
 class Client:
     def __init__(self, base_url: str, token: str, timeout: int):
         self.base_url = base_url.rstrip("/")
@@ -75,10 +82,23 @@ def evaluate_search(client: Client, cases: list[dict[str, Any]]) -> tuple[list[d
     latencies = []
     for case in cases:
         top_k = max(1, int(case.get("top_k", 5)))
+        expected = labels(case, "expected_any")
+        exact = {v.casefold() for v in labels(case, "expected_exact")}
+        forbidden = labels(case, "forbidden_top1")
+        negative = case.get("expect_empty") is True
+        if negative == bool(expected or exact):
+            reports.append({
+                "type": "search", "name": str(case.get("name") or case["query"]),
+                "passed": False, "invalid_labels": True, "rank": None,
+                "hit_at_1": 0, "hit_at_5": 0, "recall_at_k": 0, "reciprocal_rank": 0,
+                "error": "Set expected_any or expected_exact, or mark a negative query with expect_empty.",
+            })
+            continue
         params = urllib.parse.urlencode({
             "q": str(case["query"]),
             "kind": str(case.get("kind") or ""),
-            "limit": max(top_k, int(case.get("limit", 20))),
+            "limit": max(5, top_k, int(case.get("limit", 20))),
+            "media_first": str(bool(case.get("media_first", False))).lower(),
             "precise": str(bool(case.get("precise", True))).lower(),
             "semantic": str(bool(case.get("semantic", True))).lower(),
         })
@@ -90,6 +110,9 @@ def evaluate_search(client: Client, cases: list[dict[str, Any]]) -> tuple[list[d
                 "type": "search",
                 "name": str(case.get("name") or case["query"]),
                 "passed": False,
+                "expect_empty": negative,
+                "hit_at_1": 0,
+                "hit_at_5": 0,
                 "rank": None,
                 "recall_at_k": 0,
                 "reciprocal_rank": 0,
@@ -101,17 +124,24 @@ def evaluate_search(client: Client, cases: list[dict[str, Any]]) -> tuple[list[d
             continue
         latencies.append(latency)
         results = payload.get("results") or []
-        names = [str(item.get("name") or item.get("relative_path") or "") for item in results[:top_k]]
-        expected = [str(value) for value in case.get("expected_any", [])]
-        forbidden = [str(value) for value in case.get("forbidden_top1", [])]
-        rank = next((index + 1 for index, name in enumerate(names) if matches(name, expected)), None) if expected else 1
+        names = [str(item.get("name") or item.get("relative_path") or "") for item in results[:max(5, top_k)]]
+        found = next((i for i, name in enumerate(names, 1)
+                      if name.casefold() in exact or matches(name, expected)), None)
+        rank = found if found and found <= top_k else None
         confidence = float(results[0].get("confidence") or 0) if results else 0.0
-        passed = bool(rank) and not (names and forbidden and matches(names[0], forbidden))
-        passed = passed and confidence >= float(case.get("min_top_confidence", 0))
+        forbidden_hit = bool(names and matches(names[0], forbidden))
+        passed = not results if negative else (
+            bool(rank) and not forbidden_hit and confidence >= float(case.get("min_top_confidence", 0))
+        )
         reports.append({
             "type": "search",
             "name": str(case.get("name") or case["query"]),
             "passed": passed,
+            "expect_empty": negative,
+            "false_positive": negative and bool(results),
+            "forbidden_top1_hit": forbidden_hit,
+            "hit_at_1": int(found == 1),
+            "hit_at_5": int(found is not None and found <= 5),
             "rank": rank,
             "recall_at_k": 1 if rank else 0,
             "reciprocal_rank": 1 / rank if rank else 0,
@@ -126,6 +156,14 @@ def evaluate_ask(client: Client, cases: list[dict[str, Any]]) -> tuple[list[dict
     reports = []
     latencies = []
     for case in cases:
+        expected_sources = labels(case, "expected_sources_any")
+        if not expected_sources:
+            reports.append({
+                "type": "ask", "name": str(case.get("name") or case["question"]),
+                "passed": False, "source_hit": False, "invalid_labels": True,
+                "error": "Set expected_sources_any to one or more verified source names.",
+            })
+            continue
         try:
             payload, latency = client.request(
                 "POST",
@@ -155,9 +193,8 @@ def evaluate_ask(client: Client, cases: list[dict[str, Any]]) -> tuple[list[dict
         citations = [int(value) for value in re.findall(r"\[(\d+)]", answer)]
         citations_valid = bool(citations) and all(1 <= value <= len(sources) for value in citations)
         source_names = [str(source.get("name") or source.get("relative_path") or "") for source in sources]
-        expected_sources = [str(value) for value in case.get("expected_sources_any", [])]
-        answer_terms = [str(value) for value in case.get("required_answer_terms", [])]
-        source_hit = not expected_sources or any(matches(name, expected_sources) for name in source_names)
+        answer_terms = labels(case, "required_answer_terms")
+        source_hit = any(matches(name, expected_sources) for name in source_names)
         term_hits = sum(1 for term in answer_terms if term.casefold() in answer.casefold())
         term_coverage = term_hits / len(answer_terms) if answer_terms else 1.0
         passed = (
@@ -206,27 +243,38 @@ def main() -> int:
 
     reports = search_reports + ask_reports
     passed = sum(1 for report in reports if report["passed"])
-    search_recall = statistics.fmean(report["recall_at_k"] for report in search_reports) if search_reports else 1.0
-    search_mrr = statistics.fmean(report["reciprocal_rank"] for report in search_reports) if search_reports else 1.0
-    ask_pass_rate = statistics.fmean(int(report["passed"]) for report in ask_reports) if ask_reports else 1.0
+    positives = [r for r in search_reports if not (r.get("expect_empty") or r.get("invalid_labels"))]
+    negatives = [r for r in search_reports if r.get("expect_empty")]
+    invalid = sum(bool(r.get("invalid_labels")) for r in reports)
+    search_recall = statistics.fmean(r["recall_at_k"] for r in positives) if positives else 0.0
+    search_mrr = statistics.fmean(r["reciprocal_rank"] for r in positives) if positives else 0.0
+    ask_pass_rate = statistics.fmean(int(r["passed"]) for r in ask_reports) if ask_reports else 0.0
     thresholds = cases.get("thresholds") or {}
     summary = {
         "passed": passed,
         "total": len(reports),
-        "pass_rate": round(passed / len(reports), 4) if reports else 1.0,
-        "search_recall_at_k": round(search_recall, 4),
-        "search_mrr": round(search_mrr, 4),
-        "ask_pass_rate": round(ask_pass_rate, 4),
+        "pass_rate": round(passed / len(reports), 4) if reports else 0.0,
+        "invalid_labels": invalid,
+        "positive_queries": len(positives),
+        "negative_queries": len(negatives),
+        "false_positives": sum(r.get("false_positive", False) for r in negatives),
+        "forbidden_top1_hits": sum(r.get("forbidden_top1_hit", False) for r in search_reports),
+        "search_hit_at_1": round(statistics.fmean(r["hit_at_1"] for r in positives), 4) if positives else None,
+        "search_hit_at_5": round(statistics.fmean(r["hit_at_5"] for r in positives), 4) if positives else None,
+        "search_recall_at_k": round(search_recall, 4) if positives else None,
+        "search_mrr": round(search_mrr, 4) if positives else None,
+        "ask_pass_rate": round(ask_pass_rate, 4) if ask_reports else None,
         "search_latency_p50_seconds": round(percentile(search_latencies, 0.5), 3),
         "search_latency_p95_seconds": round(percentile(search_latencies, 0.95), 3),
         "ask_latency_p50_seconds": round(percentile(ask_latencies, 0.5), 3),
         "ask_latency_p95_seconds": round(percentile(ask_latencies, 0.95), 3),
     }
     accepted = (
-        summary["pass_rate"] >= float(thresholds.get("min_pass_rate", 0.8))
-        and search_recall >= float(thresholds.get("min_search_recall_at_k", 0.8))
-        and search_mrr >= float(thresholds.get("min_search_mrr", 0.6))
-        and ask_pass_rate >= float(thresholds.get("min_ask_pass_rate", 0.75))
+        bool(reports) and not invalid
+        and summary["pass_rate"] >= float(thresholds.get("min_pass_rate", 0.8))
+        and (not positives or search_recall >= float(thresholds.get("min_search_recall_at_k", 0.8)))
+        and (not positives or search_mrr >= float(thresholds.get("min_search_mrr", 0.6)))
+        and (not ask_reports or ask_pass_rate >= float(thresholds.get("min_ask_pass_rate", 0.75)))
         and (
             not search_latencies
             or summary["search_latency_p95_seconds"] <= float(thresholds.get("max_search_p95_seconds", 15))

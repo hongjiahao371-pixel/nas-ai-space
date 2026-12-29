@@ -70,6 +70,15 @@ class IntegrationApiTests(unittest.TestCase):
         self.assertEqual(self.db.fetchone('SELECT COUNT(*) n FROM files')['n'],before)
         self.assertEqual(self.db.fetchone('SELECT COUNT(*) n FROM tasks')['n'],0)
 
+    def test_cold_model_pressure_is_explicit_and_does_not_retry(self):
+        from app.services.local_ai import ModelMemoryPressure
+        with patch.object(self.main.state.ai, 'analyze_image', side_effect=ModelMemoryPressure()) as model:
+            r = self.client.post('/api/integrations/vision', content=b'raw', headers=self.headers)
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.headers['retry-after'], '60')
+        self.assertIn('内存', r.json()['detail'])
+        model.assert_called_once()
+
     def test_body_question_and_model_errors_are_bounded(self):
         with patch.object(self.main.state.ai,'analyze_image',side_effect=ValueError('bad')):
             self.assertEqual(self.client.post('/api/integrations/vision',content=b'bad',headers=self.headers).status_code,400)

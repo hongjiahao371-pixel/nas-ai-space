@@ -1,11 +1,12 @@
 # ARM64 离线部署
 
-v1.24.1 提供支持 amd64、arm64 的公共应用和媒体镜像。这里的轻量配置使用独立 Compose 项目、数据库和管理命令，适合 8 GB ARM NAS。请与通用安装分开目录及端口。启用该配置后，健康接口另外返回 `edition=arm-1`。仅更新通用版镜像不会更改驱动映射和模型服务。
+v1.25.0 提供支持 amd64、arm64 的公共应用和媒体镜像。这里的轻量配置使用独立 Compose 项目、数据库和管理命令，适合 8 GB ARM NAS。请与通用安装分开目录及端口。启用该配置后，健康接口另外返回 `edition=arm-1`。仅更新通用版镜像不会更改驱动映射和模型服务。
 
 ## 硬件与资源
 
 - 需要 64 位 Linux、Docker Engine、Compose v2 或更高版本、Python 3.10 或更高版本。建议至少预留 15 GB 安装空间，另留缩略图、备份及素材空间。
 - 启动脚本读取主机内存。8 GiB 及以下默认用轻量档，任务、文件索引、人脸、描述升级、视觉推理各 1 路。高于 8 GiB 默认用标准档。保留 `.env` 中显式指定的工作线程数。更小内存设备未做完整验证。
+- 轻量档（`NAS_AI_ARM_PROFILE=light`）使用单路索引时，照片遇到模型内存保护会保存进度，资源恢复后补做剩余步骤。没有 NPU 也能续跑。等待期间可先按已生成的标签或文字搜索，完整描述和向量就绪之前仍显示待处理。持续内存不足会延长等待时间。
 - 本地模型网关一次加载一个模型，覆盖问答及图片描述、文本向量、重排和图文向量；同一模型复用，切换前先停止旧进程。语音服务单独管理。默认闲置 60 秒释放，健康探测不会加载模型。多种任务同时提交时可能排队。纯文字长资料会按可用上下文缩短旧对话及每份证据，保留编号，可能遗漏中间内容。
 - 图片分类仅用 RK3588 系列 NPU，可信的候选标签同时写入元数据、全文和语义索引。人工描述优先。详细视觉描述、语音、问答与图文向量仍由 CPU 完成。旧照片需要重新索引才会添加分类。
 - RKMPP 适用于兼容的 H.264 视频代理。运行失败时重用原始素材走软件编码。硬编采用不同的码率策略，文件大小与画质会有差异。系统更新后如需更新 FFmpeg，请先停服务并把旧的 `runtime/rkmpp` 移至备份目录。
@@ -19,9 +20,9 @@ v1.24.1 提供支持 amd64、arm64 的公共应用和媒体镜像。这里的轻
 3. 使用 Docker 拉取应用、媒体和向量库镜像。另按下方命令构建语音服务，或用 `NAS_AI_ARM_SPEECH_IMAGE` 指向已核验、提供 faster-whisper、Flask 和 Waitress 的本机镜像。公开媒体镜像已包含按需模型网关。
 
 ```bash
-docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.1
+docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.25.0
 docker build -f Dockerfile.arm-speech -t nas-ai-space:arm-speech .
-docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.24.1-media
+docker pull ghcr.io/hongjiahao371-pixel/nas-ai-space:1.25.0-media
 docker pull qdrant/qdrant:v1.18.2-unprivileged
 ```
 

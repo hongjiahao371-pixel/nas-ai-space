@@ -1,6 +1,11 @@
-# Optional offline rebuild using the verified ARM64 dependencies from v1.23.0 without downloading packages.
+# Optional rebuild using the verified ARM64 dependencies from v1.23.0.
+# Set WITH_LOCAL_OCR=0 for an offline rebuild with vision-only fallback.
 ARG NAS_AI_ARM_BASE=ghcr.io/hongjiahao371-pixel/nas-ai-space@sha256:0efdbe95e84a62bfeee32b170d3f0501bfbaad9d2d1d1cd22dd5be6bda3a1e20
 FROM ${NAS_AI_ARM_BASE}
+ARG WITH_LOCAL_OCR=1
+RUN if [ "$WITH_LOCAL_OCR" = 1 ]; then \
+        apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim \
+        && rm -rf /var/lib/apt/lists/*; fi
 COPY app /app/app
 COPY integrations/browser-clipper /app/integrations/browser-clipper
-LABEL org.opencontainers.image.version="1.24.1"
+LABEL org.opencontainers.image.version="1.25.0"

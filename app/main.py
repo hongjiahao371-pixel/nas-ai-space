@@ -46,7 +46,7 @@ from app.services.office_preview import office_pdf_path
 from app.services.extractors import BROWSER_IMAGE_PREVIEW_EXTENSIONS, DESIGN_EXTENSIONS, create_thumbnail
 from app.services.hardware import detect_hardware, memory_runtime, runtime_metrics
 from app.services.ingest import project_inbox
-from app.services.local_ai import LocalAIClient
+from app.services.local_ai import LocalAIClient, ModelMemoryPressure
 from app.services.look_files import LUT_EXTENSIONS
 from app.services.productivity import ARTIFACT_TYPES, ProductivityService
 from app.services.proxy import comment_is_audio_only, comment_video_cache, comment_video_revision
@@ -723,7 +723,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="NAS AI Space",
-    version="1.24.1",
+    version="1.25.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -884,6 +884,8 @@ async def integration_vision(request: Request, principal: Auth,
             answer = await asyncio.to_thread(state.ai.analyze_image, bytes(data), question.strip())
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        except ModelMemoryPressure as exc:
+            raise HTTPException(503, str(exc), headers={"Retry-After": "60"}) from exc
         except (RuntimeError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
             raise HTTPException(503, "看图模型暂时不可用，请稍后重试") from exc
         return {"answer": answer, "source": "request_image", "stored": False,

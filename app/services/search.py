@@ -13,6 +13,7 @@ from app.services.design_search import PAGE_LIMIT, supports_pages
 from app.database import Database
 from app.services.local_ai import LocalAIClient
 from app.services.vectors import VectorStore, similarity_hit_key
+from app.services.visual_rerank import WINDOW, prefer_indexed_copy, split_exclusions, visual_adjustments
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +217,7 @@ def _match_profile(
     groups: list[tuple[str, ...]],
     query: str,
     compact_groups: list[list[tuple[str, str]]] | None = None,
+    compact_query: str | None = None,
 ) -> dict[str, Any]:
     name = str(row.get("name") or "")
     path = str(row.get("relative_path") or "")
@@ -235,7 +237,8 @@ def _match_profile(
         if match:
             matched_aliases.append(match)
     coverage = len(matched_aliases) / len(groups) if groups else 0.0
-    compact_query = _compact(query)
+    if compact_query is None:
+        compact_query = _compact(query)
     exact = bool(compact_query and compact_query in combined)
     compact_name = _compact(name)
     name_match = any(
@@ -260,15 +263,21 @@ class SearchService:
         self.vectors = vectors
         self.multimodal = None
 
-    def _files_by_ids(self, file_ids: list[int], columns: str = FILE_COLUMNS) -> dict[int, dict[str, Any]]:
+    def _files_by_ids(self, file_ids: list[int], columns: str = FILE_COLUMNS, *,
+                      filter_sql: tuple[str, list[Any]] | None = None) -> dict[int, dict[str, Any]]:
         # 按 id 批量取回文件行建 dict，替代逐条 get_file（每条新开连接）的 N+1；
         # SQLite 单条语句变量上限 999，按 900 分批
         result: dict[int, dict[str, Any]] = {}
         unique = list(dict.fromkeys(int(file_id) for file_id in file_ids))
+        clause, params = filter_sql or ("", [])
+        filters = f" AND ({clause})" if clause else ""
         for start in range(0, len(unique), 900):
             batch = unique[start:start + 900]
             placeholders = ",".join("?" for _ in batch)
-            for row in self.database.fetchall(f"SELECT {columns} FROM files WHERE id IN ({placeholders})", batch):
+            for row in self.database.fetchall(
+                f"""SELECT {columns} FROM files f WHERE id IN ({placeholders}) AND status != 'missing'
+                    AND library_id IN (SELECT id FROM libraries WHERE enabled=1){filters}""", [*batch, *params]
+            ):
                 result[int(row["id"])] = row
         return result
 
@@ -283,7 +292,9 @@ class SearchService:
         filter_sql: tuple[str, list[Any]] | None = None,
         allow_like: bool = True,
     ) -> list[dict[str, Any]]:
-        filters = " AND f.kind = ?" if kind else ""
+        filters = " AND f.status != 'missing' AND f.library_id IN (SELECT id FROM libraries WHERE enabled=1)"
+        if kind:
+            filters += " AND f.kind = ?"
         params: list[Any] = [match_query]
         if kind:
             params.append(kind)
@@ -370,20 +381,35 @@ class SearchService:
         media_first: bool = False,
     ) -> dict[str, Any]:
         started = time.monotonic()
+        policy = "f.id NOT IN (SELECT file_id FROM excluded_project_files)"
         if self.database.has_ai_exclusions():
-            policy = "f.id NOT IN (SELECT file_id FROM excluded_project_files)"
             filter_sql = (f"({filter_sql[0]}) AND {policy}", filter_sql[1]) if filter_sql else (policy, [])
+            live_filter = filter_sql
+        elif semantic:
+            # An exclusion can be added while inference runs. Check in the
+            # existing candidate read without expanding every file ID up front.
+            policy = f"(NOT EXISTS (SELECT 1 FROM project_nas_settings WHERE exclude_ai=1) OR {policy})"
+            live_filter = (f"({filter_sql[0]}) AND {policy}", filter_sql[1]) if filter_sql else (policy, [])
+        else:
+            live_filter = filter_sql
         timings: dict[str, float] = {}
         page_size = max(1, limit)
         offset = max(0, offset)
         candidate_limit = max(80, min(1000, (page_size + offset) * 5))
-        groups = _query_groups(query)
-        # 别名集是查询级常量，_compact 结果预算一次传入 _match_profile，
-        # 避免每行×每组×每别名重复正则
-        compact_groups = [[(alias, _compact(alias)) for alias in group] for group in groups]
-        screenshot_intent = any(marker in query.lower() for marker in SCREENSHOT_QUERY_MARKERS)
         rows: dict[int, dict[str, Any]] = {}
         allowed_file_ids = set(file_ids) if file_ids is not None else None
+        # Explicit IDs never override scope filters (including AI-excluded projects).
+        # Both vector backends must receive the intersection and recheck their hits.
+        if allowed_file_ids and filter_sql is not None and semantic:
+            clause, params = filter_sql
+            requested = sorted(allowed_file_ids)
+            allowed_file_ids.clear()
+            for start in range(0, len(requested), 900):
+                batch = requested[start:start + 900]
+                placeholders = ",".join("?" for _ in batch)
+                allowed_file_ids.update(int(row["id"]) for row in self.database.fetchall(
+                    f"SELECT f.id FROM files f WHERE f.id IN ({placeholders}) AND ({clause})", [*batch, *params]
+                ))
         scores: dict[int, float] = {}
         snippets: dict[int, str] = {}
         match_times: dict[int, float] = {}
@@ -416,19 +442,41 @@ class SearchService:
         # mode. Candidate merging and ranking retain their original order.
         media_future = _prefetch_media(fetch_media) if prefer_media else None
         lexical_started = time.monotonic()
+        # Start the independently scoped media lookup before tokenizing the query.
+        if semantic and self.multimodal and self.multimodal.enabled and kind in ("", "image", "video"):
+            positive, excluded = split_exclusions(query)
+        else:
+            positive, excluded = query, []
+        groups = _query_groups(positive)
+        compact_query = _compact(positive)
+        compact_groups = [[(alias, _compact(alias)) for alias in group] for group in groups]
+        screenshot_intent = any(marker in query.lower() for marker in SCREENSHOT_QUERY_MARKERS)
         # 唯一的 LIKE 兜底挂在第一组上：词取原始查询 + 全部组的别名，
         # 后续各组（allow_like=False）不再各自触发全表模糊扫描。
-        fallback_terms = [query, *(alias for group in groups for alias in group)]
+        fallback_terms = [positive, *(alias for group in groups for alias in group)]
+        # A lone hyphenated identifier is never a valid bare FTS5 phrase. Use
+        # the same quoted fallback directly; a failed MATCH otherwise closes
+        # the SQLite reader and discards its prepared statements on every call.
+        single_term = (len(groups) == 1 and len(groups[0]) == 1 and groups[0][0] == positive.lower()
+                       and re.fullmatch(r"[a-zA-Z0-9\u4e00-\u9fff]+(?:[._-][a-zA-Z0-9]+)*", positive))
+        primary = f'"{groups[0][0]}"' if single_term else positive
         lexical_batches = [
             self._lexical(
-                query, kind, candidate_limit, library_ids, fallback_terms, file_ids, filter_sql=filter_sql
+                primary, kind, candidate_limit, library_ids, fallback_terms, file_ids, filter_sql=filter_sql
             )
         ]
+        group_limit = max(20, (limit + offset) * 2)
         for aliases in groups:
             expression = " OR ".join(f'"{alias.replace(chr(34), chr(34) * 2)}"' for alias in aliases)
+            if expression == primary and group_limit <= candidate_limit:
+                # Preserve the original two fusion weights. LIKE fallback
+                # rows (rank=1) were not returned by the second, FTS-only pass.
+                first = lexical_batches[0]
+                lexical_batches.append(first[:group_limit] if first and first[0]["rank"] != 1.0 else [])
+                continue
             lexical_batches.append(
                 self._lexical(
-                    expression, kind, max(20, (limit + offset) * 2), library_ids, list(aliases), file_ids,
+                    expression, kind, group_limit, library_ids, list(aliases), file_ids,
                     filter_sql=filter_sql, allow_like=False,
                 )
             )
@@ -465,8 +513,8 @@ class SearchService:
                     # 不再拼进词法查询的 IN；超过 Qdrant 单批上限时按 2000 分批原生 filter，
                     # 避免旧逻辑超过 2000 个 id 就静默放弃过滤导致的召回丢失。
                     vector_id_filter: list[int] | None = None
-                    if file_ids is not None:
-                        vector_id_filter = sorted({int(file_id) for file_id in file_ids})
+                    if allowed_file_ids is not None:
+                        vector_id_filter = sorted(allowed_file_ids)
                     elif filter_sql is not None:
                         clause, clause_params = filter_sql
                         id_rows = self.database.fetchall(f"SELECT f.id FROM files f WHERE {clause}", clause_params)
@@ -492,7 +540,7 @@ class SearchService:
                     semantic_used = True
                     # 语义候选未命中词法结果时一次批量取回，替代逐条 get_file 的 N+1
                     prefetched = self._files_by_ids(
-                        [int(hit.get("payload", {})["file_id"]) for hit in semantic]
+                        [int(hit.get("payload", {})["file_id"]) for hit in semantic], filter_sql=live_filter
                     )
                     for position, hit in enumerate(semantic):
                         payload = hit.get("payload", {})
@@ -522,7 +570,14 @@ class SearchService:
         if semantic_requested and self.multimodal and self.multimodal.enabled:
             try:
                 media_hits, media_filter = media_future.result() if media_future is not None else fetch_media()
-                prefetched = self._files_by_ids([int(hit["payload"]["file_id"]) for hit in media_hits])
+                ids = [int(hit["payload"]["file_id"]) for hit in media_hits]
+                # Small image pages need the short image text for corroboration.
+                # Fetch it in the same read as freshness and visibility metadata.
+                # Keep large result windows and documents on the narrow path.
+                columns = FILE_COLUMNS
+                if kind == "image" and len(ids) <= min(128, max(offset + page_size, 8)):
+                    columns += ", CASE WHEN kind='image' THEN extracted_text END AS extracted_text"
+                prefetched = self._files_by_ids(ids, columns, filter_sql=live_filter)
                 media_allowed = set(media_filter) if media_filter is not None else None
                 best_media = {}
                 for hit in media_hits:
@@ -533,7 +588,10 @@ class SearchService:
                         continue
                     if (kind and row["kind"] != kind) or (media_allowed is not None and file_id not in media_allowed):
                         continue
-                    if int(payload.get("mtime_ns") or 0) != int(row["mtime_ns"]) or int(payload.get("size") or 0) != int(row["size"]):
+                    if (payload.get("library_id", row["library_id"]) != row["library_id"]
+                            or payload.get("kind", row["kind"]) != row["kind"]
+                            or int(payload.get("mtime_ns") or 0) != int(row["mtime_ns"])
+                            or int(payload.get("size") or 0) != int(row["size"])):
                         continue
                     if file_id not in best_media or hit["score"] > best_media[file_id]["score"]:
                         best_media[file_id] = hit
@@ -541,7 +599,7 @@ class SearchService:
                     payload = hit["payload"]
                     file_id = int(payload["file_id"])
                     row = prefetched[file_id]
-                    rows.setdefault(file_id, row)
+                    rows[file_id] = row
                     similarity = max(0.0, min(1.0, float(hit["score"])))
                     if row["kind"] == "document" and type(payload.get("page_number")) is int:
                         if 1 <= payload["page_number"] <= PAGE_LIMIT:
@@ -582,25 +640,30 @@ class SearchService:
         # profile 只对可能进入最终排序页（含重排前 8 名）的候选计算：按基础分排序后，
         # 截断线为第 K 名基础分减去 profile 最大可逆转分差，线外候选无论如何进不了页面，
         # 跳过计算且不影响排序结果
-        base_ordered = sorted(rows.values(), key=lambda row: scores.get(int(row["id"]), -math.inf), reverse=True)
         cutoff = max(offset + page_size, 8)
-        threshold = (
-            scores.get(int(base_ordered[cutoff - 1]["id"]), 0.0) - PROFILE_MAX_SWING
-            if len(base_ordered) > cutoff else -math.inf
-        )
-        profiled_ids = {
-            int(row["id"]) for row in base_ordered
-            if scores.get(int(row["id"]), -math.inf) >= threshold
-        }
+        if len(rows) <= cutoff:
+            profiled_ids = rows.keys()
+        else:
+            threshold = sorted((scores[fid] for fid in rows), reverse=True)[cutoff - 1] - PROFILE_MAX_SWING
+            profiled_ids = {fid for fid in rows if scores[fid] >= threshold}
         # 只为这些候选回填 extracted_text（profile 内容匹配与 snippet/evidence 需要），
         # 避免随全部候选物化整篇文本
         missing_text = [file_id for file_id in profiled_ids if "extracted_text" not in rows[file_id]]
-        for file_id, row in self._files_by_ids(missing_text, "id, extracted_text").items():
-            if file_id in rows:
-                rows[file_id]["extracted_text"] = row["extracted_text"]
+        fresh = self._files_by_ids(missing_text, "id, library_id, kind, size, mtime_ns, extracted_text",
+                                   filter_sql=live_filter)
+        for file_id in missing_text:
+            row = fresh.get(file_id)
+            if row is None or any(row[k] != rows[file_id][k] for k in ("library_id", "kind", "size", "mtime_ns")):
+                # A lexical hit may have vanished or lost access during inference.
+                del rows[file_id]
+                multimodal_scores.pop(file_id, None)
+                continue
+            rows[file_id]["extracted_text"] = row["extracted_text"]
         for file_id in profiled_ids:
+            if file_id not in rows:
+                continue
             row = rows[file_id]
-            profile = _match_profile(row, groups, query, compact_groups)
+            profile = _match_profile(row, groups, positive, compact_groups, compact_query)
             profiles[file_id] = profile
             score = scores.get(file_id, 0.0)
             score += profile["coverage"] * 0.28
@@ -672,12 +735,24 @@ class SearchService:
                 precise_used = False
 
         # Apply to all visual candidates, including those outside the text-profile window.
-        if multimodal_scores:
-            filename_query=bool(re.search(r"(?:\.[a-zA-Z0-9]{2,5}$|(?:IMG|VID|DSC)[_-]?\d)",query.strip(),re.I))
-            for file_id,similarity in multimodal_scores.items():
-                filename_hit=filename_query and query.casefold() in rows[file_id]['name'].casefold()
-                scores[file_id]=similarity+feedback.get(file_id,0)+(1 if filename_hit else 0)
-            ordered=sorted(rows.values(),key=lambda row:scores.get(int(row['id']),0),reverse=True)
+        visual_reranked = 0
+        if multimodal_scores or excluded:
+            filename_query = bool(re.search(r"(?:\.[a-zA-Z0-9]{2,5}$|(?:IMG|VID|DSC)[_-]?\d)", query.strip(), re.I))
+            adjustments = {} if filename_query else visual_adjustments(
+                positive, groups, [_term_aliases(term) for term in excluded], ordered, multimodal_scores
+            )
+            for file_id, similarity in multimodal_scores.items():
+                filename_hit = filename_query and query.casefold() in rows[file_id]["name"].casefold()
+                scores[file_id] = similarity + feedback.get(file_id, 0) + int(filename_hit)
+            for file_id, (change, reason) in adjustments.items():
+                # Never offset explicit user feedback with automated evidence.
+                if change * feedback.get(file_id, 0) < 0:
+                    continue
+                scores[file_id] += change
+                rerank_reasons[file_id] = "。".join(filter(None, (rerank_reasons.get(file_id), reason)))
+                sources[file_id].add("画面核对")
+                visual_reranked += 1
+            ordered = sorted(rows.values(), key=lambda row: scores.get(int(row["id"]), 0), reverse=True)
 
         total_candidates = len(ordered)
         selected = ordered[offset:offset + page_size]
@@ -716,7 +791,7 @@ class SearchService:
                 "match_time": match_times.get(file_id),
                 "match_page": match_pages.get(file_id),
                 "source_label": next(
-                    (value for value in sources.get(file_id, set()) if value not in {"全文", "语义", "精准重排"}),
+                    (value for value in sources.get(file_id, set()) if value not in {"全文", "语义", "精准重排", "画面核对"}),
                     "",
                 ),
                 "sources": sorted(sources.get(file_id, set())),
@@ -733,6 +808,7 @@ class SearchService:
             "timings_ms": {**timings, "total_ms": round((time.monotonic() - started) * 1000, 2)},
             "semantic": semantic_used,
             "multimodal": multimodal_used,
+            "visual_reranked": visual_reranked,
             "retrieval_strategy": "media_first" if prefer_media and multimodal_used else "hybrid_fallback" if prefer_media else "hybrid",
             "multimodal_available": bool(self.multimodal and self.multimodal.enabled),
             "precise": precise_used,
@@ -745,14 +821,24 @@ class SearchService:
         }
 
     def visual_results(self,hits,kind,limit,library_ids=None,exclude_id=None,*,reference=None):
-        candidates = self.database.allowed_index_files([int(h.get('payload',{}).get('file_id',0)) for h in hits])
-        files=self._files_by_ids(candidates,'id,name,kind,mime_type,size,mtime_ns,width,height,duration,relative_path,ai_caption,library_id,status,path')
+        candidate_ids = [int(h.get('payload',{}).get('file_id',0)) for h in hits]
+        indexed = exclude_id is not None and kind in ('image', 'visual') and reference is None
+        if indexed:
+            candidate_ids.append(exclude_id)
+        candidates = self.database.allowed_index_files(candidate_ids)
+        columns = 'id,name,kind,mime_type,size,mtime_ns,width,height,duration,relative_path,ai_caption,library_id,status,path'
+        if indexed:
+            columns += ',content_hash,quick_hash,perceptual_hash'
+        files = self._files_by_ids(candidates, columns)
         results=[];seen=set()
         enabled_libraries={row['id'] for row in self.database.fetchall('SELECT id FROM libraries WHERE enabled=1')}
         for hit in sorted(hits, key=similarity_hit_key):
             payload=hit.get('payload') or {};file_id=int(payload.get('file_id') or 0);row=files.get(file_id)
             if not row or row['status']=='missing' or file_id==exclude_id or file_id in seen or row['library_id'] not in enabled_libraries:continue
             if library_ids is not None and row['library_id'] not in library_ids:continue
+            if (payload.get("library_id", row["library_id"]) != row["library_id"]
+                    or payload.get("kind", row["kind"]) != row["kind"]):
+                continue
             if kind != "audio" and payload.get("source_label") == "视频音轨":
                 continue
             if row["kind"] == "document":
@@ -770,11 +856,15 @@ class SearchService:
                 'match_page':page if row["kind"] == "document" else None,
                 'match_time':payload.get('start_time'),'sources':['以图搜图'],'score':score,'confidence':max(0,min(1,score)),
                 'multimodal_score':score,'matched_terms':[],'coverage':0,'rerank_reason':''})
-            if len(results)>=(max(5,limit) if reference else limit):break
+            if len(results)>=(max(WINDOW,limit) if reference or indexed else limit):break
         if reference and kind in ('image','visual') and self.multimodal:
             from app.services.visual_reference import prefer_reference
             prefer_reference(reference, results, files, self.multimodal.settings)
-            results=results[:limit]
+        elif indexed and exclude_id in files:
+            source = files[exclude_id]
+            if library_ids is None or source['library_id'] in library_ids:
+                prefer_indexed_copy(source, results, files)
+        results = results[:limit]
         return {'query':'以图搜图','total':len(results),'results':results,'multimodal':True,'semantic':True,'precise':False}
 
     def similar(

@@ -60,11 +60,15 @@ def infer(pixels, root=Path("/opt/rknn")):
         raise ValueError("Non-finite RKNN output")
     idx = max(range(len(scores)), key=scores.__getitem__)
     score = scores[idx]
-    if not 0 <= score <= 1 or min(scores) < 0:
-        score = 1 / sum(math.exp(v - score) for v in scores)
+    if min(scores) < 0 or not .97 <= sum(scores) <= 1.03:
+        scores = [math.exp(v - score) for v in scores]
+    total = sum(scores)
+    scores = [p / total for p in scores]
+    score = scores[idx]
+    family = sum(scores[152:270]) if 152 <= idx <= 269 else sum(scores[282:287]) if 282 <= idx <= 286 else 0.0
     label = labels[idx].split(":", 1)[1].split(",")[0].strip()
     return {"backend": "rknn", "model": "mobilenet_v1", "class_id": idx,
-            "label": label, "confidence": round(score, 4), "inference_ms": ms}
+            "label": label, "family_confidence": round(family, 5), "confidence": round(score, 4), "inference_ms": ms}
 
 
 if __name__ == "__main__":

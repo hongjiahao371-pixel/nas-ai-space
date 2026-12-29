@@ -3,6 +3,15 @@
 All notable user-facing changes are recorded here. This project follows
 Semantic Versioning.
 
+## [1.25.0] - 2026-12-29
+
+- Reduce model memory use on small ARM systems and resume interrupted photo indexing from saved captions in the light ARM profile.
+- Coalesce simultaneous embedding requests and speed up repeated searches and searches for hyphenated identifiers.
+- Route images by content, read Chinese and English with local OCR, and recheck ambiguous fields before using the full visual model.
+- Group related indexing work and reuse local model processes within measured memory limits.
+- Add optional Intel GPU and Rockchip NPU classification for supported UGOS devices.
+- Check visual search candidates against identifiers, exclusions, indexed text and fingerprints.
+
 ## [1.24.1] - 2026-12-26
 
 - Give FFmpeg host-side NV12 frames for Intel Quick Sync filters. Use the low-power H.264 bitrate mode supported by the Intel media driver, with classic QSV and software fallback.

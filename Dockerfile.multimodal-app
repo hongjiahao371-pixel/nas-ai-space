@@ -28,7 +28,7 @@ COPY third_party/indd-utils /usr/local/share/nas-ai-space/indd-utils
 COPY --from=sqlite-build /sqlite/libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0
 RUN ldconfig && python -c "import sqlite3; assert sqlite3.sqlite_version_info >= (3, 51, 3)"
 WORKDIR /opt/nas-ai-space
-RUN apt-get update && apt-get install -y --no-install-recommends ghostscript libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw libcdr-tools scribus fonts-wqy-zenhei && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ghostscript libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw libcdr-tools scribus fonts-wqy-zenhei tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt requirements.lock.txt ./
 # Install the application additions at the locked versions while preserving
 # appliance-specific inference packages from the selected base image.

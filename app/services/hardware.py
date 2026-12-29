@@ -142,6 +142,9 @@ class HardwareInventory:
 
     def as_dict(self) -> dict[str, Any]:
         report = asdict(self)
+        if os.getenv("NAS_AI_INTEL_CLASSIFIER"):
+            from app.services import rknn
+            report["image_classifier"] = rknn.status()
         profile = os.getenv("NAS_AI_ARM_PROFILE")
         if profile:
             from app.services import rknn, rockchip

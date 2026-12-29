@@ -1,0 +1,49 @@
+spec_version: 2.1
+app_id: com.jvsheng.nasaispace
+version: 1.25.0
+support_arch: [amd64, arm64]
+is_docker_app: true
+tag_types: [utility, media]
+depend_fw_version: 1.0.0
+depend_docker_version: 1.20.0
+allow_add_access_path: true
+open_type: tab
+port: 18766
+privacy_policy_link: [https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/upk/PRIVACY.md]
+license_agreement_link: [https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/LICENSE]
+source_code_link: [https://github.com/hongjiahao371-pixel/nas-ai-space]
+technical_support_link: [https://github.com/hongjiahao371-pixel/nas-ai-space/issues]
+parameters:
+  - key: SETUP_PASSWORD
+    type: password
+    required: true
+    changeable: true
+    i18n:
+      zh-CN:
+        name: 初始管理员密码
+        description: 设置 8 位以上的独立密码，建议 16 位以上。首次打开应用时使用同一密码创建管理员。已建账号请在工作台内改密。
+      en-US:
+        name: Initial administrator password
+        description: Use 8 or more characters. Enter the same password on first launch. Change an existing account's password inside the app.
+  - key: MEDIA_DIR
+    type: path
+    required: true
+    changeable: true
+    i18n:
+      zh-CN:
+        name: 素材目录
+        description: 请选择一个存放图片、视频或文档的文件夹。应用以只读方式访问原件，上传文件与索引单独保存。首次打开可再选择子目录。
+      en-US:
+        name: Media folder
+        description: Choose one folder for photos, videos and documents. Originals are read only. Uploads and indexes use separate storage.
+i18n:
+  zh-CN:
+    name: NAS AI Space
+    description: 在 NAS 本地管理照片、视频和文档。支持自然语言检索、以图搜图、语音转写、项目管理和审阅分享。内置中英文文字识别与视觉模型，支持指定设备的硬件分类，建议至少 8 GB 内存，端口 18766。与手动部署的 Docker 版数据分开。
+    author: jvsheng
+    publisher: jvsheng
+  en-US:
+    name: NAS AI Space
+    description: Organize photos, videos and documents, search by text or image, transcribe audio and review projects locally. Includes offline OCR and image classification on compatible devices. Recommended RAM is 8 GB or more. Uses port 18766 and separate storage.
+    author: jvsheng
+    publisher: jvsheng
