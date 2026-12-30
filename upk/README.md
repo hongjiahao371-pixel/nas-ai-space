@@ -1,6 +1,6 @@
 # NAS AI Space 1.25.0 绿联开发包
 
-开发包所用的应用版本为 1.25.0，ARM 安装包版本为 1.25.0.0006，已发布给测试设备的 x86 包仍为 1.25.0.0004。升级时镜像使用新标签，避免复用早期测试镜像。ARM 的 NPU 设备只用于分类，视频代理使用 CPU。
+开发包所用的应用版本为 1.25.0，ARM 与 x86 安装包版本均为 1.25.0.0007。升级时镜像使用新标签，避免复用早期测试镜像。ARM 的 NPU 设备只用于分类，视频代理使用 CPU。
 
 应用 ID 为 `com.jvsheng.nasaispace`，端口为 `18766`。本轮用两台已开通开发授权的 UGOS Pro 设备测试，安装前需启用 Docker 应用。两个包都包含本地模型和 OCR 字库。
 
@@ -13,7 +13,7 @@
 
 ## 分发范围
 
-这里的工程用于已授权设备上的开发测试。请先阅读[数据处理说明](PRIVACY.md)。商店送审前还需要复核模型与运行库的分发授权、移除 Compose 中用于初始化目录的 `cap_add`、补齐上架地区要求的隐私页面和首次启动授权，并重新打包测试。当前源码比 0006 增加了数据库写入冲突的处理和数据处理说明链接，旧包不会自动更新。
+这里的工程用于已授权设备上的开发测试。请先阅读[数据处理说明](PRIVACY.md)。商店送审前还需要复核模型与运行库的分发授权、移除 Compose 中用于初始化目录的 `cap_add`、补齐上架地区要求的隐私页面和首次启动授权，并重新打包测试。0007 包含界面优化、账号启停和数据库写入冲突修复。升级时需手动选择对应架构的安装包。
 
 ## 安装与升级
 
@@ -26,7 +26,7 @@
 
 ## 离线构建
 
-本轮从既有 1.24.1.0001 的三份 Docker 镜像归档构建。包内不写入登录凭据、测试数据或用户配置。应用、模型使用新增层，向量库沿用已验证的内容。生成的 UPK 须由应用中心实际验签和安装。
+本轮从既有 1.24.1.0001 的三份 Docker 镜像归档构建。包内不写入登录凭据、测试数据或用户配置。应用、模型使用新增层，向量库沿用已验证的内容。请从完整提交构建，保留 app/static 顶层网页、样式和脚本。未更改的 vendor 子目录沿用锁定的基础镜像。生成的 UPK 须由应用中心实际验签和安装。
 
 准备 Linux、Python 3.11 或更新版本、dpkg-deb、ugcli 1.1.0.25。各架构使用新输出目录。以下命令在项目根目录执行，`inputs` 目录的层次如下。
 
@@ -38,10 +38,10 @@
 | `assets/intel/` | [MobileNet V2 opset 12](https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet) 存为 mobilenet.onnx。[OpenVINO 2024.6.0](https://pypi.org/project/openvino/2024.6.0/) 使用 CPython 3.12 manylinux2014 x86_64 wheel。两者摘要固定在 overlay.py |
 
 ```sh
-arch=arm64  # 当前增量包仅验收 arm64
+arch=arm64  # x86 设备使用 amd64
 python3 upk/verify_package.py "$previous" --version 1.24.1.0001 --arch "$arch" \
   --sha256sum "upk/locks/$arch.images.sha256" --extract "$inputs/base/$arch"
-bash upk/pack.sh "$inputs" "$out" "$arch" 6
+bash upk/pack.sh "$inputs" "$out" "$arch" 7
 ```
 
 构建会验证输入摘要、架构、版本、应用 ID、入口端口、镜像标签和打包前后镜像归档的 SHA-256。请在后续构建中递增构建号。开发包没有提交应用商店，公开分发前需复核模型权重与运行库的再分发条件。

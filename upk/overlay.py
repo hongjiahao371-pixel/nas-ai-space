@@ -66,6 +66,13 @@ def layer(root, arch, role, temp):
             for name in sorted(str(x.relative_to(SRC/'app')) for directory in ('app','app/services')
                                for x in (SRC/directory).glob('*.py')):
                 add(t,'app/app/'+name, SRC/'app'/name)
+            # The locked base already contains static/vendor. Refresh the UI
+            # alongside the API so a new UPK cannot silently serve the old shell.
+            static = SRC / 'app/static'
+            require((static / 'index.html').is_file(), 'missing UI source')
+            for path in sorted(static.iterdir()):
+                if path.suffix in {'.css', '.html', '.js', '.py'} and not path.name.startswith('.'):
+                    add(t, 'app/app/static/' + path.name, path)
             add(t,'opt/space_start.py',PKG/'entry/space_start.py')
         elif role == 'models':
             add(t,'opt/arm_model_gateway.py', SRC/'docker/arm_model_gateway.py')

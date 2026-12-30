@@ -4337,6 +4337,26 @@ class APITests(unittest.TestCase):
             self.assertGreater(sum(region.histogram()[:155]), 500)
         self.assertEqual(Path(state.database.get_file(file_id)["path"]).read_bytes(), data)
 
+    @patch.dict("app.main.BOOTSTRAP_ATTEMPTS", clear=True)
+    def test_new_account_respects_disabled_state_on_first_save(self) -> None:
+        owner = self.client.post("/api/auth/bootstrap", json={
+            "username": "access-manager", "display_name": "管理员", "password": "fixture-password",
+        })
+        self.assertEqual(owner.status_code, 201)
+        headers = {"Authorization": f"Bearer {owner.json()['token']}"}
+        credentials = {"username": f"inactive-{time.time_ns()}", "password": "strong-password"}
+        profile = {"display_name": "待启用成员", "role": "member", "library_ids": []}
+        created = self.client.post("/api/users", headers=headers, json={**credentials, **profile, "enabled": False})
+        self.assertEqual(created.status_code, 201)
+        self.assertFalse(created.json()["enabled"])
+        self.assertEqual(self.client.post("/api/auth/login", json=credentials).status_code, 401)
+        enabled = self.client.put(
+            f"/api/users/{created.json()['id']}", headers=headers, json={**profile, "enabled": True},
+        )
+        self.assertEqual(enabled.status_code, 200)
+        self.assertTrue(enabled.json()["enabled"])
+        self.assertEqual(self.client.post("/api/auth/login", json=credentials).status_code, 200)
+
     def test_local_user_login_and_library_permissions(self) -> None:
         username = f"member-{time.time_ns()}"
         libraries = self.client.get("/api/libraries").json()

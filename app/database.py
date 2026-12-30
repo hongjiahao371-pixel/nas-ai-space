@@ -2831,13 +2831,15 @@ class Database:
         password_hash: str,
         role: str,
         library_ids: list[int],
+        *,
+        enabled: bool = True,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.transaction() as connection:
             cursor = connection.execute(
-                """INSERT INTO users(username, display_name, password_hash, role, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (username, display_name, password_hash, role, now, now),
+                """INSERT INTO users(username, display_name, password_hash, role, enabled, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (username, display_name, password_hash, role, int(enabled), now, now),
             )
             user_id = int(cursor.lastrowid)
             connection.executemany(

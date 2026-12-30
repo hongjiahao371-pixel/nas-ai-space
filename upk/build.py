@@ -14,7 +14,7 @@ import zipfile
 
 PKG = Path(__file__).resolve().parent
 SRC = PKG.parent
-TAG = 'ugos-1.25.0-r6'
+TAG = 'ugos-1.25.0-r7'
 PINS = json.loads((PKG / 'pins.json').read_text())
 def require(ok, msg):
     if not ok:

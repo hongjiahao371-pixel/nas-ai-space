@@ -1,6 +1,6 @@
 services:
   app:
-    image: nasaispace/app:ugos-1.25.0-r6
+    image: nasaispace/app:ugos-1.25.0-r7
     entrypoint: ["python", "-Bu", "/opt/space_start.py"]
     restart: unless-stopped
     ports:
@@ -57,7 +57,7 @@ services:
       - ./uploads:/uploads
       - ./recycle:/recycle
   indexer:
-    image: nasaispace/app:ugos-1.25.0-r6
+    image: nasaispace/app:ugos-1.25.0-r7
     restart: unless-stopped
     entrypoint: ["python", "-Bu", "/opt/space_start.py", "indexer"]
     user: "1000:1000"
@@ -96,7 +96,7 @@ services:
       timeout: 6s
       start_period: 120s
   models:
-    image: nasaispace/models:ugos-1.25.0-r6
+    image: nasaispace/models:ugos-1.25.0-r7
     entrypoint: ["python3", "-Bu", "/opt/start.py"]
     user: "1000:1000"
     restart: unless-stopped
@@ -117,7 +117,7 @@ services:
       timeout: 6s
       start_period: 60s
   speech:
-    image: nasaispace/app:ugos-1.25.0-r6
+    image: nasaispace/app:ugos-1.25.0-r7
     entrypoint: ["python","-Bu","-m","waitress","--listen=0.0.0.0:8000","--threads=2","speech_adapter:app"]
     user: "1000:1000"
     restart: unless-stopped
@@ -141,7 +141,7 @@ services:
       timeout: 6s
       start_period: 60s
   qdrant:
-    image: nasaispace/vectors:ugos-1.25.0-r6
+    image: nasaispace/vectors:ugos-1.25.0-r7
     user: "0:0"
     entrypoint: ["/bin/sh","-ec","chown 1000:1000 /qdrant/storage; exec setpriv --reuid=1000 --regid=1000 --clear-groups ./entrypoint.sh"]
     restart: unless-stopped

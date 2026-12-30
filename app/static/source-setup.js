@@ -32,7 +32,7 @@ function createSourceSetup() {
     homePicker = picker = null;
     home.hidden = status.hidden = $('#globalScan').hidden = true;
     $('#view-home').classList.remove('first-use');
-    for (const el of [home,status,$('#libraryCards'),$('#dailyFiles'),$('#dailyProjects'),$('#dailyReviews')]) el.replaceChildren();
+    for (const el of [home,status,$('#libraryCards'),$('#dailyFiles'),$('#dailyProjects'),$('#dailyReviews'),$('#homeAiSummary'),$('#homeDataSummary')]) el.replaceChildren();
   }
 
   function firstRun() {
@@ -368,11 +368,11 @@ function createSourceSetup() {
     return session;
   }
 
-  function enterLibrary(ids,added=false) {
+  function enterLibrary(ids, added = false, favorites = false) {
     showDiscoveryNote=added;
     $('#librarySource').value = ids.length===1 ? String(ids[0]) : '';
     for (const name of ['libraryKind','libraryStatus','libraryTag']) $('#'+name).value='';
-    $('#libraryFavorite').checked=false;
+    $('#libraryFavorite').checked = favorites;
     restoreMediaValues('library');
     $('#libraryCriteria').open=false;
     renderLibTrees();
@@ -483,6 +483,10 @@ function createSourceSetup() {
     const plan=state.indexStatus?.policy;
     const planned=plan?.enabled && (!plan.library_id || (selected && selected===plan.library_id));
     const compact=hasFiles && !lines.length && !showDiscoveryNote;
+    // A healthy source only needs its actions. Keep progress and errors outside the sticky row.
+    const toolbar = $('#libraryWorkbench .wb-toolbar');
+    if (compact && status.parentElement !== toolbar) toolbar.append(status);
+    if (!compact && status.parentElement === toolbar) $('#libraryActiveFilters').after(status);
     status.classList.toggle('compact-source',compact);
     const summary=hasFiles ? (!showDiscoveryNote?'':planned?'已有自动分析计划，可在任务中心调整。':'文件名可搜索，内容分析可稍后设置。') :
       (!rows.length&&!selected?'连接 NAS 上的文件夹，原件保留在原处。':'');
@@ -504,9 +508,16 @@ function createSourceSetup() {
     try {
       const data=await api('/api/files?limit=4&sort=newest');
       if (user!==state.user || req!==recentRequest) return;
-      host.innerHTML=data.items.map(row=>`<button class="daily-row" data-source-action="file-${row.id}">${icon('files')}<b>${esc(row.name)}</b><small>${fmtBytes(row.size)}</small></button>`).join('') ||
+      host.innerHTML=data.items.map(row => {
+        const preview = hasVisualThumbnail(row) ? resultThumbnail(row) : '';
+        return `<button type="button" class="daily-row" data-source-action="file-${row.id}" title="${esc(row.name)}">
+          <span class="daily-thumb">${fileKindIcon(row.kind)}${preview}</span>
+          <b>${esc(row.name)}</b><small>${esc(fileKindLabel(row.kind))} · ${fmtBytes(row.size)}</small>
+        </button>`;
+      }).join('') ||
         (!isAdmin()?'<p>还没有可查看的素材。</p>':sources().some(active)?action('tasks','扫描中，查看进度'):
           sources().length?action('sources','查看资料来源'):action('add','连接 NAS 文件夹'));
+      loadResultThumbnails(host);
     } catch(error) {
       if (user===state.user && req===recentRequest) host.textContent='暂时无法读取素材';
     }
@@ -514,8 +525,13 @@ function createSourceSetup() {
 
   function projects(list,count) {
     $('#dailyProjects').innerHTML = [...list].sort((a,b)=>String(b.updated_at||'').localeCompare(String(a.updated_at||'')))
-      .slice(0,3).map(p=>`<button class="daily-row" data-source-action="project-${p.id}">${icon('library')}<b>${esc(p.name)}</b><small>${fmtCount(p.asset_count||0)} 项素材</small></button>`).join('') ||
-        '<p>还没有可查看的项目。</p>';
+      .slice(0,3).map(p => {
+        const color = /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : 'var(--accent)';
+        return `<button type="button" class="daily-row" data-source-action="project-${p.id}" title="${esc(p.name)}">
+          <span class="project-glyph" style="--folder:${color}">${icon('library')}</span>
+          <b>${esc(p.name)}</b><small>${fmtCount(p.asset_count||0)} 项素材</small>
+        </button>`;
+      }).join('') || '<p>还没有可查看的项目。</p>';
     $('#dailyReviews').hidden=!count;
     $('#dailyReviews').textContent='待处理审阅 · '+fmtCount(count)+' 条 ›';
   }
@@ -582,6 +598,7 @@ function createSourceSetup() {
     const btn=event.target.closest('[data-source-action]');
     if (!btn || !state.authReady || state.publicMode) return;
     const [cmd,value]=btn.dataset.sourceAction.split('-'), id=Number(value);
+    if (cmd==='favorites' && state.user?.id) return enterLibrary([], false, true);
     if (cmd==='file') return openFileViewer(id);
     if (cmd==='project') return openProject(id);
     if (cmd==='view') return enterLibrary([id]);

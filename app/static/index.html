@@ -7,13 +7,17 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
   <title>NAS AI Space · 本地 AI 生产力平台</title>
   <script src="/assets/theme-init.js?v=1"></script>
-  <link rel="stylesheet" href="/assets/styles.css?v=152">
-  <link rel="stylesheet" href="/assets/scene-search.css?v=152">
-  <link rel="stylesheet" href="/assets/source-setup.css?v=152">
-  <link rel="stylesheet" href="/assets/guest-review.css?v=152">
-  <link rel="stylesheet" href="/assets/delivery-selections.css?v=152">
-  <link rel="stylesheet" href="/assets/file-navigation.css?v=152">
-  <link rel="stylesheet" href="/assets/project-organizer.css?v=152">
+  <link rel="stylesheet" href="/assets/styles.css?v=154">
+  <link rel="stylesheet" href="/assets/scene-search.css?v=154">
+  <link rel="stylesheet" href="/assets/source-setup.css?v=154">
+  <link rel="stylesheet" href="/assets/guest-review.css?v=154">
+  <link rel="stylesheet" href="/assets/delivery-selections.css?v=154">
+  <link rel="stylesheet" href="/assets/file-navigation.css?v=154">
+  <link rel="stylesheet" href="/assets/project-organizer.css?v=154">
+  <link rel="stylesheet" href="/assets/workbench.css?v=154">
+  <link rel="stylesheet" href="/assets/project-polish.css?v=154">
+  <link rel="stylesheet" href="/assets/viewer-polish.css?v=154">
+  <link rel="stylesheet" href="/assets/system-polish.css?v=154">
 </head>
 <body>
   <div class="app-shell">
@@ -22,13 +26,13 @@
         <img id="workspaceBrandLogo" class="site-brand-logo" alt="" hidden><span class="brand-mark" id="workspaceBrandMark" aria-hidden="true">
           <svg viewBox="0 0 32 32"><path d="M8 9.5 16 5l8 4.5v9L16 23l-8-4.5z"/><path d="m8 13.5 8 4.5 8-4.5M16 18v9"/></svg>
         </span>
-        <span class="brand-copy"><b id="workspaceBrandName">NAS AI Space</b><small>本地 AI 生产力平台</small></span>
+        <span class="brand-copy"><b id="workspaceBrandName">NAS AI Space</b><small>智能素材工作台</small></span>
         <button class="icon-button" id="closeSidebar" type="button" aria-label="关闭导航">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
         </button>
       </div>
 
-      <div class="workspace-pill"><span>私有空间</span><i>LOCAL</i></div>
+      <div class="workspace-pill"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg><span>私有空间</span><i>LOCAL</i></div>
 
       <nav id="nav" aria-label="主导航">
         <button class="nav-item active" data-view="home" aria-current="page">
@@ -155,27 +159,41 @@
         <section class="view active" id="view-home">
           <div class="dash-head">
             <h1 id="dayGreeting">欢迎回来</h1>
+            <div class="dash-actions">
+              <button type="button" class="secondary personal-only" data-source-action="favorites"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/></svg>我的收藏</button>
+              <button type="button" class="secondary" id="homeNewProject"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建项目</button>
+            </div>
           </div>
 
           <article class="onboarding-panel" id="onboardingPanel" hidden></article>
 
           <div class="command-card">
             <form class="hero-search" data-search-form>
-              <span class="search-orb" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 1.5 5.5L19 10l-5.5 1.5L12 17l-1.5-5.5L5 10l5.5-1.5z"/></svg></span>
-              <label><span>搜索你的 NAS</span><input name="q" placeholder="文件名、画面或内容…" autocomplete="off"></label>
-              <button aria-label="开始搜索"><span>开始搜索</span><svg viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></button>
+              <label>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+                <input name="q" aria-label="搜索素材" placeholder="搜索文件名、画面或内容…" autocomplete="off">
+              </label>
+              <button type="button" id="homeImageSearch" aria-label="以图搜图" title="以图搜图，也可以粘贴或拖入图片">
+                <svg viewBox="0 0 24 24"><path d="M3 8V4h4m10 0h4v4m0 8v4h-4M7 20H3v-4"/><rect x="6" y="7" width="12" height="10" rx="1.6"/><path d="m6 15 4-4 3 3 2-2 3 3"/></svg>
+                <span>以图搜图</span>
+              </button>
+              <button class="primary" type="submit" aria-label="开始搜索"><span>搜索</span><svg viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></button>
             </form>
           </div>
           <div class="daily-grid">
-            <article class="panel"><div class="panel-head"><h2>近期素材</h2><button class="text-button" data-go="library">打开素材库</button></div>
+            <article class="panel recent-files"><div class="panel-head"><h2>近期素材</h2><button class="text-button" data-go="library">打开素材库 →</button></div>
               <div id="dailyFiles"></div>
             </article>
-            <article class="panel"><div class="panel-head"><h2>近期项目</h2><button class="text-button" data-go="projects">全部项目</button></div>
+            <article class="panel"><div class="panel-head"><h2>近期项目</h2><button class="text-button" data-go="projects">全部项目 →</button></div>
               <div id="dailyProjects"></div>
               <button class="daily-review text-button" data-go="reviews" id="dailyReviews" hidden></button>
             </article>
+            <article class="panel recent-panel">
+              <div class="panel-head compact-head"><h2>最近任务</h2><button class="text-button" data-go="tasks">任务中心 →</button></div>
+              <div id="homeTasks" class="home-task-list"></div>
+            </article>
           </div>
-          <details class="daily-tools personal-only"><summary>AI 工作空间</summary>
+          <details class="daily-tools personal-only"><summary>AI 工作空间<small id="homeAiSummary"></small></summary>
           <div class="stats-grid dash-stats personal-only" id="productivityStats"></div>
           <div class="productivity-home-grid personal-only">
             <article class="panel">
@@ -190,7 +208,7 @@
 
           </details>
           <details class="platform-status">
-            <summary>数据与算力状态</summary>
+            <summary>数据与算力状态<small id="homeDataSummary"></small></summary>
             <div class="stats-grid dash-stats" id="dashboardStats"></div>
 
           <div class="dashboard-grid">
@@ -209,9 +227,8 @@
             </article>
 
             <article class="panel compute-panel">
-              <div class="compute-top"><span class="compute-icon"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9"/></svg></span><span class="status-badge" id="accelBadge">检测中</span></div>
+              <div class="compute-top"><span class="compute-icon"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9"/></svg></span><span class="status-badge muted" id="accelBadge">检测中</span></div>
               <span class="eyebrow">算力状态</span><h2 id="accelTitle">正在识别本机算力</h2><p id="accelDescription">正在检测硬件…</p>
-              <div class="accel-meter"><span id="accelMeter"></span></div>
               <div class="service-rows" id="accelServices"></div>
               <div class="chip-row" id="accelChips"></div>
               <button class="panel-link" data-go="hardware">查看执行计划<svg viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></button>
@@ -219,14 +236,10 @@
           </div>
           </details>
 
-          <article class="panel recent-panel">
-            <div class="panel-head compact-head"><div><span class="eyebrow">处理队列</span><h2>最近任务</h2></div><button class="text-button" data-go="tasks">任务中心</button></div>
-            <div id="homeTasks" class="home-task-list"></div>
-          </article>
         </section>
 
         <section class="view productivity-view personal-only" id="view-knowledge">
-          <div class="section-heading"><div><span class="eyebrow">可复用的工作上下文</span><h1>知识空间</h1><p>把项目、客户或专题资料收进独立范围，让搜索、问答与生成更准确。</p></div></div>
+          <div class="section-heading"><div><h1>知识空间</h1><p>把项目、客户或专题资料收进独立范围，让搜索、问答与生成更准确。</p></div></div>
           <div class="productivity-split">
             <aside class="productivity-side panel">
               <form id="knowledgeSpaceForm" class="stack-form">
@@ -245,7 +258,7 @@
         </section>
 
         <section class="view productivity-view personal-only" id="view-agents">
-          <div class="section-heading"><div><span class="eyebrow">受控文件执行</span><h1>AI 任务</h1><p>先生成执行计划，再明确确认；所有变更进入审计并尽可能支持撤销。</p></div><span class="safety-badge">不执行任意命令</span></div>
+          <div class="section-heading"><div><h1>AI 任务</h1><p>先生成执行计划，再明确确认；所有变更进入审计并尽可能支持撤销。</p></div><span class="safety-badge">不执行任意命令</span></div>
           <div class="productivity-split agent-layout">
             <form id="agentPlanForm" class="panel stack-form productivity-composer">
               <h2>创建执行计划</h2>
@@ -273,7 +286,7 @@
         </section>
 
         <section class="view productivity-view personal-only" id="view-automations">
-          <div class="section-heading"><div><span class="eyebrow">触发器 · 条件 · 动作</span><h1>自动化</h1><p>文件进入 NAS 或到达计划时间后，自动执行经过白名单约束的生产流程。</p></div></div>
+          <div class="section-heading"><div><h1>自动化</h1><p>文件进入 NAS 或到达计划时间后，自动执行经过白名单约束的生产流程。</p></div></div>
           <div class="productivity-split agent-layout">
             <form id="automationForm" class="panel stack-form productivity-composer">
               <h2>创建工作流</h2>
@@ -303,7 +316,7 @@
         </section>
 
         <section class="view productivity-view personal-only" id="view-artifacts">
-          <div class="section-heading"><div><span class="eyebrow">可引用、可版本化、可下载</span><h1>工作成果</h1><p>从选定资料生成报告、摘要、简报、纪要、脚本和行动清单。</p></div></div>
+          <div class="section-heading"><div><h1>工作成果</h1><p>从选定资料生成报告、摘要、简报、纪要、脚本和行动清单。</p></div></div>
           <div class="productivity-split agent-layout">
             <form id="artifactForm" class="panel stack-form productivity-composer">
               <h2>生成新成果</h2>
@@ -324,14 +337,13 @@
         </section>
 
         <section class="view" id="view-projects">
-          <div class="section-heading"><div><span class="eyebrow">媒体制作工作区</span><h1>项目</h1></div><button class="primary" id="createProject"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建项目</button></div>
+          <div class="section-heading"><div class="projects-title"><h1>项目</h1><span id="projectListCount" aria-live="polite"></span></div><button class="primary" id="createProject"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建项目</button></div>
           <div class="project-overview" id="projectOverview"></div>
           <div id="projectListTools" hidden>
             <input type="search" id="projectListQuery" aria-label="查找项目" placeholder="搜索项目名称、说明或负责人">
             <select id="projectListStatus" aria-label="按项目状态筛选"><option value="">全部项目</option><option value="active">进行中</option><option value="archived">已归档</option></select>
             <select id="projectListSort" aria-label="项目排序"><option value="activity">最近活动</option><option value="name">项目名称</option><option value="asset_count">素材最多</option><option value="open_comment_count">待审阅最多</option></select>
             <label><input id="projectListPending" type="checkbox">仅待审阅</label>
-            <span id="projectListCount" aria-live="polite"></span>
             <button id="projectListReset" class="secondary compact" hidden>清除筛选</button>
           </div>
           <div class="project-grid" id="projectGrid"><div class="empty-state"><b>还没有项目</b><p>新建项目后，可以从现有资料库添加素材。</p></div></div>
@@ -339,9 +351,27 @@
 
         <section class="view workspace-view" id="view-project">
           <div class="workspace-head">
-            <button class="secondary compact" id="backToProjects">← 返回项目</button>
-            <div><span class="eyebrow" id="projectEyebrow">项目工作区</span><button id="editProjectInfo" hidden>编辑项目</button><h1 id="projectTitle">项目</h1><p id="projectDescription"></p></div>
-            <div class="workspace-actions"><button class="secondary" id="projectInboxButton">NAS 入库箱</button><button class="secondary" id="projectCaptureButton" hidden>网页采集</button><button class="secondary" id="projectMembersButton">成员</button><button class="secondary" id="projectStatusesButton" hidden>状态设置</button><button class="secondary" id="projectNasButton" hidden>NAS 联动</button><button class="secondary" id="projectNasSync" hidden>同步目录</button><button class="secondary" id="projectShareButton">分享交付</button><button class="primary" id="addProjectAsset">添加素材</button></div>
+            <button class="secondary compact" id="backToProjects" aria-label="返回项目" title="返回项目"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 5-7 7 7 7M4 12h16"/></svg></button>
+            <div class="workspace-intro">
+              <h1 id="projectTitle">项目</h1>
+              <span id="projectEyebrow">项目工作区</span><button id="editProjectInfo" hidden>编辑项目</button>
+              <p id="projectDescription"></p>
+            </div>
+            <div class="workspace-actions">
+              <button class="secondary" id="toggleProjectTools" type="button" aria-controls="projectTools" aria-expanded="false">
+                更多操作<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div id="projectTools">
+                <button class="secondary" id="projectInboxButton">NAS 入库箱</button>
+                <button class="secondary" id="projectCaptureButton" hidden>网页采集</button>
+                <button class="secondary" id="projectMembersButton">成员</button>
+                <button class="secondary" id="projectStatusesButton" hidden>状态设置</button>
+                <button class="secondary" id="projectNasButton" hidden>NAS 联动</button>
+              </div>
+              <button class="secondary" id="projectNasSync" hidden>同步目录</button>
+              <button class="secondary" id="projectShareButton">分享交付</button>
+              <button class="primary" id="addProjectAsset">添加素材</button>
+            </div>
           </div>
           <div class="workspace-toolbar">
             <form id="projectAssetSearch" novalidate><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input type="search" name="q" aria-label="项目素材关键词" placeholder="搜索当前项目素材"><button type="submit">搜索</button><button type="button" id="searchProjectScene" title="在本项目全部当前版本中按描述搜索画面">AI 搜画面</button></form>
@@ -395,14 +425,18 @@
           </div>
           <div class="workspace-layout">
             <aside class="folder-rail">
-              <div class="rail-title"><span>项目文件夹</span><button id="createProjectFolder" aria-label="新建文件夹">＋</button></div>
+              <div class="rail-title">
+                <span>项目文件夹</span>
+                <button type="button" id="toggleProjectFolders" aria-expanded="false" aria-controls="projectFolderTools projectFolderTree projectSmartFolders" hidden>文件夹 <span id="projectFolderCount"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                <button id="createProjectFolder" aria-label="新建文件夹" title="新建文件夹">＋</button>
+              </div>
               <div id="projectFolderTools" hidden>
                 <input type="search" id="projectFolderQuery" aria-label="查找项目文件夹" placeholder="查找文件夹">
                 <button id="foldProjectFolders" class="folder-tool" aria-label="全部折叠" title="全部折叠" hidden></button>
               </div>
               <button class="folder-item active" data-project-folder="">全部素材 <i id="allProjectAssetCount">0</i></button>
               <div id="projectFolderTree"></div>
-              <div class="rail-title"><span>团队智能文件夹</span></div>
+              <div class="rail-title smart-heading"><span>团队智能文件夹</span></div>
               <div id="projectSmartFolders"></div>
               <button type="button" class="secondary" id="manageProjectTags" hidden>标签管理</button>
               <div class="workflow-summary" id="workflowSummary"></div>
@@ -410,7 +444,7 @@
             <section class="asset-board">
               <div class="asset-board-head">
                 <div><b id="assetBoardTitle">全部素材</b><span id="assetBoardMeta" aria-live="polite"></span></div>
-                <div class="asset-board-controls"><button class="secondary" id="projectEagleButton" hidden>导入 Eagle 素材包</button><button class="secondary" id="copyProjectLocation" title="复制当前项目或文件夹的团队链接">复制位置链接</button>
+                <div class="asset-board-controls"><button class="secondary" id="projectEagleButton" aria-label="导入 Eagle 素材包" title="导入 Eagle 素材包" hidden>导入 Eagle</button><button class="secondary" id="copyProjectLocation" title="复制当前项目或文件夹的团队链接" aria-label="复制位置链接">复制链接</button>
                   <nav class="project-asset-pagination" aria-label="素材翻页" data-project-pagination hidden><button class="secondary" type="button" data-project-page="-1" aria-label="上一页">←</button><small data-project-page-label></small><button class="secondary" type="button" data-project-page="1" aria-label="下一页">→</button></nav>
                   <div class="asset-view-switch"><button class="active" data-asset-layout="grid" aria-pressed="true">网格</button><button data-asset-layout="list" aria-pressed="false">列表</button></div>
                 </div>
@@ -439,19 +473,18 @@
             <aside class="activity-rail">
               <div class="rail-title"><span>待处理审阅</span><button id="refreshReviewTasks" aria-label="刷新">↻</button></div>
               <div id="projectReviewTasks" class="review-task-list"></div>
-              <div class="ai-project-callout"><span>AI REVIEW</span><b>素材审阅助手</b></div>
             </aside>
           </div>
         </section>
 
         <section class="view" id="view-reviews">
-          <div class="section-heading"><div><span class="eyebrow">跨项目审阅队列</span><h1>待我审阅</h1></div><button class="secondary" id="refreshAllReviews">刷新</button></div>
+          <div class="section-heading"><div><h1>待我审阅</h1></div><button class="secondary" id="refreshAllReviews">刷新</button></div>
           <div class="review-dashboard" id="reviewDashboard"></div>
           <div class="review-inbox" id="reviewInbox"></div>
         </section>
 
         <section class="view" id="view-deliveries">
-          <div class="section-heading"><div><span class="eyebrow">安全外发</span><h1>分享与交付</h1></div></div>
+          <div class="section-heading"><div><h1>分享与交付</h1></div></div>
           <div class="delivery-summary" id="deliverySummary"></div>
           <div class="delivery-list" id="deliveryList"></div>
         </section>
@@ -505,12 +538,14 @@
               </div>
             </aside>
             <section class="wb-main">
-              <div class="wb-toolbar"><button class="secondary" data-inspector-toggle>预览栏</button>
+              <div class="wb-toolbar">
                 <button class="wb-rail-toggle" data-rail-toggle aria-label="筛选面板"><svg viewBox="0 0 24 24"><path d="M4 5h16l-6 7v6l-4 2v-8z"/></svg>筛选</button>
                 <div class="wb-view-switch" role="group" aria-label="布局切换">
-                  <button class="active" data-wb-layout="grid" aria-label="网格视图"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button>
-                  <button data-wb-layout="list" aria-label="列表视图"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+                  <button class="active" data-wb-layout="grid" aria-label="网格视图" title="网格视图"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button>
+                  <button data-wb-layout="compact" title="紧凑视图" aria-label="紧凑视图"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16m5.34-16v16"/></svg></button>
+                  <button data-wb-layout="list" aria-label="列表视图" title="列表视图"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
                 </div>
+                <button class="secondary" data-inspector-toggle aria-pressed="false">预览栏</button>
                 <span class="wb-count result-summary" id="searchSummary" role="status"></span>
               </div>
               <div class="album-edit" id="editSmartAlbum" hidden>
@@ -535,9 +570,9 @@
 
         <section class="view" id="view-ask">
           <div class="ask-layout">
-            <div class="section-heading simple-heading"><div><span class="eyebrow">基于资料回答</span><h1>问你的资料</h1></div><span class="grounded-badge"><i></i>已启用来源追溯</span></div>
+            <div class="section-heading simple-heading"><div><h1>问你的资料</h1></div><span class="grounded-badge"><i></i>已启用来源追溯</span></div>
             <div class="ask-scope personal-only"><span>回答范围</span><select id="askSpaceScope"><option value="">全部可访问资料</option></select><select id="askProjectScope"><option value="">不限定项目</option></select><small>选择知识空间或项目后，AI 只会使用该范围内的资料。</small></div>
-            <div class="conversation-toolbar personal-only"><select id="conversationSelect"><option value="">新对话</option></select><button class="secondary" id="newConversation">新对话</button><button class="text-danger compact-danger" id="deleteConversation" hidden>删除当前对话</button></div>
+            <div class="conversation-toolbar personal-only"><select id="conversationSelect" aria-label="切换对话"><option value="">对话记录</option></select><button class="secondary" id="newConversation">新对话</button><button class="text-danger compact-danger" id="deleteConversation" hidden>删除当前对话</button></div>
             <div class="suggestions"><button>去年有哪些重要旅行？</button><button>汇总最近的发票内容</button><button>找出视频里提到的待办</button></div>
             <div class="conversation" id="conversation"><div class="assistant-message"><span class="avatar"><svg viewBox="0 0 24 24"><path d="m12 3 1.5 5.5L19 10l-5.5 1.5L12 17l-1.5-5.5L5 10l5.5-1.5z"/></svg></span><div>你可以直接提问。我会先检索本地资料，再给出带来源的回答。</div></div></div>
             <form class="ask-box" id="askForm"><textarea name="question" rows="1" placeholder="向你的 NAS 提问…"></textarea><button aria-label="发送"><svg viewBox="0 0 24 24"><path d="m4 4 16 8-16 8 3-8z"/><path d="M7 12h13"/></svg></button></form>
@@ -568,12 +603,13 @@
               <div class="wb-toolbar">
                 <button class="wb-rail-toggle" data-rail-toggle aria-label="筛选面板"><svg viewBox="0 0 24 24"><path d="M4 5h16l-6 7v6l-4 2v-8z"/></svg>筛选</button>
                 <div class="wb-view-switch" role="group" aria-label="布局切换">
-                  <button class="active" data-wb-layout="grid" aria-label="网格视图"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button>
-                  <button data-wb-layout="list" aria-label="列表视图"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+                  <button class="active" data-wb-layout="grid" aria-label="网格视图" title="网格视图"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button>
+                  <button data-wb-layout="compact" title="紧凑视图" aria-label="紧凑视图"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16m5.34-16v16"/></svg></button>
+                  <button data-wb-layout="list" aria-label="列表视图" title="列表视图"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
                 </div>
                 <select id="librarySort" aria-label="排序"><option value="newest">最新优先</option><option value="oldest">最早优先</option><option value="largest">最大文件</option><option value="name">按名称</option></select>
                 <button class="secondary admin-only" id="libraryCreateProject" type="button" hidden>从文件夹建项目</button>
-                <button class="secondary" data-inspector-toggle>预览栏</button><span class="wb-count result-summary" id="librarySummary" role="status">正在读取资料…</span>
+                <button class="secondary" data-inspector-toggle aria-pressed="false">预览栏</button><span class="wb-count result-summary" id="librarySummary" role="status">正在读取资料…</span>
               </div>
               <div class="active-filters" id="libraryActiveFilters" role="group" aria-label="素材库已用筛选" hidden>
                 <div class="filter-chips"></div>
@@ -592,9 +628,9 @@
         </section>
 
         <section class="view" id="view-albums">
-          <div class="section-heading"><div><span class="eyebrow">自动发现与个人整理</span><h1>相册与发现</h1></div></div>
+          <div class="section-heading"><div><h1>相册与发现</h1></div></div>
           <div class="discovery-grid">
-            <button class="discovery-card" data-go="timeline"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><b>时间线</b><p>按拍摄日期浏览全部照片和视频</p></button>
+            <button class="discovery-card" data-go="timeline"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><b>时间线</b><p>按拍摄或修改时间浏览各类素材</p></button>
             <button class="discovery-card" data-go="people"><span><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2"/></svg></span><b>人物相册</b><p>本地人脸识别与智能聚类</p></button>
             <button class="discovery-card" data-go="places"><span><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-12A7 7 0 0 0 5 9c0 5.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></span><b>地点</b><p>基于照片已有 GPS 的离线聚类</p></button>
             <button class="discovery-card" data-go="events"><span><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 2v4m8-4v4M5 9h14"/></svg></span><b>事件相册</b><p>按时间和位置整理旅行与活动</p></button>
@@ -607,14 +643,14 @@
         </section>
 
         <section class="view" id="view-timeline">
-          <div class="section-heading"><div><span class="eyebrow">按时间浏览</span><h1>照片与视频时间线</h1></div><div class="timeline-controls"><select id="timelineYear" aria-label="年份"><option value="">全部年份</option></select><select id="timelineMonth" aria-label="月份"><option value="">全部月份</option><option value="1">1 月</option><option value="2">2 月</option><option value="3">3 月</option><option value="4">4 月</option><option value="5">5 月</option><option value="6">6 月</option><option value="7">7 月</option><option value="8">8 月</option><option value="9">9 月</option><option value="10">10 月</option><option value="11">11 月</option><option value="12">12 月</option></select><select id="timelineKind" aria-label="文件类型"><option value="">全部类型</option><option value="image">照片</option><option value="video">视频</option></select></div></div>
+          <div class="section-heading"><div><h1>素材时间线</h1></div><div class="timeline-controls"><select id="timelineYear" aria-label="年份"><option value="">全部年份</option></select><select id="timelineMonth" aria-label="月份"><option value="">全部月份</option><option value="1">1 月</option><option value="2">2 月</option><option value="3">3 月</option><option value="4">4 月</option><option value="5">5 月</option><option value="6">6 月</option><option value="7">7 月</option><option value="8">8 月</option><option value="9">9 月</option><option value="10">10 月</option><option value="11">11 月</option><option value="12">12 月</option></select><select id="timelineKind" aria-label="文件类型"><option value="">全部类型</option><option value="image">照片</option><option value="video">视频</option><option value="audio">音频</option><option value="document">文档</option><option value="archive">压缩包</option></select></div></div>
           <div class="timeline-summary" id="timelineSummary">正在读取时间线…</div>
           <div class="timeline-list" id="timelineList"></div>
           <button class="secondary load-more" id="timelineMore" hidden>加载更多</button>
         </section>
 
         <section class="view" id="view-people">
-          <div class="section-heading"><div><span class="eyebrow">本地人物识别</span><h1>人物相册</h1><p class="hint">本地 YuNet / SFace 识别，面部数据不出本机</p></div><button class="primary admin-only" id="analyzePeople"><svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8m0-12.8-2.8 2.8m-7.2 7.2-2.8 2.8"/></svg>识别新增照片</button></div>
+          <div class="section-heading"><div><h1>人物相册</h1><p class="hint">在本机识别人脸并分组，面部数据保留在本机</p></div><button class="primary admin-only" id="analyzePeople"><svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8m0-12.8-2.8 2.8m-7.2 7.2-2.8 2.8"/></svg>识别新增照片</button></div>
           <div class="curation-toolbar admin-only" id="peopleToolbar"><span>选中 <b id="peopleSelectedCount">0</b> 个人物</span><button class="secondary" id="mergePeople">合并到第一个</button><button class="danger" id="hidePeople">隐藏所选</button></div>
           <div class="people-summary" id="peopleSummary"></div>
           <div class="people-grid" id="peopleGrid"><div class="empty-state"><b>正在读取人物相册…</b></div></div>
@@ -623,14 +659,14 @@
         </section>
 
         <section class="view" id="view-places">
-          <div class="section-heading"><div><span class="eyebrow">按拍摄位置聚合</span><h1>地点相册</h1><p class="hint">仅使用文件内已有 GPS 元数据，不调用外部地图服务</p></div><button class="primary admin-only" id="analyzePlaces"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-12A7 7 0 0 0 5 9c0 5.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg>分析地点</button></div>
+          <div class="section-heading"><div><h1>地点相册</h1><p class="hint">仅使用文件内已有 GPS 元数据，不调用外部地图服务</p></div><button class="primary admin-only" id="analyzePlaces"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-12A7 7 0 0 0 5 9c0 5.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg>分析地点</button></div>
           <div class="album-summary" id="placesSummary"></div>
           <div class="album-grid" id="placesGrid"><div class="empty-state"><b>正在读取地点相册…</b></div></div>
           <div class="album-detail" id="placeDetail" hidden></div>
         </section>
 
         <section class="view" id="view-events">
-          <div class="section-heading"><div><span class="eyebrow">按时间与空间聚合</span><h1>事件相册</h1></div><button class="primary admin-only" id="analyzeEvents"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 2v4m8-4v4M5 9h14"/><path d="m9 14 2 2 4-4"/></svg>分析事件</button></div>
+          <div class="section-heading"><div><h1>事件相册</h1></div><button class="primary admin-only" id="analyzeEvents"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 2v4m8-4v4M5 9h14"/><path d="m9 14 2 2 4-4"/></svg>分析事件</button></div>
           <div class="curation-toolbar admin-only" id="eventsToolbar"><span>选中 <b id="eventsSelectedCount">0</b> 个事件</span><button class="secondary" id="mergeEvents">合并到第一个</button><button class="danger" id="hideEvents">隐藏所选</button></div>
           <div class="album-summary" id="eventsSummary"></div>
           <div class="album-grid" id="eventsGrid"><div class="empty-state"><b>正在读取事件相册…</b></div></div>
@@ -639,37 +675,46 @@
         </section>
 
         <section class="view" id="view-libraries">
-          <div class="section-heading"><div><span class="eyebrow">素材库</span><h1>资料来源</h1><p class="hint admin-only" hidden>扫描只更新文件记录，不会移动或修改原件。</p></div>
+          <div class="section-heading"><div><h1>资料来源</h1><p class="hint admin-only" hidden>扫描只更新文件记录，不会移动或修改原件。</p></div>
             <div class="source-actions"><button class="secondary" id="globalScan" hidden>扫描全部来源</button><button class="primary admin-only" id="addLibrary" hidden>添加文件夹</button></div>
           </div>
           <div class="library-cards" id="libraryCards"></div>
         </section>
 
         <section class="view" id="view-tasks">
-          <div class="section-heading simple-heading"><div><span class="eyebrow">处理管线</span><h1>任务中心</h1></div><button class="secondary admin-only" id="openIndexProjects">项目索引范围</button><span class="queue-status"><i></i>资源保护已启用</span></div>
+          <div class="section-heading simple-heading">
+            <div><h1>任务中心</h1><button type="button" class="admin-only" id="jumpToTasks" aria-controls="taskList">任务记录<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button></div>
+            <button class="secondary admin-only" id="openIndexProjects">项目索引范围</button>
+            <span class="queue-status"><i></i>资源保护已启用</span>
+          </div>
           <article class="panel admin-only" id="multimodalPanel" hidden>
- <div class="panel-head"><div><span class="eyebrow">直接理解画面与声音</span><h2>素材语义索引</h2></div><span class="status-badge" id="multimodalBadge">读取中</span></div>
- <div class="index-control-summary" id="multimodalSummary"></div>
- <p class="hint">查询会优先获得资源。PDF 最大 1 GB、前 10,000 页。CDR、IDML 和 INDD 最大 256 MB、转换上限 500 页。DOCX、PPTX、XLSX 最大 64 MB。文档分批处理，暂停后可从已保存的页码继续。</p>
- <form class="index-batch-form" id="multimodalPolicyForm">
-  <label>执行模式<select name="mode"><option value="continuous">持续处理</option><option value="night">仅在指定时间处理</option></select></label>
-  <label>开始时间<input name="start_hour" type="number" min="0" max="23" value="0"></label>
-  <label>结束时间<input name="end_hour" type="number" min="0" max="23" value="7"></label>
-  <label>顺序<select name="order"><option value="latest">最新优先</option><option value="oldest">最早优先</option><option value="smallest">小文件优先</option></select></label>
-  <label>每批数量<input name="batch_size" type="number" min="1" max="200" value="20"></label>
-  <button class="secondary">保存策略</button>
- </form>
- <div class="repair-actions"><button class="primary" id="toggleMultimodal">暂停索引</button><button class="secondary" id="retryMultimodal">重试失败素材</button></div>
- <div id="multimodalErrors" class="hint"></div>
-</article>
-
+            <div class="panel-head">
+              <h2>素材语义索引</h2><span class="status-badge muted" id="multimodalBadge">读取中</span>
+              <div class="repair-actions"><button class="secondary" id="toggleMultimodal">暂停索引</button><button class="secondary" id="retryMultimodal">重试失败素材</button></div>
+            </div>
+            <div class="index-control-summary" id="multimodalSummary"></div>
+            <div id="multimodalErrors" class="hint"></div>
+            <details class="system-fold">
+              <summary><strong>处理策略与文档限制</strong></summary>
+              <form class="index-batch-form" id="multimodalPolicyForm">
+                <label>执行模式<select name="mode"><option value="continuous">持续处理</option><option value="night">仅在指定时间处理</option></select></label>
+                <label>开始时间<input name="start_hour" type="number" min="0" max="23" value="0"></label>
+                <label>结束时间<input name="end_hour" type="number" min="0" max="23" value="7"></label>
+                <label>顺序<select name="order"><option value="latest">最新优先</option><option value="oldest">最早优先</option><option value="smallest">小文件优先</option></select></label>
+                <label>每批数量<input name="batch_size" type="number" min="1" max="200" value="20"></label>
+                <button class="secondary">保存策略</button>
+              </form>
+              <p class="hint">预计剩余时间只计算可处理的素材。部分覆盖表示仅可读取的内容已索引，请检查原件或音轨。</p>
+              <p class="hint">查询优先，文档可从上次保存的页码继续处理。PDF 最大 1 GB，前 10,000 页。CDR、IDML 和 INDD 最大 256 MB，转换上限 500 页。DOCX、PPTX、XLSX 最大 64 MB。</p>
+            </details>
+          </article>
           <article class="panel index-control admin-only">
             <div class="panel-head">
-              <div><span class="eyebrow">安全批处理</span><h2>描述与文字索引</h2></div>
-              <span class="status-badge" id="indexPolicyBadge">读取中</span>
+              <h2>描述与文字索引</h2>
+              <span class="status-badge muted" id="indexPolicyBadge">读取中</span>
             </div>
             <div class="index-control-summary" id="indexControlSummary"></div>
-            <div class="repair-callout" id="repairCallout"><div><b>部分索引自动修复</b><span>只重跑缺失或失败的视觉、转写和向量阶段，不重复处理健康文件。</span></div><div class="repair-actions"><select class="repair-limit" aria-label="本次修复数量"><option value="50">50 个</option><option value="200" selected>200 个</option><option value="500">500 个</option><option value="100000">全部</option></select><button class="secondary" id="repairIndex">开始修复</button></div></div>
+            <div class="repair-callout" id="repairCallout" hidden><div><b>部分索引自动修复</b><span>只重跑缺失或失败的视觉、转写和向量阶段，不重复处理健康文件。</span></div><div class="repair-actions"><select class="repair-limit" aria-label="本次修复数量"><option value="50">50 个</option><option value="200" selected>200 个</option><option value="500">500 个</option><option value="100000">全部</option></select><button class="secondary" id="repairIndex">开始修复</button></div></div>
             <form class="index-batch-form" id="indexBatchForm">
               <label>资料来源<select name="library_id" id="indexLibrary"><option value="">全部资料来源</option></select></label>
               <label>类型<select name="kind"><option value="">全部类型</option><option value="image">图片</option><option value="video">视频</option><option value="audio">音频</option><option value="document">文档</option></select></label>
@@ -677,19 +722,24 @@
               <label>处理顺序<select name="order"><option value="balanced">均衡优先</option><option value="newest">最新优先</option><option value="oldest">最早优先</option><option value="smallest">小文件优先</option></select></label>
               <button class="primary">索引下一批</button>
             </form>
-            <form class="index-policy-form" id="indexPolicyForm">
-              <label class="check-row"><input name="enabled" type="checkbox"><span>启用夜间自动索引</span></label>
-              <label>开始<select name="start_hour"></select></label>
-              <label>结束<select name="end_hour"></select></label>
-              <label>每批<input name="batch_size" type="number" min="1" max="10000" value="200"></label>
-              <button class="secondary">保存策略</button>
-            </form>
+            <details class="system-fold">
+              <summary><strong>夜间自动索引与资源用量</strong></summary>
+              <form class="index-policy-form" id="indexPolicyForm">
+                <label class="check-row"><input name="enabled" type="checkbox"><span>启用夜间自动索引</span></label>
+                <label>开始时间<select name="start_hour"></select></label>
+                <label>结束时间<select name="end_hour"></select></label>
+                <label>每批数量<input name="batch_size" type="number" min="1" max="10000" value="200"></label>
+                <button class="secondary">保存策略</button>
+              </form>
+              <div class="index-control-summary" id="indexResources"></div>
+            </details>
           </article>
-          <label class="check-row task-history-toggle"><input type="checkbox" id="showScanHistory">显示无变化的扫描记录</label><div class="task-list" id="taskList"></div>
+          <div class="panel-head task-list-head"><h2 id="taskLogTitle" tabindex="-1">任务记录</h2><label class="check-row task-history-toggle"><input type="checkbox" id="showScanHistory">显示无变化的扫描记录</label></div>
+          <div class="task-list" id="taskList"></div>
         </section>
 
         <section class="view" id="view-organizer">
-          <div class="section-heading"><div><span class="eyebrow">安全整理</span><h1>重复与相似照片</h1><p class="hint">验证完整内容指纹，且确认另有保留副本后，才允许移入回收站</p></div><div class="organizer-actions"><button class="secondary" data-analyze="duplicates">分析重复文件</button><button class="primary" data-analyze="similar">分析相似照片</button></div></div>
+          <div class="section-heading"><div><h1>重复与相似照片</h1><p class="hint">验证完整内容指纹，且确认另有保留副本后，才允许移入回收站</p></div><div class="organizer-actions"><button class="secondary" data-analyze="duplicates">分析重复文件</button><button class="primary" data-analyze="similar">分析相似照片</button></div></div>
           <div class="organizer-overview" id="organizerOverview"></div>
           <div class="organizer-tabs"><button class="active" data-organizer-mode="duplicates">完全重复</button><button data-organizer-mode="similar">视觉相似</button></div>
           <div class="curation-toolbar admin-only" id="duplicateBulkToolbar"><span>默认保留推荐副本，选中其余 <b id="duplicateSelectedCount">0</b> 个</span><button class="danger" id="bulkRecycleDuplicates">批量移入回收站</button></div>
@@ -697,67 +747,41 @@
         </section>
 
         <section class="view admin-only" id="view-recycle">
-          <div class="section-heading"><div><span class="eyebrow">可恢复清理</span><h1>回收站</h1><p class="hint">文件保存在 NAS 独立回收目录，可恢复或永久清除</p></div><button class="secondary" id="refreshRecycle">刷新</button></div>
+          <div class="section-heading"><div><h1>回收站</h1><p class="hint">文件保存在 NAS 独立回收目录，可恢复或永久清除</p></div><button class="secondary" id="refreshRecycle">刷新</button></div>
           <div class="album-summary" id="recycleSummary"></div>
           <div class="recycle-list" id="recycleList"></div>
         </section>
 
         <section class="view" id="view-hardware">
-          <div class="section-heading simple-heading"><div><span class="eyebrow">硬件调度器</span><h1>算力调度<span class="help-dot" title="执行计划：根据实际设备节点与运行时能力，自动生成最优调度方案">?</span></h1></div></div>
+          <div class="section-heading simple-heading"><div><h1>算力调度<span class="help-dot" title="执行计划：根据实际设备节点与运行时能力，自动生成最优调度方案">?</span></h1></div></div>
           <div id="hardwareContent" class="hardware-grid"></div>
         </section>
 
         <section class="view admin-only" id="view-users">
-          <div class="section-heading"><div><span class="eyebrow">本地访问控制</span><h1>用户与权限</h1></div><button class="primary" id="addUser"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加用户</button></div>
+          <div class="section-heading"><div><h1>用户与权限</h1></div><button class="primary" id="addUser"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加用户</button></div>
           <div class="user-list" id="userList"></div>
-          <article class="panel"><div class="panel-head"><div><h2>应用集成密钥</h2><p class="hint">用于 Jarvis 等应用；仅可检索、问答和预览所选资料来源，可随时撤销。</p></div></div>
-            <form id="integrationKeyForm"><label>应用名称<input name="name" required maxlength="80" placeholder="例如 Jarvis"></label><div id="integrationKeyLibraries" class="permission-list"></div><label>有效期<select name="expires_days"><option value="">直到手动撤销</option><option value="30">30天</option><option value="90">90天</option><option value="365">365天</option></select></label><button class="primary">创建只读密钥</button></form><div id="integrationKeyList"></div>
+          <article class="panel">
+            <div class="panel-head"><h2>应用集成密钥</h2></div>
+            <p class="hint">只允许应用检索、问答和预览选中的资料来源，可随时撤销。</p>
+            <div id="integrationKeyList"></div>
+            <details class="system-fold">
+              <summary><strong>创建只读密钥</strong></summary>
+              <form id="integrationKeyForm">
+                <label>应用名称<input name="name" required maxlength="80" placeholder="例如 Jarvis"></label>
+                <fieldset><legend>可读取的资料来源</legend><div id="integrationKeyLibraries" class="permission-list"></div></fieldset>
+                <label>有效期<select name="expires_days"><option value="">直到手动撤销</option><option value="30">30 天</option><option value="90">90 天</option><option value="365">365 天</option></select></label>
+                <button class="primary">创建只读密钥</button>
+              </form>
+            </details>
           </article>
         </section>
 
         <section class="view admin-only" id="view-operations">
-          <div class="section-heading"><div><span class="eyebrow">运行与恢复</span><h1>运维与备份</h1><p class="hint">备份应用元数据与两套索引；素材及生成文件请使用 NAS 备份</p></div><div class="brand-settings-actions"><button class="secondary" id="openWorkspaceBranding">品牌与水印</button></div></div>
+          <div class="section-heading"><div><h1>运维与备份</h1></div><div class="brand-settings-actions"><button class="secondary" id="openWorkspaceBranding">品牌与水印</button></div></div>
           <div class="ops-grid" id="opsStatus"></div>
-          <details class="panel runtime-history" id="runtimeHistory">
-            <summary><strong>运行记录</strong><span class="hint">近 7 天 · 内存、磁盘与缩略图</span></summary>
-            <div class="schedule-save">
-              <button type="button" class="secondary" id="refreshRuntime">刷新</button>
-              <button type="button" class="secondary" id="downloadRuntime" disabled>导出诊断数据</button>
-              <span id="runtimeMessage" class="hint" role="status"></span>
-            </div>
-            <div id="runtimeSummary"></div>
-            <div id="runtimeSamples" tabindex="0" role="region" aria-label="运行记录明细"></div>
-            <p class="hint">每小时记录一次，最多保留 168 条。I/O 等待占比表示采样前一分钟内，主机上有任务等待读写的时间占比。缩略图统计从本次服务启动开始累计。导出仅含本机运行指标，不含文件名、账号或凭据。</p>
-          </details>
-          <article class="panel"><div class="panel-head cloud-ops">
-            <div><h2>视频云缓存</h2><p class="hint" id="cloudCacheSummary">读取对象存储设置…</p></div>
-            <form class="cloud-retention" id="cloudRetentionForm" hidden>
-              <label>闲置副本<select name="days"><option value="0">立即清理</option><option value="7">7 天后清理</option><option value="30">30 天后清理</option><option value="-1">保留</option></select></label>
-              <button class="secondary">保存</button>
-              <button type="button" class="secondary" id="openCloudInventory">缓存明细</button>
-            </form>
-          </div>
-          <div id="cloudChecks" hidden>
-            <div class="schedule-save">
-              <button class="secondary" type="button" id="checkCloudStore" aria-describedby="cloudProbeHint">检查存储连接</button>
-              <span class="hint" id="cloudProbeHint">写入并读回 32 字节随机数据，验证禁止匿名读取后清理。不上传素材。</span>
-            </div>
-            <p id="cloudProbeResult" role="status" hidden></p>
-            <details class="backup-schedule" id="cloudLimits">
-              <summary><strong>每条分享的缓存上限</strong><span class="hint" id="cloudLimitsSummary"></span></summary>
-              <p class="hint">每条分享最多 100 项、单个文件 2048 MiB、合计 32768 MiB。调低上限会影响进度查询和后续任务，不删除已有副本。</p>
-              <form id="cloudLimitsForm" class="schedule-save">
-                <label class="schedule-field">素材或视频版本数<input required name="max_assets" type="number" min="1" max="100" step="1"></label>
-                <label class="schedule-field">单个文件（MiB）<input required name="object_mib" type="number" min="1" max="2048" step="1"></label>
-                <label class="schedule-field">单条分享（MiB）<input required name="share_mib" type="number" min="1" max="32768" step="1"></label>
-                <button class="secondary">保存上限</button>
-              </form>
-              <p class="hint" id="cloudLimitsResult" role="status"></p>
-            </details>
-          </div></article>
           <article class="panel backup-panel">
-            <div class="panel-head"><h2>恢复包</h2><span class="status-badge" id="externalNotifyStatus">通知渠道读取中</span></div>
-            <p class="hint">原始素材、上传文件和模型请使用 NAS 备份。</p>
+            <div class="panel-head"><h2>备份与恢复</h2><span class="status-badge muted" id="externalNotifyStatus">通知渠道读取中</span></div>
+            <p class="hint">原始素材、上传文件、生成文件和模型需另用 NAS 备份。</p>
             <div class="repair-actions backup-controls">
               <button class="primary" id="createBackup"><svg viewBox="0 0 24 24"><path d="M5 4h12l2 2v14H5zM8 4v6h8V4M8 16h8"/></svg>立即备份</button>
               <button class="secondary" id="toggleBackupFormat" disabled>读取备份方式</button>
@@ -795,14 +819,69 @@
               </form>
             </details>
           </article>
+          <article class="panel production-panel">
+            <div class="panel-head"><h2>运行检查</h2><span class="status-badge muted" id="productionBadge">检查中</span></div>
+            <div id="productionChecks">
+              <div class="production-checks" id="productionIssues"></div>
+              <details class="system-fold" id="productionPassed" hidden>
+                <summary><strong>已通过的检查</strong><span class="hint" id="productionPassedCount"></span></summary>
+                <div class="production-checks" id="productionPassedList"></div>
+              </details>
+            </div>
+          </article>
+          <details class="panel runtime-history" id="runtimeHistory">
+            <summary><strong>运行记录</strong><span class="hint">近 7 天 · 内存、磁盘与缩略图</span></summary>
+            <div class="schedule-save">
+              <button type="button" class="secondary" id="refreshRuntime">刷新</button>
+              <button type="button" class="secondary" id="downloadRuntime" disabled>导出诊断数据</button>
+              <span id="runtimeMessage" class="hint" role="status"></span>
+            </div>
+            <div id="runtimeSummary"></div>
+            <div id="runtimeSamples" tabindex="0" role="region" aria-label="运行记录明细"></div>
+            <p class="hint">每小时记录一次，最多保留 168 条。I/O 等待占比表示采样前一分钟内，主机上有任务等待读写的时间占比。缩略图统计从本次服务启动开始累计。导出仅含本机运行指标，不含文件名、账号或凭据。</p>
+          </details>
           <!-- 阶段八（容器资源）：ops 边车代理的容器状态 / 内存上限 / 重启管理 -->
-          <article class="panel container-panel"><div class="panel-head"><div><span class="eyebrow">容器资源</span><h2>容器资源<span class="help-dot" title="通过隔离的 ops 边车读取容器状态；内存上限在线调整（docker update），无需重建容器">?</span></h2></div><span class="status-badge" id="containersBadge">加载中</span></div><div class="container-list" id="containerList"></div></article>
-          <article class="panel production-panel"><div class="panel-head"><div><span class="eyebrow">生产就绪检查</span><h2>运行基线</h2></div><span class="status-badge" id="productionBadge">检查中</span></div><div class="production-checks" id="productionChecks"></div></article>
-          <article class="panel stage-health-panel"><div class="panel-head"><div><span class="eyebrow">真实覆盖率</span><h2>AI 索引阶段<span class="help-dot" title="区分视觉、语音和向量是否真正完成，避免把只有元数据的文件算作可搜索">?</span></h2></div><div class="repair-actions"><select class="repair-limit" aria-label="本次修复数量"><option value="50">50 个</option><option value="200" selected>200 个</option><option value="500">500 个</option><option value="100000">全部</option></select><button class="secondary" id="repairFromOperations">开始修复</button></div></div><div class="stage-health-grid" id="stageHealthGrid"></div></article>
-          <article class="panel consistency-panel"><div class="panel-head"><div><span class="eyebrow">数据完整性</span><h2>SQLite 与向量索引<span class="help-dot" title="核对资料分块与 Qdrant 向量数量；修复时只重建异常文件，不影响正常索引">?</span></h2></div><div class="repair-actions"><button class="secondary" id="checkIndexConsistency">检查一致性</button><button class="secondary" id="repairIndexConsistency" disabled>修复异常</button><button class="secondary" id="compactDatabase">压缩数据库</button></div></div><div class="consistency-status" id="indexConsistencyStatus"><span>尚未检查</span><small>检查不会修改任何数据</small></div></article>
-          <article class="panel vision-upgrade-panel"><div class="panel-head"><div><span class="eyebrow">识别质量迁移</span><h2>升级旧版图片描述<span class="help-dot" title="新版描述和向量全部成功后才替换旧索引；任务按小批次运行，避免阻塞目录扫描">?</span></h2></div><div class="repair-actions"><select class="repair-limit" aria-label="本次升级数量"><option value="50" selected>50 张</option><option value="100">100 张</option><option value="200">200 张</option></select><button class="secondary" id="retryCaptionFailures">重试失败照片</button><button class="secondary" id="upgradeCaptions">开始无损升级</button></div></div><div class="vision-upgrade-status" id="visionUpgradeStatus"></div></article>
-          <article class="panel snapshot-panel"><div class="panel-head"><div><span class="eyebrow">向量灾备</span><h2>Qdrant 快照</h2><p class="hint">恢复前会自动备份 SQLite 元数据</p></div><button class="secondary" id="createVectorSnapshot">创建向量快照</button></div><div class="snapshot-list" id="snapshotList"></div></article>
-          <article class="panel audit-panel"><div class="panel-head"><div><span class="eyebrow">安全追踪</span><h2>最近操作</h2></div></div><div class="audit-list" id="auditList"></div></article>
+          <article class="panel container-panel"><div class="panel-head"><div><h2>容器资源<span class="help-dot" title="通过隔离的 ops 边车读取容器状态；内存上限在线调整（docker update），无需重建容器">?</span></h2></div><span class="status-badge muted" id="containersBadge">加载中</span></div><div class="container-list" id="containerList"></div></article>
+          <article class="panel"><div class="panel-head cloud-ops">
+            <div><h2>视频云缓存</h2><p class="hint" id="cloudCacheSummary">读取对象存储设置…</p></div>
+            <form class="cloud-retention" id="cloudRetentionForm" hidden>
+              <label>闲置副本<select name="days"><option value="0">立即清理</option><option value="7">7 天后清理</option><option value="30">30 天后清理</option><option value="-1">保留</option></select></label>
+              <button class="secondary">保存</button>
+              <button type="button" class="secondary" id="openCloudInventory">缓存明细</button>
+            </form>
+          </div>
+          <div id="cloudChecks" hidden>
+            <div class="schedule-save">
+              <button class="secondary" type="button" id="checkCloudStore" aria-describedby="cloudProbeHint">检查存储连接</button>
+              <span class="hint" id="cloudProbeHint">写入并读回 32 字节随机数据，验证禁止匿名读取后清理。不上传素材。</span>
+            </div>
+            <p id="cloudProbeResult" role="status" hidden></p>
+            <details class="backup-schedule" id="cloudLimits">
+              <summary><strong>每条分享的缓存上限</strong><span class="hint" id="cloudLimitsSummary"></span></summary>
+              <p class="hint">每条分享最多 100 项、单个文件 2048 MiB、合计 32768 MiB。调低上限会影响进度查询和后续任务，不删除已有副本。</p>
+              <form id="cloudLimitsForm" class="schedule-save">
+                <label class="schedule-field">素材或视频版本数<input required name="max_assets" type="number" min="1" max="100" step="1"></label>
+                <label class="schedule-field">单个文件（MiB）<input required name="object_mib" type="number" min="1" max="2048" step="1"></label>
+                <label class="schedule-field">单条分享（MiB）<input required name="share_mib" type="number" min="1" max="32768" step="1"></label>
+                <button class="secondary">保存上限</button>
+              </form>
+              <p class="hint" id="cloudLimitsResult" role="status"></p>
+            </details>
+          </div></article>
+          <article class="panel stage-health-panel"><div class="panel-head"><div><h2>AI 索引阶段<span class="help-dot" title="区分视觉、语音和向量是否真正完成，避免把只有元数据的文件算作可搜索">?</span></h2></div><div class="repair-actions"><select class="repair-limit" aria-label="本次修复数量"><option value="50">50 个</option><option value="200" selected>200 个</option><option value="500">500 个</option><option value="100000">全部</option></select><button class="secondary" id="repairFromOperations">开始修复</button></div></div><div class="stage-health-grid" id="stageHealthGrid"></div></article>
+          <article class="panel consistency-panel"><div class="panel-head"><div><h2>SQLite 与向量索引<span class="help-dot" title="核对资料分块与 Qdrant 向量数量；修复时只重建异常文件，不影响正常索引">?</span></h2></div><div class="repair-actions"><button class="secondary" id="checkIndexConsistency">检查一致性</button><button class="secondary" id="repairIndexConsistency" disabled>修复异常</button><button class="secondary" id="compactDatabase">压缩数据库</button></div></div><div class="consistency-status" id="indexConsistencyStatus"><span>尚未检查</span><small>检查不会修改任何数据</small></div></article>
+          <article class="panel vision-upgrade-panel"><div class="panel-head"><div><h2>升级旧版图片描述<span class="help-dot" title="新版描述和向量全部成功后才替换旧索引；任务按小批次运行，避免阻塞目录扫描">?</span></h2></div><div class="repair-actions"><select class="repair-limit" aria-label="本次升级数量"><option value="50" selected>50 张</option><option value="100">100 张</option><option value="200">200 张</option></select><button class="secondary" id="retryCaptionFailures">重试失败照片</button><button class="secondary" id="upgradeCaptions">开始无损升级</button></div></div><div class="vision-upgrade-status" id="visionUpgradeStatus"></div></article>
+          <article class="panel snapshot-panel"><div class="panel-head"><div><h2>Qdrant 快照</h2><p class="hint">恢复前会自动备份 SQLite 元数据</p></div><button class="secondary" id="createVectorSnapshot">创建向量快照</button></div><div class="snapshot-list" id="snapshotList"></div></article>
+          <article class="panel audit-panel">
+            <div class="panel-head"><h2>最近操作</h2></div>
+            <div id="auditList">
+              <div class="audit-list" id="auditLatest"></div>
+              <details class="system-fold" id="auditHistory" hidden>
+                <summary><strong>更早的操作</strong><span class="hint" id="auditHistoryCount"></span></summary>
+                <div class="audit-list" id="auditOlder"></div>
+              </details>
+            </div>
+          </article>
         </section>
       </div>
     </main>
@@ -813,7 +892,7 @@
   <div class="public-share-shell" id="publicShareShell" hidden>
     <header class="public-share-head"><div class="public-brand"><img id="publicBrandLogo" alt="" hidden><div><span id="publicBrand">NAS AI Space</span><small>安全素材审阅</small></div></div><span class="privacy-pill"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 2.8 8.2 7 10 4.2-1.8 7-5.5 7-10V6z"/></svg>由私有 NAS 提供</span></header>
     <main class="public-share-main">
-      <div class="public-share-intro"><span class="eyebrow">SHARED REVIEW</span><h1 id="publicShareTitle">素材审阅</h1><p id="publicShareDescription"></p></div>
+      <div class="public-share-intro"><h1 id="publicShareTitle">素材审阅</h1><p id="publicShareDescription"></p></div>
       <form class="public-access-form" id="publicAccessForm" hidden><label>请输入访问码<input name="access_code" type="password" autocomplete="current-password" required></label><button class="primary">进入审阅</button></form>
       <form id="publicReviewTools" aria-label="选片与审阅" autocomplete="off" hidden>
         <div id="publicPicks" hidden>
@@ -855,7 +934,7 @@
       </form>
     </div>
   </div>
-  <div class="modal" role="dialog" aria-modal="true" id="tokenModal"><div class="modal-card"><button class="modal-close" id="authCloseButton" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><div class="login-brand" id="loginBrand" hidden><img id="loginBrandPoster" alt="" hidden><div><img id="loginBrandLogo" alt="" hidden><b id="loginBrandName"></b></div></div><span class="eyebrow" id="authEyebrow">安全登录</span><h2 id="authTitle">连接私有空间</h2><p id="authDescription">使用管理员创建的本地账号，或输入系统 API Token。</p><form id="bootstrapForm" hidden><label>管理员用户名<input name="username" required maxlength="80" autocomplete="username" autofocus></label><label>设置管理员密码<input name="password" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><label>确认管理员密码<input name="password_confirm" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><small class="form-hint">至少 8 位。该账号拥有系统、资料来源和用户管理权限。</small><button class="primary">创建管理员</button></form><form id="loginForm"><label>用户名<input name="username" required autocomplete="username"></label><label>密码<input name="password" type="password" required minlength="8" autocomplete="current-password"></label><button class="primary">登录</button></form><details id="tokenAdvanced"><summary>高级：系统集成令牌</summary><div class="modal-divider" id="tokenDivider"><span>或使用系统令牌</span></div><form id="tokenForm"><label>API Token<input name="token" type="password" autocomplete="current-password"></label><button class="secondary">保存系统令牌</button></form></details><small class="form-hint" id="accountChangeHint" hidden>退出或切换账号会刷新此浏览器中的工作台，请先保存各标签页的编辑。</small><button class="text-danger" id="logoutButton" hidden>退出当前登录</button></div></div>
+  <div class="modal" role="dialog" aria-modal="true" id="tokenModal"><div class="modal-card"><button class="modal-close" id="authCloseButton" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><div class="login-brand" id="loginBrand" hidden><img id="loginBrandPoster" alt="" hidden><div><img id="loginBrandLogo" alt="" hidden><b id="loginBrandName"></b></div></div><span class="eyebrow" id="authEyebrow">安全登录</span><h2 id="authTitle">连接私有空间</h2><p id="authDescription">请使用在 NAS AI Space 中创建的账号登录。这里的账号与 NAS 系统账号相互独立。</p><form id="bootstrapForm" hidden><label>管理员用户名<input name="username" required maxlength="80" autocomplete="username" autofocus></label><label>设置管理员密码<input name="password" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><label>确认管理员密码<input name="password_confirm" type="password" required minlength="8" maxlength="512" autocomplete="new-password"></label><small class="form-hint">至少 8 位。该账号拥有系统、资料来源和用户管理权限。</small><button class="primary">创建管理员</button></form><form id="loginForm"><label>用户名<input name="username" required autocomplete="username"></label><label>密码<input name="password" type="password" required minlength="8" autocomplete="current-password"></label><button class="primary">登录</button></form><details id="tokenAdvanced"><summary>高级：系统集成令牌</summary><form id="tokenForm"><label>API Token<input name="token" type="password" autocomplete="current-password"></label><button class="secondary">保存系统令牌</button></form></details><small class="form-hint" id="accountChangeHint" hidden>退出或切换账号会刷新此浏览器中的工作台，请先保存各标签页的编辑。</small><button class="text-danger" id="logoutButton" hidden>退出当前登录</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="uploadModal"><div class="modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M5 14v5h14v-5"/></svg></span><span class="eyebrow">独立写入空间</span><h2>上传到 NAS</h2><p>文件写入上传空间，不改动只读原相册</p><form id="uploadForm"><label class="file-drop"><span class="drop-title">选择文件</span><input name="files" type="file" multiple required><span id="uploadSelection">可一次选择多个文件</span></label><div class="upload-progress" id="uploadProgress" hidden><div><span>正在上传</span><b>0%</b></div><div class="progress"><span></span></div></div><button class="primary">开始上传</button></form></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="projectModal" aria-labelledby="createProjectTitle">
     <div class="modal-card wide-modal">
@@ -1378,7 +1457,7 @@
   <div class="modal" role="dialog" aria-modal="true" id="notificationModal"><div class="modal-card wide-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">协作动态</span><h2>通知</h2><div class="notification-list" id="notificationList"></div><button class="secondary" id="readAllNotifications">全部标为已读</button></div></div>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="userProjectsTitle" id="userProjectsModal"><div class="modal-card user-projects-modal"><button class="modal-close" data-close aria-label="关闭">×</button><span class="eyebrow">账号与授权</span><h2 id="userProjectsTitle">项目权限</h2><p id="userProjectsSummary" role="status"></p><form id="userProjectsSearchForm" class="user-project-search"><label for="userProjectsSearch" class="sr-only">搜索项目名称</label><input id="userProjectsSearch" type="search" maxlength="200" placeholder="搜索项目名称"><button class="secondary" type="submit">搜索</button></form><div id="userProjectsList" aria-live="polite"></div><div class="user-project-pages" id="userProjectsPages" hidden><button type="button" class="secondary" id="userProjectsPrevious">上一页</button><span id="userProjectsPageLabel"></span><button type="button" class="secondary" id="userProjectsNext">下一页</button></div></div></div>
   <div class="modal" role="dialog" aria-modal="true" id="userModal"><div class="modal-card user-modal-card"><button class="modal-close" data-close aria-label="关闭">×</button><span class="modal-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2M17 8h4m-2-2v4"/></svg></span><span class="eyebrow">账号与授权</span><h2 id="userModalTitle">添加用户</h2><form id="userForm"><input name="id" type="hidden"><div class="form-section"><h3>基本信息</h3><div class="form-grid"><label>用户名<input name="username" required maxlength="80" autocomplete="off"></label><label>显示名称<input name="display_name" required maxlength="80"></label></div><label>密码<input name="password" type="password" minlength="8" placeholder="至少 8 位"></label></div><div class="form-section"><h3>角色与权限</h3><label>角色<select name="role"><option value="owner" hidden>系统所有者</option><option value="member">普通成员</option><option value="admin">管理员</option></select></label><div class="perm-group"><span class="perm-group-label">可见资料来源</span><div class="permission-list" id="permissionList"></div></div></div><div class="form-section"><h3>状态</h3><label class="check-row"><input name="enabled" type="checkbox" checked>账号已启用</label></div><div class="form-footer"><button type="button" class="secondary" data-close style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">取消</button><button class="primary" style="appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;height:40px;min-height:40px;min-width:96px;margin:0;padding:0 16px;font-size:13px;font-weight:500;line-height:1;">保存用户</button></div></form></div></div>
-  <div class="modal" role="dialog" aria-modal="true" id="fileModal"><div class="modal-card file-modal-card">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fileName" id="fileModal"><div class="modal-card file-modal-card">
     <div class="file-viewer-heading">
       <button class="modal-close" data-close aria-label="关闭">×</button>
       <nav id="fileNavigation" aria-label="连续浏览文件" hidden>
@@ -1387,7 +1466,78 @@
         <button type="button" id="nextFile" class="secondary" title="下一项（→）" aria-keyshortcuts="ArrowRight">下一项 ›</button>
       </nav>
     </div>
-    <div class="file-viewer-grid"><div class="file-preview" id="filePreview"></div><div class="file-inspector"><span class="eyebrow" id="fileKind">文件详情</span><h2 id="fileName"></h2><p class="file-path" id="filePath"></p><div id="filePlayback" class="staff-quality" hidden></div><p class="preview-format-note" id="filePreviewNote" role="note" hidden></p><div id="documentPages" hidden></div><div class="file-facts" id="fileFacts"></div><div class="file-personal-actions personal-only"><button class="secondary" id="favoriteFile">☆ 收藏</button><label>标签<input id="fileTags" placeholder="家庭, 旅行, 重要"></label><button class="secondary" id="saveFileTags">保存标签</button></div><section class="video-moments" id="videoMoments" hidden><h3>核对视频片段</h3><form id="videoMomentForm"><label for="videoMomentQuery">在这段视频里找画面</label><div class="moment-search"><input id="videoMomentQuery" maxlength="500" placeholder="例如：输入框出现、手指指向部件"><button class="secondary" type="submit">查找</button><button class="secondary" type="button" id="refineVideoMoment">细查首尾与候选</button></div></form><p class="muted">查找已有候选；细查会补读视频首尾和候选位置，耗时较长。结果按画面相似度排序，按钮数量、文字与动作先后请点击核对。</p><label>已观看确认的时间点（秒）<input id="confirmedMomentTime" type="number" min="0" step="0.001" placeholder="先播放核对目标画面"></label><button class="secondary" type="button" id="confirmVideoMoment">保存已确认画面</button><p class="muted">确认后，同一描述会优先返回该时间点并标记为人工确认。视频文件变化后自动失效。</p><div id="videoMomentResults" aria-live="polite"></div></section><div class="file-caption" id="fileCaption"></div><div class="caption-editor"><label>人工描述<textarea id="manualCaption" rows="4" placeholder="人工描述会覆盖 AI 视觉描述，并重新建立向量索引。"></textarea></label><button class="secondary" id="saveManualCaption">保存并重建索引</button></div><div class="caption-editor" id="transcriptEditor" hidden><label>转写校正<textarea id="manualTranscript" rows="7" placeholder="可修正本地语音识别结果；保存后会重建索引。"></textarea></label><button class="secondary" id="saveManualTranscript">保存校正并重建索引</button></div><div class="file-feedback"><span>这份结果或描述是否准确？</span><button class="secondary" data-feedback="relevant">相关</button><button class="secondary" data-feedback="irrelevant">不相关</button><button class="secondary" data-feedback="caption_wrong">描述有误</button></div><div class="file-timeline" id="fileTimeline"></div><div class="viewer-actions"><button class="secondary" id="copyFileLocation">复制团队链接</button><button class="secondary" id="addFileToProject" disabled>添加到项目</button><button class="secondary" id="reindexFile">重建 AI 索引</button><button type="button" class="secondary" id="searchFileFrame" hidden>用当前帧找相似素材</button><button class="primary" id="openOriginal">打开原文件</button></div></div></div></div></div>
+    <div class="file-viewer-grid">
+      <div class="file-preview" id="filePreview"></div>
+      <div class="file-inspector">
+        <div class="file-overview">
+          <span id="fileKind"></span><span id="fileSummary"></span>
+          <button type="button" class="secondary personal-only" id="favoriteFile">☆ 收藏</button>
+        </div>
+        <h2 id="fileName"></h2>
+        <div class="viewer-actions">
+          <button class="primary" id="addFileToProject" disabled>添加到项目</button>
+          <button class="secondary" type="button" id="searchFileSimilar" hidden>找相似</button>
+          <button class="secondary" type="button" id="searchFileFrame" hidden>用当前帧找相似</button>
+          <button class="secondary" id="openOriginal">打开原文件</button>
+          <button class="secondary" id="copyFileLocation">复制团队链接</button>
+        </div>
+        <div class="file-personal-actions personal-only">
+          <label for="fileTags">标签</label>
+          <input id="fileTags" placeholder="用逗号分隔多个标签">
+          <button class="secondary" id="saveFileTags">保存标签</button>
+        </div>
+        <div id="filePlayback" class="staff-quality" hidden></div>
+        <p class="preview-format-note" id="filePreviewNote" role="note" hidden></p>
+        <div id="documentPages" hidden></div>
+        <details class="file-section" id="fileInformation">
+          <summary tabindex="0">文件信息与索引<span id="fileIndexState"></span></summary>
+          <p class="file-path" id="filePath"></p>
+          <div class="file-facts" id="fileFacts"></div>
+          <button class="secondary" id="reindexFile">重新建立 AI 索引</button>
+        </details>
+        <section class="video-moments" id="videoMoments" hidden>
+          <form id="videoMomentForm">
+            <label for="videoMomentQuery">查找视频片段</label>
+            <div class="moment-search">
+              <input id="videoMomentQuery" maxlength="500" placeholder="描述画面，如手指指向部件">
+              <button class="secondary" type="submit">查找</button>
+            </div>
+          </form>
+          <div id="videoMomentResults" aria-live="polite"></div>
+          <details class="file-section">
+            <summary tabindex="0">细查与人工确认</summary>
+            <p class="muted">细查会补读视频首尾和候选位置，耗时较长。结果按画面相似度排序，按时间点播放核对。</p>
+            <button type="button" class="secondary" id="refineVideoMoment">细查首尾与候选</button>
+            <label for="confirmedMomentTime">已观看确认的时间点（秒）</label>
+            <div class="moment-search">
+              <input id="confirmedMomentTime" type="number" min="0" step="0.001" placeholder="先播放核对目标画面">
+              <button class="secondary" type="button" id="confirmVideoMoment">保存已确认画面</button>
+            </div>
+          </details>
+        </section>
+        <div class="file-caption" id="fileCaption"></div>
+        <div class="caption-editor">
+          <label for="manualCaption">人工描述</label>
+          <textarea id="manualCaption" rows="1" placeholder="输入描述，替换 AI 描述"></textarea>
+          <button class="secondary" id="saveManualCaption">保存并重建索引</button>
+        </div>
+        <div class="caption-editor" id="transcriptEditor" hidden>
+          <label for="manualTranscript">转写校正</label>
+          <textarea id="manualTranscript" rows="1" placeholder="校正本地语音识别结果"></textarea>
+          <button class="secondary" id="saveManualTranscript">保存校正并重建索引</button>
+        </div>
+        <details class="file-section">
+          <summary tabindex="0">反馈搜索或描述问题</summary>
+          <div class="file-feedback">
+            <button class="secondary" data-feedback="relevant">相关</button>
+            <button class="secondary" data-feedback="irrelevant">不相关</button>
+            <button class="secondary" data-feedback="caption_wrong">描述有误</button>
+          </div>
+        </details>
+        <div class="file-timeline" id="fileTimeline"></div>
+      </div>
+    </div>
+  </div></div>
   <div class="modal asset-review-modal" role="dialog" aria-modal="true" id="assetReviewModal"><div class="asset-review-shell"><header class="review-head"><button class="icon-button" id="closeAssetReview" aria-label="关闭">×</button><div><span id="reviewProjectName">项目</span><b id="reviewAssetTitle">素材</b></div><select id="reviewVersionSelect"></select><span class="review-status" id="reviewAssetStatus"></span><button class="secondary" id="copyAssetLocation">复制团队链接</button><button class="secondary" id="compareVersions" hidden>版本对比</button><button class="secondary" id="toggleLookPreview" hidden>原片 / LUT</button><button class="secondary" id="applyLook" hidden>LUT 预览</button><button class="secondary" id="requestProxy">生成代理</button><button class="secondary" id="pairCamera" hidden>配对审阅视频</button><button class="secondary" id="openEditingProxy" hidden>剪辑代理</button><button class="secondary" id="openVersionModal">新版本</button><button class="secondary" id="manageReviewVersions" hidden>管理版本</button><button class="secondary" id="shareReviewVersion" hidden>分享此版本</button></header><div class="review-body"><section class="review-stage"><div class="review-canvas" id="reviewCanvas"><div class="viewer-loading">正在载入素材…</div><svg id="annotationLayer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg><span class="review-watermark" id="reviewWatermark" hidden></span></div><div class="filmstrip-panel" id="reviewFilmstrip"></div><div class="review-transport"><button id="stepBack" title="上一帧（快捷键 ,）">−1 帧</button><button id="playPause">播放 / 暂停</button><button id="stepForward" title="下一帧（快捷键 .）">+1 帧</button><span id="reviewTimecode">00:00:00:00</span><div id="reviewPlayback" class="staff-quality" hidden></div><button type="button" id="searchReviewFrame" hidden>用当前帧找相似</button><button id="toggleAnchor" type="button" aria-pressed="false">标记画面位置</button><button id="toggleDraw" aria-pressed="false">画笔批注</button><button id="clearDrawing">清除画笔</button></div></section><aside class="review-sidebar"><div class="review-tabs"><button class="active" data-review-tab="comments">审阅</button><button data-review-tab="details">信息</button><button data-review-tab="ai">AI 助手</button></div><div class="review-tab active" id="review-tab-comments"><div class="review-comment-filters">
     <div class="review-find" id="reviewCommentFind" role="search" aria-label="搜索当前版本意见"></div>
     <select id="reviewCommentStatus" aria-label="评论处理状态"><option value="all">全部状态</option><option value="open">待处理</option><option value="resolved">已解决</option></select>
@@ -1456,7 +1606,7 @@
     <p>工具只生成新文件。请在支持 JSX 的 Premiere 环境中核对脚本并确认关联，保存前检查结果。旧代理仍可手动关联。</p><p>Resolve：媒体池选中原片 → 链接代理媒体 → 选择包内同名 MOV，再选择优先使用代理。</p><p>Premiere：项目面板选中原片 → Proxy → Attach Proxies，再用 Toggle Proxies 核对。</p><p>Final Cut Pro：Relink Files → Proxy Media。完成关联后检查画面与声音是否对应。</p></details></div></div>
   <script src="/assets/access-address.js?v=1"></script>
   <script type="module" src="/assets/audio-waveform.js?v=1"></script>
-  <script src="/assets/source-setup.js?v=152"></script>
-  <script src="/assets/app.js?v=152"></script>
+  <script src="/assets/source-setup.js?v=154"></script>
+  <script src="/assets/app.js?v=154"></script>
 </body>
 </html>

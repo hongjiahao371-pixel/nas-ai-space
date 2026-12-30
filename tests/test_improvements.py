@@ -349,6 +349,13 @@ class ApiImprovementsTests(unittest.TestCase):
    result=service.visual_hits([1.],2,'image',None,ids)
   self.assertEqual([hit['payload']['file_id'] for hit in result],[3,1])
 
+ def test_unavailable_similarity_service_returns_retryable_error(self):
+  source=self.files[0]
+  with patch.object(self.main.state.search.multimodal,'enabled',False), \
+       patch.object(self.main.state.search,'similar',side_effect=self.main.httpx.ConnectError('private backend')):
+   result=self.client.get(f"/api/files/{source['id']}/visual-similar",headers=self.headers)
+  self.assertEqual(result.status_code,503)
+  self.assertEqual(result.json()['detail'],'暂时无法连接素材检索服务，请稍后重试。')
  def test_indexed_similarity_skips_pixels_and_rechecks_metadata(self):
   model=self.main.state.search.multimodal
   source,other=self.files

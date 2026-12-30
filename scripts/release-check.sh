@@ -11,7 +11,7 @@ required=(
   compose.backups.yml scripts/backup-location-copy.py
   app/static/source-setup.js app/static/source-setup.css
   app/static/scene-search.css app/static/project-organizer.css app/static/guest-review.css app/static/file-navigation.css
-  app/static/delivery-selections.css
+  app/static/workbench.css app/static/delivery-selections.css app/static/project-polish.css app/static/viewer-polish.css app/static/system-polish.css
   compose.arm.yml scripts/nas-ai-arm scripts/arm-profile.py scripts/prepare-arm-models.py
   scripts/prepare-rkmpp.py scripts/prepare-rknn.py docker/arm_model_gateway.py Dockerfile.arm-speech
   compose.media.yml docker/multimodal-runtime.Dockerfile docker/prepare-multimodal.py
@@ -87,7 +87,8 @@ script = re.search(r'/assets/app\.js\?v=(\d+)', index)
 if not style or not script or style.group(1) != script.group(1):
     raise SystemExit("Frontend asset versions are missing or inconsistent")
 for asset in ("source-setup.js", "source-setup.css", "scene-search.css",
-              "project-organizer.css", "guest-review.css", "file-navigation.css", "delivery-selections.css"):
+              "project-organizer.css", "guest-review.css", "file-navigation.css", "delivery-selections.css",
+              "workbench.css", "project-polish.css", "viewer-polish.css", "system-polish.css"):
     if f'/assets/{asset}?v={script.group(1)}"' not in index:
         raise SystemExit(f"Missing or mismatched frontend asset {asset}")
 

@@ -43,7 +43,7 @@ def xz(data):
 def docker(role, arch):
     config = json.dumps(dict(architecture=arch, os="linux")).encode()
     filename = "blobs/sha256/" + hashlib.sha256(config).hexdigest()
-    manifest = [{"Config": filename, "RepoTags": ["nasaispace/" + role + ":ugos-1.25.0-r6"]}]
+    manifest = [{"Config": filename, "RepoTags": ["nasaispace/" + role + ":ugos-1.25.0-r7"]}]
     return archive([("index.json", b"{}"), ("manifest.json", json.dumps(manifest).encode()),
                     (filename, config), ("blob", b"A" * 20000)])
 

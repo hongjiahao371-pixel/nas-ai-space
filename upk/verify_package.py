@@ -2,7 +2,7 @@
 """Stream a NAS AI Space UPK once. This checks contents, not UGOS signature trust.
 
 python3 upk/verify_package.py FILE.upk --arch arm64 [--images rootfs_arm64/images]
-    [--sha256sum SHA256SUMS] [--extract NEW_DIR] [--version 1.25.0.0006]
+    [--sha256sum SHA256SUMS] [--extract NEW_DIR] [--version 1.25.0.0007]
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import zlib
 MAGIC = b"UGREEN-PKG-FORMAT"
 XZ = b"\xfd7zXZ\x00"
 APP_ID = "com.jvsheng.nasaispace"
-VERSION = "1.25.0.0006"
+VERSION = "1.25.0.0007"
 PORT = 18766
 ARCHES = ("amd64", "arm64")
 IMAGES = ("app.tar", "models.tar", "vectors.tar")

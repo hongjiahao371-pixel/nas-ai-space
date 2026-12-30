@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +27,18 @@ class OfflineArtifacts(unittest.TestCase):
                 self.assertNotIn('docker.sock',c)
                 self.assertEqual(c.count('${MEDIA_DIR}:/library:ro'),2)
                 self.assertEqual(c.count(':'+overlay.TAG),5)
+
+    def test_offline_upgrade_includes_current_ui(self):
+        static = overlay.SRC / 'app/static'
+        with tempfile.TemporaryDirectory() as root, patch.object(overlay, 'stage'):
+            path = overlay.layer(Path(root), 'amd64', 'app', Path(root))
+            with tarfile.open(path) as archive:
+                for name in ('index.html', 'app.js', 'styles.css', 'source-setup.js',
+                             'source-setup.css', 'project-polish.css', 'system-polish.css',
+                             'viewer-polish.css', 'workbench.css'):
+                    with self.subTest(name=name):
+                        self.assertEqual(archive.extractfile('app/app/static/' + name).read(),
+                                         (static / name).read_bytes())
 
     def test_unverified_base_stops_before_unarchive(self):
         with tempfile.TemporaryDirectory() as root:

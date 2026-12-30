@@ -1,0 +1,263 @@
+/* Keep settings layouts tied to the space left by the sidebar. */
+:is(#view-tasks, #view-hardware, #view-users, #view-operations, #view-libraries) {
+  container: system-page / inline-size;
+  font-variant-numeric: tabular-nums;
+}
+:is(#view-tasks, #view-operations, #view-users) > .panel {
+  padding: 16px;
+  margin-block: 0 12px;
+}
+:is(#view-tasks, #view-users, #view-operations) .panel-head { gap: 10px; flex-wrap: wrap; }
+:is(#view-tasks, #view-users, #view-operations) .panel-head h2 { margin: 0; font-size: 16px; line-height: 1.5; }
+:is(#view-tasks, #view-users, #view-operations) .panel .hint {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+:is(#view-tasks, #view-users, #view-operations) .system-fold {
+  margin-top: 12px; border-top: 1px solid var(--line-soft); padding-top: 8px;
+}
+:is(#view-tasks, #view-users, #view-operations) .system-fold > summary {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 30px; margin-bottom: -4px; list-style: none; cursor: pointer;
+  color: var(--text-soft); font-size: 13px;
+}
+:is(#view-tasks, #view-users, #view-operations) .system-fold > summary strong { font-weight: 550; }
+:is(#view-tasks, #view-users, #view-operations) .system-fold > summary .hint { margin: 0; }
+:is(#view-tasks, #view-users, #view-operations) .system-fold > summary::after { margin-inline-start: auto; }
+:is(#view-tasks, #view-users, #view-operations, #view-libraries) :is(.primary, .secondary, .danger, select, input:not([type="checkbox"])) {
+  min-height: 34px; font-size: 13px;
+}
+
+/* Allow uninterrupted paths, service errors and long user names to wrap. */
+#view-libraries .source-actions { align-items: center; gap: 8px; }
+#view-libraries .source-actions .primary { padding-block: 0; min-height: 34px; }
+:is(#libraryCards, #taskList, #userList) { grid-template-columns: minmax(0, 1fr); }
+:is(#libraryCards, #taskList, #userList):has(> article) {
+  gap: 0; background: var(--panel); border-radius: var(--radius); border: 1px solid var(--line-soft);
+  box-shadow: var(--surface-shadow);
+}
+#userList { margin-bottom: 12px; }
+:is(#libraryCards, #taskList, #userList) > article {
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  padding: 13px 16px;
+  border: 0; min-height: 72px;
+  overflow-wrap: anywhere;
+  gap: 12px;
+}
+:is(#libraryCards, #taskList, #userList) > article + article { border-top: 1px solid var(--line-soft); }
+:is(#libraryCards, #taskList, #userList) > article:not(:last-child) { border-end-start-radius: 0; border-end-end-radius: 0; }
+:is(#libraryCards, #taskList, #userList) > article:not(:first-child) { border-start-start-radius: 0; border-start-end-radius: 0; }
+:is(#libraryCards, #taskList, #userList) :is(.card-leading, .user-avatar) { height: 36px; width: 36px; }
+:is(#libraryCards, #taskList, #userList) h3 { margin: 0 0 4px; font-size: 14px; }
+:is(#libraryCards, #taskList, #userList) article p { font-size: 13px; line-height: 1.5; }
+#libraryCards article small { color: var(--danger-ink); line-height: 1.5; }
+#userList .user-libs { font-size: 12px; }
+:is(#taskList, #libraryCards) .card-actions { flex-wrap: wrap; gap: 8px; }
+#userList .user-card-main p { flex-wrap: wrap; gap: 4px 8px; }
+
+/* A policy's labels, fields and save button share a baseline. */
+#view-tasks .section-heading > div { display: flex; align-items: center; margin-inline-end: auto; }
+#taskLogTitle { scroll-margin-top: 86px; }
+#taskLogTitle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#jumpToTasks {
+  display: none; align-items: center; gap: 4px; min-height: 34px;
+  margin-inline-start: auto; padding: 0 4px; border: 0; cursor: pointer;
+  color: var(--accent-ink); background: transparent; font-size: 13px;
+}
+#jumpToTasks svg { width: 14px; height: 14px; }
+#multimodalPanel:has(#retryMultimodal:enabled) #multimodalSummary .index-summary-item:last-child b,
+.index-control:has(#repairIndex:enabled) #indexControlSummary .index-summary-item:last-child b { color: var(--warning-ink); }
+#view-tasks .queue-status { margin: 0; }
+#view-tasks .panel-head { justify-content: start; }
+#view-tasks .panel-head .repair-actions, #view-tasks .task-history-toggle { margin: 0 0 0 auto; }
+#view-tasks .task-list-head { margin-block: 18px 10px; }
+#view-tasks .index-control-summary {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 0;
+  margin-block: 14px 12px;
+}
+#view-tasks .index-summary-item {
+  padding: 0 14px; border: none; border-radius: 0; background: transparent;
+}
+#view-tasks .index-summary-item:first-child { padding-inline-start: 0; }
+#view-tasks .index-summary-item + .index-summary-item { border-inline-start: 1px solid var(--line); }
+#view-tasks .index-summary-item b {
+  margin-block: 3px 2px; font-size: 17px; line-height: 1.4; color: var(--text);
+  white-space: normal; overflow-wrap: anywhere;
+}
+#view-tasks .index-summary-item span { font-size: 12px; line-height: 1.45; }
+#view-tasks .index-summary-item span:first-child { font-size: 13px; color: var(--text-soft); }
+#view-tasks .index-batch-form label, #view-tasks .index-policy-form label,
+#view-tasks .task-history-toggle { font-size: 13px; }
+#view-tasks .index-policy-form { margin-top: 12px; padding-top: 0; border-top: 0; }
+#view-tasks .index-policy-form .check-row { min-height: 34px; }
+#view-tasks .system-fold > .index-control-summary:last-child { margin-bottom: 0; }
+#view-tasks :is(#indexBatchForm, #indexPolicyForm) { grid-template-columns: minmax(165px, 1.5fr) repeat(3, minmax(0, 1fr)) 96px; }
+#view-tasks .repair-actions { max-width: 100%; flex-wrap: wrap; }
+#multimodalPolicyForm { margin-block: 14px; }
+#multimodalErrors:empty { margin: 0; }
+#multimodalErrors button { max-width: 100%; height: auto; min-height: var(--ctl-h); overflow-wrap: anywhere; }
+#view-tasks input[type="checkbox"] { accent-color: var(--accent-btn); }
+#taskList .task-card:has(.task-status.failed) .progress span { background: var(--danger); }
+#taskList .task-card:has(.task-status.completed) .progress span { background: var(--success); }
+
+/* Live metrics, CPU and GPU share the first row on wide screens. */
+#hardwareContent { grid-template-columns: 1fr; gap: 12px; }
+#hardwareContent .hardware-card { min-width: 0; padding: 16px; }
+#hardwareContent .hardware-card h2 { font-size: 16px; margin: 0; }
+#hardwareContent .hardware-card-head { margin-bottom: 12px; }
+#hardwareContent .hardware-card-head .eyebrow { display: none; }
+#hardwareContent .kv { grid-template-columns: minmax(82px, 35%) minmax(0, 1fr); font-size: 13px; line-height: 1.5; padding-block: 8px; }
+#hardwareContent .plan-step { overflow-wrap: anywhere; }
+@container system-page (min-width: 620px) {
+  #hardwareContent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #hardwareContent .hardware-card:has(+ .wide), #hardwareContent .wide { grid-column: 1 / -1; }
+  #hardwareContent .wide, #hardwareContent .hardware-card:has(+ .wide) {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px;
+  }
+  #hardwareContent :is(.hardware-card-head, .plan-list) { grid-column: 1 / -1; }
+}
+@container system-page (min-width: 945px) {
+  #hardwareContent { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  #hardwareContent .hardware-card, #hardwareContent .hardware-card:has(+ .wide) {
+    grid-column: span 2; display: block;
+  }
+  #hardwareContent .hardware-card.wide { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #hardwareContent .wide ~ .hardware-card { grid-column: span 3; }
+}
+
+/* Preserve the user role colors with readable text in either theme. */
+#userList .role-badge.role-admin { color: var(--accent-ink); }
+#userList .user-avatar.role-admin { background: var(--accent-btn); }
+[data-theme="light"] #userList .role-badge.role-owner { color: #6d28d9; }
+#userList .user-avatar.role-owner { background: #7c3aed; }
+
+/* Source names must remain readable even with an absolute NAS path. */
+#permissionList label { grid-template-columns: auto minmax(0, 1fr); gap: 3px 9px; }
+#permissionList .perm-name, #permissionList .perm-path { white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+#permissionList .perm-path { grid-column: 2; }
+#integrationKeyForm { grid-template-columns: minmax(0, 1fr); margin-block: 12px 0; }
+#integrationKeyForm fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+#integrationKeyForm legend { color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+#integrationKeyList:has(.integration-key-card) { margin-top: 12px; }
+#integrationKeyList .integration-key-card { background: var(--inset); padding: 12px; min-height: auto; }
+#integrationKeyForm > label { font-size: 13px; color: var(--muted); }
+#integrationKeyLibraries { grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
+#integrationKeyLibraries label { grid-template-columns: auto minmax(0, 1fr); overflow-wrap: anywhere; font-size: var(--fs-md); }
+#integrationKeyLibraries input { accent-color: var(--accent-btn); }
+@container system-page (min-width: 650px) {
+  #integrationKeyForm { grid-template-columns: minmax(0, 1fr) minmax(180px, 30%); align-items: end; }
+  #integrationKeyForm fieldset { grid-row: span 2; align-self: stretch; }
+  #integrationKeyLibraries { grid-template-columns: minmax(0, 1fr); background: var(--inset); border-radius: var(--radius-sm); padding: 8px; align-self: stretch; align-content: start; }
+  #integrationKeyForm > button { grid-column: 1; }
+}
+#workspaceBrandingForm input::file-selector-button {
+  color: var(--text-soft); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--chip); font: inherit; padding: 4px 8px; margin-right: 8px; cursor: pointer;
+}
+
+/* Operational checks: keep explanations, memory limits and controls readable. */
+#view-operations :is(.stat-copy span, .production-check span, .production-check b, .container-meta small, .container-meta b) {
+  white-space: normal; overflow-wrap: anywhere; line-height: 1.5;
+}
+#view-operations .stat-card { padding: 14px 16px; gap: 12px; }
+#view-operations .stat-copy strong { overflow-wrap: anywhere; font-size: 20px; }
+#view-operations .production-checks { margin-top: 10px; gap: 6px 12px; }
+#view-operations .production-checks:empty { margin: 0; }
+#view-operations .production-check { padding: 6px 0; border: 0; background: transparent; }
+#view-operations .production-check b { font-size: 13px; }
+#view-operations .production-check span { font-size: 12px; margin-top: 2px; }
+#view-operations .audit-list { margin-top: 8px; }
+#view-operations .audit-row { min-height: 40px; font-size: 13px; }
+#view-operations :is(.snapshot-list, #recoveryList, .container-list, .stage-health-grid) .empty-state.compact {
+  min-height: auto; padding: 12px; text-align: start; align-items: start;
+}
+#view-operations .stage-health-grid { margin-top: 12px; }
+#view-operations .stage-health-card { padding: 12px; }
+#view-operations .stage-health-card small { line-height: 1.45; }
+#view-operations .backup-schedule { margin-top: 12px; padding-top: 10px; }
+#view-operations .container-restarts.danger { min-height: 0; }
+#view-operations :is(.runtime-history, .backup-schedule) > summary {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) 16px;
+  align-items: center; gap: 6px 12px; list-style: none;
+}
+:is(#view-operations, #view-tasks, #view-users) summary::-webkit-details-marker { display: none; }
+#view-operations summary .hint { margin: 0; }
+:is(#view-operations, #view-tasks, #view-users) summary::after {
+  content: ""; width: 16px; height: 16px; background: var(--ctl-arrow) no-repeat center / contain;
+}
+:is(#view-operations, #view-tasks, #view-users) details[open] > summary::after { transform: rotate(180deg); }
+:is(#view-operations, #view-tasks, #view-users) summary:hover { color: var(--accent-ink); }
+#view-operations :is(.container-list, .consistency-status) { margin-top: 14px; }
+#view-operations .consistency-status { font-size: var(--fs-md); gap: 6px 12px; }
+#view-operations .consistency-status small { font-size: var(--fs-sm); }
+#view-operations .repair-actions :is(label, select), #view-operations .schedule-field { min-width: 0; max-width: 100%; }
+#view-operations .backup-controls select { min-width: 0; max-width: min(100%, 300px); }
+#view-operations .backup-times input[type=time] {
+  background: var(--field); border: 1px solid var(--line); color: var(--text);
+  border-radius: var(--radius-sm); height: var(--ctl-h); padding-inline: 9px; font: inherit;
+}
+#view-operations .backup-weekdays input { accent-color: var(--accent-btn); }
+#view-operations .container-row { grid-template-columns: 8px minmax(0, 1.3fr) minmax(0, 1.5fr) auto 96px auto auto; gap: 10px; }
+#view-operations .container-row > * { grid-column: auto; min-width: 0; }
+#view-operations .container-limit { display: grid; gap: 5px; font-size: var(--fs-xs); color: var(--muted); }
+#view-operations .container-row input { width: 100%; min-width: 0; }
+#view-operations .container-row > button { align-self: end; }
+#view-operations .container-restarts.danger { height: auto; padding: 0; background: none; border: 0; cursor: auto; }
+#view-operations .cloud-retention label { display: grid; gap: 6px; font-size: var(--fs-sm); color: var(--muted); }
+#view-operations #cloudLimitsForm { align-items: end; }
+#view-operations .audit-row { overflow-wrap: anywhere; }
+#view-operations .snapshot-row :is(b, small) { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+@container system-page (max-width: 800px) {
+  #view-operations .snapshot-row { grid-template-columns: 30px 1fr 1fr; }
+  #view-operations .snapshot-row > div { grid-column: 2 / -1; }
+  #view-operations .snapshot-row > button:nth-last-child(2) { grid-area: 2 / 2; }
+  #view-operations .snapshot-row > button:last-child { grid-area: 2 / 3; }
+  #view-operations .audit-row {
+    grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding-block: 12px;
+  }
+  #view-operations .audit-row b { grid-area: 1 / 1; }
+  #view-operations .audit-row :is(time, small) { display: block; font-size: var(--fs-xs); }
+  #view-operations .audit-row :is(time, span) { text-align: end; }
+  #view-tasks #multimodalPolicyForm { grid-template-columns: 1.5fr 1fr 1fr; }
+  #view-tasks #multimodalPolicyForm button { width: 100%; }
+  #view-operations .ops-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #view-operations .container-row { grid-template-columns: 8px minmax(0, 1fr) 96px auto auto; }
+  #view-operations .container-row .container-mem { grid-column: 2; }
+  #view-operations .container-row .container-restarts { grid-area: 1 / 3 / auto / -1; justify-self: end; }
+}
+@container system-page (max-width: 650px) {
+  :is(#view-tasks, #view-libraries, #view-operations) .section-heading > div:first-child { flex-basis: 100%; }
+  #view-tasks :is(#indexBatchForm, #indexPolicyForm, #multimodalPolicyForm) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
+  #view-tasks :is(.index-policy-form .check-row, #indexBatchForm button, #multimodalPolicyForm label:first-child, #multimodalPolicyForm button) { grid-column: 1 / -1; }
+  #jumpToTasks { display: inline-flex; }
+  #view-tasks .index-control-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #view-tasks .index-summary-item:nth-child(odd) { border-inline-start: 0; padding-inline-start: 0; }
+  #view-tasks .index-summary-item:nth-child(even) { padding-inline-end: 0; }
+  #view-tasks .index-summary-item b { font-size: 16px; }
+  #view-tasks .panel-head .repair-actions { margin-left: 0; }
+  #view-tasks .task-list-head { justify-content: space-between; }
+  #view-tasks .task-history-toggle { margin-left: 0; }
+  #view-tasks .repair-callout { flex-wrap: wrap; }
+  #view-operations .container-row { grid-template-columns: 8px minmax(0, 1fr) auto auto; }
+  #view-operations .container-row .container-mem { grid-column: 2 / -1; }
+  #view-operations .container-row .container-limit { grid-column: 2; }
+  #view-operations .vision-upgrade-status { flex-direction: column; gap: 5px; }
+  #view-operations .production-checks { grid-template-columns: 1fr; }
+  #view-operations .stage-health-grid { grid-template-columns: 1fr 1fr; }
+  :is(#libraryCards, #taskList, #userList) > article { grid-template-columns: 36px minmax(0, 1fr); padding: 14px; }
+  :is(#libraryCards, #taskList, #userList) :is(.card-actions, .user-card-actions) { grid-column: 1 / -1; justify-content: end; }
+  #view-libraries .source-actions { justify-content: start; }
+}
+@container system-page (max-width: 420px) {
+  #view-operations :is(.runtime-history, .backup-schedule) > summary { grid-template-columns: minmax(0, 1fr) 16px; }
+  #view-operations :is(.runtime-history, .backup-schedule) summary .hint { grid-area: 2 / 1 / auto / -1; }
+  #view-operations .container-row { gap: 8px; padding: 10px; }
+  #view-operations .container-row .container-meta { grid-column: 2 / -1; }
+  #view-operations .container-row .container-restarts { grid-area: auto / 2 / auto / -1; justify-self: start; }
+  #view-operations .container-row .container-limit { grid-column: 1 / 3; }
+  #view-operations .stat-card { padding: 12px; }
+  #view-operations .stat-copy strong { font-size: var(--fs-xl); }
+  #view-operations .repair-actions { gap: 8px; }
+}

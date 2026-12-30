@@ -130,6 +130,7 @@ class UserCreate(BaseModel):
     display_name: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=8, max_length=512)
     role: str = "member"
+    enabled: bool = True
     library_ids: list[int] = []
 
 
@@ -2108,6 +2109,7 @@ def create_user(payload: UserCreate, principal: Auth) -> dict[str, Any]:
             hash_password(payload.password),
             role,
             payload.library_ids,
+            enabled=payload.enabled,
         )
     except Exception as exc:
         if "UNIQUE constraint" in str(exc):
@@ -2594,8 +2596,13 @@ def visual_similar(
             return _visual_page(*args, source_file=file, source_page=page, exclude_id=file_id, min_score=min_score)
         except (httpx.HTTPError, ValueError, OSError, RuntimeError) as exc:
             if page:
+                if isinstance(exc, httpx.HTTPError):
+                    raise HTTPException(503, "暂时无法连接素材检索服务，请稍后重试。") from exc
                 raise HTTPException(409, "无法读取该页画面，请重新打开预览") from exc
-    return _visual_page(*args, exclude_id=file_id, similar=True, min_score=min_score)
+    try:
+        return _visual_page(*args, exclude_id=file_id, similar=True, min_score=min_score)
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "暂时无法连接素材检索服务，请稍后重试。") from exc
 
 
 @app.get("/api/system/multimodal")

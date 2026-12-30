@@ -61,21 +61,19 @@
 #sourceAiForm { display: grid; gap: 16px; }
 #sourceAiForm select { flex: 1; min-width: 0; }
 #sourceAiHint { color: var(--muted); }
-.daily-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px; margin: 20px 0; }
+.daily-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin: 18px 0 14px; }
 .daily-grid .panel { min-width: 0; margin: 0; }
-.daily-grid p { color: var(--muted); }
+.daily-grid p { margin: 12px 0; color: var(--muted); font-size: var(--fs-md); }
 .daily-row {
   display: flex; align-items: center; gap: 12px; width: 100%; min-height: 45px;
-  padding: 6px; background: transparent; border: 0; border-radius: 8px;
+  padding: 6px; background: transparent; border: 0; border-radius: 8px; font-size: var(--fs-md);
   color: var(--text); text-align: left; cursor: pointer;
 }
 .daily-row:hover { background: var(--hover); }
 .daily-row svg { width: 18px; height: 18px; color: var(--accent-ink); }
 .daily-row b { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
-.daily-row small { color: var(--muted); }
+.daily-row small { color: var(--muted); font-size: var(--fs-sm); flex: none; }
 .daily-review { margin-top: 6px; }
-.daily-tools { margin: 20px 0; }
-.daily-tools summary { color: var(--text-soft); cursor: pointer; padding-block: 6px; font-weight: 600; }
 @media (max-width: 850px) {
   .daily-grid { grid-template-columns: 1fr; }
 }
