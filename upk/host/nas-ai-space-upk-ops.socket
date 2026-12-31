@@ -1,0 +1,14 @@
+[Unit]
+Description=NAS AI Space local resource control socket
+
+[Socket]
+ListenStream=/run/nas-ai-space-upk/ops.sock
+SocketMode=0660
+# UGOS may have no NSS entry for the numeric container group.
+ExecStartPost=/usr/bin/chown 0:1000 /run/nas-ai-space-upk/ops.sock
+DirectoryMode=0755
+RemoveOnStop=yes
+Backlog=12
+
+[Install]
+WantedBy=sockets.target
