@@ -18,6 +18,8 @@ CURRENT_PALETTE = "pc.file_id = f.id AND pc.mtime_ns = f.mtime_ns AND pc.size = 
 COVERS = f"""FROM assets a JOIN asset_versions av ON {CURRENT_COVER}
     JOIN files f ON f.id = av.file_id LEFT JOIN file_colors pc ON {CURRENT_PALETTE}"""
 VISUAL = "f.kind IN ('image','video') AND f.status <> 'missing'"
+SCHEDULED = ("f.library_id IN (SELECT id FROM libraries WHERE enabled=1) "
+             "AND f.id NOT IN (SELECT file_id FROM excluded_project_files)")
 
 
 def family(rgb):
@@ -93,8 +95,10 @@ def coverage(database, project_id):
     return result
 
 
-def scheduled_project(database, library_id, kind):
+def scheduled_project(database, library_id, kind, *, enabled_only=False):
     clauses = [VISUAL, "pc.file_id IS NULL"]
+    if enabled_only:
+        clauses.append(SCHEDULED)
     params = []
     if library_id is not None:
         clauses.append("f.library_id = ?")
@@ -110,6 +114,8 @@ def scheduled_project(database, library_id, kind):
 def prepare(database, settings, payload, progress, cancelled):
     project_id = int(payload["project_id"])
     clauses = ["a.project_id = ?", VISUAL]
+    if payload.get("source") == "schedule":
+        clauses.append(SCHEDULED)
     params = [project_id]
     if payload.get("library_id") is not None:
         clauses.append("f.library_id = ?")

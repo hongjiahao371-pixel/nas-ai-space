@@ -83,6 +83,7 @@ class TaskManager:
         self.workers: list[asyncio.Task] = []
         self.light_workers: list[asyncio.Task] = []
         self.scheduler: asyncio.Task | None = None
+        self.index_policy_changed = asyncio.Event()
         self.maintenance: asyncio.Task | None = None
         self.backup_scheduler: asyncio.Task | None = None
         self.backup_changed = asyncio.Event()
@@ -195,7 +196,7 @@ class TaskManager:
     def _dedupe_scope(task_type: str, payload: dict[str, Any]) -> tuple[Any, ...]:
         if task_type == "collect_project_inbox":
             return task_type, payload.get("project_id"), payload.get("eagle_version_id"), payload.get("source_revision"), payload.get("folder_id"), payload.get("eagle_upload"), payload.get("user_id")
-        if task_type == "index_pending":
+        if task_type in {"index_pending", "repair_index", "upgrade_captions"}:
             return (
                 task_type,
                 int(payload["library_id"]) if payload.get("library_id") is not None else None,
@@ -317,6 +318,16 @@ class TaskManager:
                 if not task or task["cancel_requested"]:
                     self.database.mark_task_cancelled(task_id)
                     continue
+                scheduled = (self.settings.internal_index_controller
+                             and task["payload"].get("source") == "schedule"
+                             and task["type"] in self.SCHEDULED_INDEX_TYPES)
+                # Recovered batches must still be allowed by today's policy.
+                if scheduled and not self._batch_allowed(task, self.index_policy(), datetime.now().hour):
+                    self.database.cancel_task(task_id)
+                    continue
+                scope = ({"library_id": task["payload"].get("library_id"),
+                          "kind": task["payload"].get("kind", ""), "enabled_only": True}
+                         if scheduled else {})
                 # Cancelling a pending look and immediately retrying can leave
                 # two copies of its queue entry with the same task id.
                 if task["type"] == "generate_look_preview" and task["status"] != "pending":
@@ -371,6 +382,7 @@ class TaskManager:
                         limit=task["payload"].get("limit"),
                         kind=str(task["payload"].get("kind") or ""),
                         order=str(task["payload"].get("order") or "balanced"),
+                        enabled_only=scheduled,
                     )
                 elif task["type"] == "index_files":
                     message = await self._index_file_ids(
@@ -384,10 +396,10 @@ class TaskManager:
                         str(task["payload"]["path"]),
                     )
                 elif task["type"] == "upgrade_captions":
-                    file_ids = self.database.caption_upgrade_file_ids(int(task["payload"].get("limit") or 50))
+                    file_ids = self.database.caption_upgrade_file_ids(int(task["payload"].get("limit") or 50), **scope)
                     message = await self._upgrade_captions(task_id, file_ids)
                 elif task["type"] == "repair_index":
-                    file_ids = self.database.repair_file_ids(int(task["payload"].get("limit") or 50))
+                    file_ids = self.database.repair_file_ids(int(task["payload"].get("limit") or 50), **scope)
                     message = await self._index_file_ids(task_id, file_ids)
                 elif task["type"] == "project_colors":
                     message = await asyncio.to_thread(
@@ -758,12 +770,14 @@ class TaskManager:
         limit: int | None = None,
         kind: str = "",
         order: str = "balanced",
+        enabled_only: bool = False,
     ) -> str:
         file_ids = self.database.pending_file_ids(
             int(library_id) if library_id is not None else None,
             int(limit) if limit is not None else None,
             kind,
             order,
+            enabled_only=enabled_only,
         )
         return await self._index_file_ids(task_id, file_ids, start_progress)
 
@@ -1116,6 +1130,37 @@ class TaskManager:
     def scheduler_status(self) -> dict[str, Any]:
         return dict(self.scheduler_state)
 
+    def internal_controller_status(self) -> dict[str, Any]:
+        """Report this process's live scheduler. No external report is needed for a UPK."""
+        policy = self.index_policy()
+        snapshot = self.scheduler_status()
+        heartbeat = snapshot.get("checked_at")
+        age = None
+        if heartbeat:
+            try:
+                age = max(0, round(time.time() - datetime.fromisoformat(heartbeat).timestamp()))
+            except (ValueError, TypeError, OverflowError, OSError):
+                pass
+        running = self.scheduler is not None and not self.scheduler.done() and not self.stopping
+        stale = not running or age is None or age > 180
+        state = snapshot["state"]
+        message = snapshot["reason"]
+        if stale:
+            state = "error"
+            message = "内置调度器心跳超时" if running else "内置调度器已停止"
+        elif state == "error":
+            message = "内置调度器检查失败，请查看应用日志"
+        elif not policy["enabled"]:
+            state, message = "manual", "手动模式 · 自动索引已关闭"
+        elif state in {"starting", "disabled"}:
+            state, message = "starting", "内置调度器正在读取策略"
+        else:
+            start, end = policy["start_hour"], policy["end_hour"]
+            window = "全天" if start == end else f"每日 {start:02d}:00–{end:02d}:00"
+            message = f"内置调度器 · {window} · {message}"
+        return {"source": "internal", "state": state, "message": message,
+                "reported_at": heartbeat, "stale": stale, "age_seconds": age}
+
     async def _upgrade_captions(self, task_id: int, file_ids: list[int]) -> str:
         file_ids = self.database.allowed_index_files(file_ids)
         total = len(file_ids)
@@ -1349,7 +1394,31 @@ class TaskManager:
             "order": str(policy.get("order") or "balanced"),
         }
         self.database.set_setting("index_policy", normalized)
+        # The policy endpoint runs in a FastAPI thread. Only the scheduler's
+        # own event loop may wake its pending asyncio.Event waiter.
+        if self.settings.internal_index_controller and not self.stopping and self.scheduler and not self.scheduler.done():
+            self.scheduler.get_loop().call_soon_threadsafe(self.index_policy_changed.set)
         return normalized
+
+    SCHEDULED_INDEX_TYPES = ("index_pending", "repair_index", "upgrade_captions", "project_colors")
+
+    def _batch_allowed(self, task: dict[str, Any], policy: dict[str, Any], hour: int) -> bool:
+        payload = task["payload"]
+        return bool(
+            policy["enabled"] and self._within_window(hour, policy["start_hour"], policy["end_hour"])
+            and payload.get("library_id") == policy["library_id"]
+            and payload.get("kind", "") == policy["kind"]
+            and (task["type"] != "index_pending" or payload.get("order", "balanced") == policy["order"])
+            and (payload.get("limit") or 0) <= policy["batch_size"]
+        )
+
+    def _stop_outdated_batches(self, policy: dict[str, Any], hour: int) -> None:
+        # Use the normal cancellation checkpoints. Pending files remain eligible
+        # next window; never interrupt an explicitly submitted manual batch.
+        for kind in self.SCHEDULED_INDEX_TYPES:
+            for task in self.database.active_tasks(kind):
+                if task["payload"].get("source") == "schedule" and not self._batch_allowed(task, policy, hour):
+                    self.database.cancel_task(task["id"])
 
     @staticmethod
     def _within_window(hour: int, start: int, end: int) -> bool:
@@ -1485,13 +1554,22 @@ class TaskManager:
     async def _auto_index_once(self, now: datetime | None = None) -> dict[str, Any]:
         checked = now or datetime.now()
         checked_at = checked.astimezone().isoformat(timespec="seconds")
+        policy = self.index_policy()
+        internal = self.settings.internal_index_controller
+        scope = {"library_id": policy["library_id"], "kind": policy["kind"]}
+        in_window = self._within_window(checked.hour, policy["start_hour"], policy["end_hour"])
+        if internal:
+            self._stop_outdated_batches(policy, checked.hour)
+            # Outside the allowed window avoid a whole-library scan. None
+            # distinguishes an unsampled queue from a verified zero count.
+            pending_count = repair_count = caption_count = None
+        else:
+            repair_count = self.database.repair_count()
+            pending_count = int(self.database.pending_summary()["total"])
+            caption_count = self.database.caption_upgrade_count()
         for automation_run_id in self.productivity.create_due_schedule_runs():
             await self.submit("automation_run", {"automation_run_id": automation_run_id}, priority=2)
-        policy = self.index_policy()
         resource = self._background_resource_state()
-        repair_count = self.database.repair_count()
-        pending_count = int(self.database.pending_summary()["total"])
-        caption_count = self.database.caption_upgrade_count()
 
         def update(state: str, reason: str, **extra: Any) -> dict[str, Any]:
             self.scheduler_state.update({
@@ -1509,17 +1587,23 @@ class TaskManager:
 
         if not policy["enabled"]:
             return update("disabled", "自动深度处理未启用")
-        if not self._within_window(checked.hour, policy["start_hour"], policy["end_hour"]):
-            return update("scheduled", "等待夜间处理窗口")
-        if self.database.active_task_count() > 0:
+        if not in_window:
+            return update("scheduled", "等待指定处理时段")
+        if self.quiescing or self.database.active_task_count() > 0:
             return update("busy", "已有后台任务运行")
+        if internal:
+            pending_count, repair_count, caption_count = await asyncio.to_thread(
+                self.database.scheduled_index_counts, **scope
+            )
+            if self.stopping or self.quiescing or self.index_policy_changed.is_set() or self.database.active_task_count():
+                return update("busy", "等待后台任务或策略更新")
         if not (pending_count or repair_count or caption_count):
             if resource["mode"] == "ready":
-                scope = {"library_id": policy["library_id"], "kind": policy["kind"]}
-                project = project_colors.scheduled_project(self.database, **scope)
+                project = project_colors.scheduled_project(self.database, **scope, enabled_only=internal)
                 if project:
                     task_id, _ = await self.submit_unique("project_colors", {
                         **project, **scope, "limit": policy["batch_size"],
+                        **({"source": "schedule"} if internal else {}),
                     }, priority=1)
                     return update("submitted", "正在补充项目素材颜色", last_task_id=task_id)
             return update("idle", "没有待处理项目")
@@ -1536,7 +1620,8 @@ class TaskManager:
             if repair_count:
                 task_id, _ = await self.submit_unique(
                     "repair_index",
-                    {"limit": min(50, policy["batch_size"]), "source": "schedule"},
+                    {"limit": min(50, policy["batch_size"]), "source": "schedule",
+                     **(scope if internal else {})},
                     priority=2,
                 )
             else:
@@ -1557,7 +1642,8 @@ class TaskManager:
             limit = min(50 if resource["mode"] == "ready" else 25, policy["batch_size"])
             task_id, _ = await self.submit_unique(
                 "upgrade_captions",
-                {"limit": limit, "source": "schedule", "resource_mode": resource["mode"]},
+                {"limit": limit, "source": "schedule", "resource_mode": resource["mode"],
+                 **(scope if internal else {})},
                 priority=1,
             )
         if self._memory_floor_mb:
@@ -1571,8 +1657,25 @@ class TaskManager:
         )
 
     async def _auto_index_loop(self) -> None:
-        await asyncio.sleep(15)
+        internal = self.settings.internal_index_controller
+        delay = 15.0
+        if internal:
+            # The UPK starts in manual mode unless an owner saved an opt-in.
+            # Report the actual loop startup even during the initial grace period.
+            self.scheduler_state["checked_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            try:
+                if not self.index_policy()["enabled"]:
+                    delay = 0
+            except sqlite3.Error:
+                # Retry inside the loop and report persistent database errors.
+                delay = 0
         while not self.stopping:
+            if delay:
+                try:
+                    await asyncio.wait_for(self.index_policy_changed.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
+            self.index_policy_changed.clear()
             try:
                 await self._auto_index_once()
             except asyncio.CancelledError:
@@ -1584,4 +1687,9 @@ class TaskManager:
                     "checked_at": datetime.now().astimezone().isoformat(timespec="seconds"),
                 })
                 logger.exception("Automatic index scheduler failed")
-            await asyncio.sleep(60)
+            delay = 60.0
+            if internal:
+                # Sample at each hour boundary so running automatic batches can
+                # stop at their next checkpoint when the window closes.
+                now = datetime.now()
+                delay = min(delay, (60 - now.minute) * 60 - now.second - now.microsecond / 1e6 + 0.05)

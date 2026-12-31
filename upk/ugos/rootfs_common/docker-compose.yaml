@@ -1,6 +1,6 @@
 services:
   app:
-    image: nasaispace/app:ugos-1.25.0-r7
+    image: nasaispace/app:ugos-1.25.0-r8
     entrypoint: ["python", "-Bu", "/opt/space_start.py"]
     restart: unless-stopped
     ports:
@@ -42,6 +42,8 @@ services:
       - NAS_AI_TRANSCRIPTION_URL=http://speech:8000
       - NAS_AI_TRANSCRIPTION_MODEL=Systran/faster-whisper-tiny
       - NAS_AI_AUTO_INDEX_ENABLED=false
+      - NAS_AI_INTERNAL_INDEX_CONTROLLER=true
+      - NAS_AI_OPS_URL=unix:///run/nas-ai-space-upk/ops.sock
       - NAS_AI_AUTOMATIC_BACKUP_ENABLED=true
       - NAS_AI_WATCH_ENABLED=true
       - NAS_AI_ALLOW_QUERY_TOKEN=false
@@ -52,12 +54,13 @@ services:
       - NAS_AI_CAPTION_UPGRADE_WORKERS=1
       - NAS_AI_VISION_CONCURRENCY=1
     volumes:
+      - /run/nas-ai-space-upk:/run/nas-ai-space-upk:ro
       - ./data:/app/data
       - ${MEDIA_DIR}:/library:ro
       - ./uploads:/uploads
       - ./recycle:/recycle
   indexer:
-    image: nasaispace/app:ugos-1.25.0-r7
+    image: nasaispace/app:ugos-1.25.0-r8
     restart: unless-stopped
     entrypoint: ["python", "-Bu", "/opt/space_start.py", "indexer"]
     user: "1000:1000"
@@ -96,7 +99,7 @@ services:
       timeout: 6s
       start_period: 120s
   models:
-    image: nasaispace/models:ugos-1.25.0-r7
+    image: nasaispace/models:ugos-1.25.0-r8
     entrypoint: ["python3", "-Bu", "/opt/start.py"]
     user: "1000:1000"
     restart: unless-stopped
@@ -117,7 +120,7 @@ services:
       timeout: 6s
       start_period: 60s
   speech:
-    image: nasaispace/app:ugos-1.25.0-r7
+    image: nasaispace/app:ugos-1.25.0-r8
     entrypoint: ["python","-Bu","-m","waitress","--listen=0.0.0.0:8000","--threads=2","speech_adapter:app"]
     user: "1000:1000"
     restart: unless-stopped
@@ -141,7 +144,7 @@ services:
       timeout: 6s
       start_period: 60s
   qdrant:
-    image: nasaispace/vectors:ugos-1.25.0-r7
+    image: nasaispace/vectors:ugos-1.25.0-r8
     user: "0:0"
     entrypoint: ["/bin/sh","-ec","chown 1000:1000 /qdrant/storage; exec setpriv --reuid=1000 --regid=1000 --clear-groups ./entrypoint.sh"]
     restart: unless-stopped

@@ -1,6 +1,6 @@
 # NAS AI Space 1.25.0 绿联开发包
 
-开发包所用的应用版本为 1.25.0，ARM 与 x86 安装包版本均为 1.25.0.0007。升级时镜像使用新标签，避免复用早期测试镜像。ARM 的 NPU 设备只用于分类，视频代理使用 CPU。
+开发包所用的应用版本为 1.25.0，ARM 与 x86 安装包版本均为 1.25.0.0008。升级时镜像使用新标签，避免复用早期测试镜像。ARM 的 NPU 设备只用于分类，视频代理使用 CPU。
 
 应用 ID 为 `com.jvsheng.nasaispace`，端口为 `18766`。本轮用两台已开通开发授权的 UGOS Pro 设备测试，安装前需启用 Docker 应用。两个包都包含本地模型和 OCR 字库。
 
@@ -41,7 +41,7 @@
 arch=arm64  # x86 设备使用 amd64
 python3 upk/verify_package.py "$previous" --version 1.24.1.0001 --arch "$arch" \
   --sha256sum "upk/locks/$arch.images.sha256" --extract "$inputs/base/$arch"
-bash upk/pack.sh "$inputs" "$out" "$arch" 7
+bash upk/pack.sh "$inputs" "$out" "$arch" 8
 ```
 
 构建会验证输入摘要、架构、版本、应用 ID、入口端口、镜像标签和打包前后镜像归档的 SHA-256。请在后续构建中递增构建号。开发包没有提交应用商店，公开分发前需复核模型权重与运行库的再分发条件。

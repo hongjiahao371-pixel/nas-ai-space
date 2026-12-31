@@ -131,6 +131,7 @@ class Settings:
     share_cache_days: int = 3
     braw_decoder: str = ""
     pro_video_decoder: str = ""
+    internal_index_controller: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -199,6 +200,7 @@ class Settings:
             index_retry_max_attempts=_int_env("NAS_AI_INDEX_RETRY_MAX_ATTEMPTS", 3, 1, 20),
             index_retry_base_seconds=_int_env("NAS_AI_INDEX_RETRY_BASE_SECONDS", 300, 30, 86400),
             auto_index_enabled=_bool_env("NAS_AI_AUTO_INDEX_ENABLED", False),
+            internal_index_controller=_bool_env("NAS_AI_INTERNAL_INDEX_CONTROLLER", False),
             auto_index_start_hour=_int_env("NAS_AI_AUTO_INDEX_START_HOUR", 0, 0, 23),
             auto_index_end_hour=_int_env("NAS_AI_AUTO_INDEX_END_HOUR", 7, 0, 23),
             auto_index_batch_size=_int_env("NAS_AI_AUTO_INDEX_BATCH_SIZE", 200, 1, 10000),

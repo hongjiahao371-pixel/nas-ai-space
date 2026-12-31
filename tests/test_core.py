@@ -6104,6 +6104,34 @@ class OpsProxyTests(unittest.TestCase):
         # 匿名 owner 兜底只在 users 表为空时生效，每个用例结束后清掉测试账号避免相互影响
         state.database.execute("DELETE FROM users")
 
+    def test_upk_socket_is_scoped_and_has_no_http_fallback(self):
+        import httpx
+        cfg = replace(settings, ops_url="unix:///run/nas-ai-space-upk/ops.sock")
+        with patch("app.main.settings", cfg), patch("app.main._ops_http") as legacy:
+            with patch("app.main.httpx.HTTPTransport") as transport, patch("app.main.httpx.Client") as factory:
+                client = factory.return_value.__enter__.return_value
+                client.request.return_value = _FakeOpsResponse(200, {"service": "indexer", "mem_limit_mb": 656})
+                self.assertEqual(self.client.post("/api/ops/containers/indexer/memory", json={"mb": 656}).status_code, 200)
+                transport.assert_called_once_with(uds="/run/nas-ai-space-upk/ops.sock")
+                self.assertFalse(factory.call_args.kwargs["trust_env"])
+                client.request.assert_called_once_with("POST", "http://localhost/containers/indexer/memory", json={"mb": 656})
+                self.assertEqual(self.client.post("/api/ops/containers/vision/restart").status_code, 404)
+                self.assertEqual(self.client.post("/api/ops/containers/models/memory", json={"mb": "512"}).status_code, 422)
+                client.request.return_value = _FakeOpsResponse(409, {"detail": "内存余量不足"})
+                self.assertEqual(self.client.post("/api/ops/containers/models/memory", json={"mb": 512}).status_code, 409)
+                client.request.side_effect = httpx.ConnectError("not installed")
+                self.assertEqual(self.client.get("/api/ops/containers").status_code, 503)
+            with patch("app.main.settings", replace(cfg, ops_url="unix:///tmp/other")):
+                self.assertEqual(self.client.get("/api/ops/containers").status_code, 503)
+            legacy.assert_not_called()
+
+    def test_upk_restart_guard_while_indexing(self):
+        cfg = replace(settings, ops_url="unix:///run/nas-ai-space-upk/ops.sock")
+        with patch("app.main.settings", cfg), patch.object(state.database, "active_index_task", return_value={"id": 1}), \
+                patch("app.main._ops_proxy") as proxy:
+            self.assertEqual(self.client.post("/api/ops/containers/models/restart").status_code, 409)
+            proxy.assert_not_called()
+
     def test_non_admin_forbidden_and_anonymous_unauthorized(self) -> None:
         username = f"ops-member-{time.time_ns()}"
         created = self.client.post("/api/users", json={

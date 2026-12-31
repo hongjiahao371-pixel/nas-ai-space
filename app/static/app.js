@@ -1150,8 +1150,17 @@ async function loadIndexStatus(refreshForm = false, quiet = false) {
           : '当前没有需要修复的部分索引。';
     $('#repairIndex').disabled = !Number(data.stages.repairable || 0);
     const badge = $('#indexPolicyBadge');
+    const internal = overview.controller?.source === 'internal';
+    const stale = internal && overview.controller.stale;
+    badge.title = overview.controller?.message || '';
     if (data.active) {
       badge.textContent = data.active.status === 'running' ? '正在索引' : '等待执行';
+    } else if (internal) {
+      const hours = String(data.policy.start_hour).padStart(2, '0') + ':00–' + String(data.policy.end_hour).padStart(2, '0') + ':00';
+      badge.textContent = stale ? '调度心跳超时' : ({
+        manual:'手动模式', starting:'调度启动中', scheduled:'定时 · ' + hours, idle:'自动 · 空闲',
+        busy:'任务执行中', waiting_resources:'等待可用资源', submitted:'已提交任务', error:'调度异常',
+      }[overview.controller.state] || (data.policy.enabled ? '自动 · ' + hours : '手动模式'));
     } else if (overview.controller && !overview.controller.stale) {
       badge.textContent = {
         complete: '全库完成',
@@ -1165,9 +1174,9 @@ async function loadIndexStatus(refreshForm = false, quiet = false) {
     }
     const controller = !data.active && !overview.controller?.stale ? overview.controller?.state : null;
     const waiting = data.active ? data.active.status !== 'running'
-      : controller ? ['waiting', 'recycling'].includes(controller) : !data.policy.enabled;
+      : controller ? ['manual', 'waiting', 'waiting_resources', 'recycling'].includes(controller) : !data.policy.enabled;
     badge.classList.toggle('muted', waiting);
-    badge.classList.toggle('warning', ['error', 'degraded'].includes(controller));
+    badge.classList.toggle('warning', Boolean(stale || ['error', 'degraded'].includes(controller)));
     const librarySelect = $('#indexLibrary');
     const selected = librarySelect.value;
     librarySelect.innerHTML = '<option value="">全部资料来源</option>' + data.pending.libraries.map(item => `<option value="${item.id}">${esc(item.name)} · ${fmtCount(item.count)}</option>`).join('');
@@ -3176,7 +3185,7 @@ async function loadOperations() {
       memory_headroom: '内存余量', backup: '元数据备份', vector_backup: '向量灾备',
       sensitive_permissions: '敏感文件权限', backup_verification: '备份完整性',
       index_failures: '索引失败项', caption_upgrades: '图片描述版本',
-      caption_upgrade_failures: '描述迁移失败', index_controller: '外部调度器',
+      caption_upgrade_failures: '描述迁移失败', index_controller: '索引调度',
       task_heartbeat: '任务心跳',multimodal_model:'素材语义模型',multimodal_worker:'素材索引服务',multimodal_errors:'素材索引异常',recovery_backup:'双索引恢复备份',
     };
     const renderCheck = check => `<div class="production-check ${esc(check.level)}"><i></i><div><b>${esc(checkLabels[check.name] || check.name)}</b><span>${esc(check.detail)}</span></div><small>${check.level === 'ok' ? '通过' : check.level === 'warning' ? '提醒' : '阻塞'}</small></div>`;
@@ -3243,23 +3252,26 @@ async function loadIndexConsistency() {
 }
 
 // 阶段八（容器资源）：ops 边车代理的容器面板
-const OPS_SERVICE_LABELS = { multimodal:'素材语义模型', 'multimodal-indexer':'素材索引服务', app: '应用', vision: '视觉识别', reranker: '精准重排', embedding: '语义向量', qdrant: '向量数据库', speech: '语音转写' };
+const OPS_SERVICE_LABELS = { models:'本地模型', indexer:'素材索引', multimodal:'素材语义模型', 'multimodal-indexer':'素材索引服务', app: '应用', vision: '视觉识别', reranker: '精准重排', embedding: '语义向量', qdrant: '向量数据库', speech: '语音转写' };
 
 function containerRow(item) {
   const usage = Number(item.mem_usage_bytes || 0);
   const limit = Number(item.mem_limit_bytes || 0);
   const percent = limit ? Math.min(100, (usage / limit) * 100) : 0;
-  const running = item.status === 'running';
+  const running = item.status === 'running' && (!item.health || item.health === 'healthy');
+  const unavailable = item.status === 'unavailable';
+  const label = unavailable ? '暂不可用' : item.health === 'starting' ? '启动中' : item.health === 'unhealthy' ? '健康检查异常' : running ? '运行中' : item.status;
+  const disabled = unavailable ? ' disabled' : '';
   const limitMb = limit ? Math.round(limit / 1024 / 1024) : '';
   const restartClass = item.oom_killed ? 'danger' : Number(item.restart_count) > 0 ? 'warning' : '';
   return `<div class="container-row">
     <i class="container-dot ${running ? 'ok' : ''}"></i>
-    <div class="container-meta"><b>${esc(OPS_SERVICE_LABELS[item.service] || item.service)}</b><small>${esc(item.name)} · ${esc(item.status)}</small></div>
+    <div class="container-meta"><b>${esc(OPS_SERVICE_LABELS[item.service] || item.service)}</b><small>${esc(item.name)} · ${esc(label)}</small></div>
     <div class="container-mem"><div class="container-mem-bar"><span style="width:${percent.toFixed(1)}%"></span></div><small>${fmtBytes(usage)} / ${limit ? fmtBytes(limit) : '无上限'}</small></div>
     <span class="container-restarts ${restartClass}" title="${item.oom_killed ? '曾被 OOM 终止，建议调高内存上限' : ''}">重启 ${fmtCount(item.restart_count)}${item.oom_killed ? ' · OOM' : ''}</span>
-    <label class="container-limit">内存上限（MB）<input type="number" min="256" max="8192" step="1" value="${limitMb}" aria-label="内存上限（MB）" data-memory-input="${esc(item.service)}"></label>
-    <button class="secondary" data-apply-memory="${esc(item.service)}">应用</button>
-    <button class="danger" data-restart-container="${esc(item.service)}">重启</button>
+    <label class="container-limit">内存上限（MB）<input type="number" min="${Number(item.min_mb) || 256}" max="8192" step="1" value="${limitMb}"${disabled} aria-label="内存上限（MB）" data-memory-input="${esc(item.service)}"></label>
+    <button class="secondary" data-apply-memory="${esc(item.service)}"${disabled}>应用</button>
+    <button class="danger" data-restart-container="${esc(item.service)}"${disabled}>重启</button>
   </div>`;
 }
 
@@ -3270,8 +3282,10 @@ async function loadContainers() {
   if (!list) return;
   try {
     const data = await api('/api/ops/containers');
-    badge.textContent = '代理在线';
-    badge.classList.remove('warning', 'muted');
+    const offline = data.containers.some(row => row.status === 'unavailable');
+    badge.textContent = offline ? '部分服务不可用' : '代理在线';
+    badge.classList.remove('muted');
+    badge.classList.toggle('warning', offline);
     list.innerHTML = (data.containers || []).map(containerRow).join('');
   } catch (error) {
     badge.classList.remove('muted');
@@ -10695,11 +10709,14 @@ document.addEventListener('click', async event => {
   // 阶段八（容器资源）：在线调整内存上限 / 重启容器
   const applyMemory = event.target.closest('[data-apply-memory]');
   if (applyMemory) {
+    if (applyMemory.disabled) return;
     const service = applyMemory.dataset.applyMemory;
     const input = document.querySelector(`[data-memory-input="${service}"]`);
-    const mb = Math.round(Number(input?.value));
-    if (!Number.isInteger(mb) || mb < 256 || mb > 8192) { toast('内存上限需为 256-8192 之间的整数 MB', true); return; }
+    const mb = Number(input?.value);
+    const min = Number(input?.min) || 256;
+    if (!Number.isInteger(mb) || mb < min || mb > 8192) { toast(`内存上限需为 ${min}–8192 之间的整数 MB`, true); return; }
     try {
+      applyMemory.disabled = true;
       const result = await api(`/api/ops/containers/${encodeURIComponent(service)}/memory`, {
         method: 'POST',
         body: JSON.stringify({ mb }),
@@ -10721,9 +10738,13 @@ document.addEventListener('click', async event => {
       confirmText: '重启',
     }))) return;
     try {
+      restartContainer.disabled = true;
       await api(`/api/ops/containers/${encodeURIComponent(service)}/restart`, { method: 'POST' });
       toast(self ? '应用容器正在重启，页面将短暂断开' : `${label}容器正在重启`);
       loadContainers();
+      if (!self) [3000, 16000].forEach(ms => setTimeout(() => {
+        if ($('#view-operations')?.classList.contains('active')) loadContainers();
+      }, ms));
     } catch (error) { toast(error.message, true); loadContainers(); }
     return;
   }

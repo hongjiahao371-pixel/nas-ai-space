@@ -159,7 +159,7 @@ class SnapshotRestoreRequest(BaseModel):
 
 
 class OpsMemoryRequest(BaseModel):
-    mb: int = Field(ge=256, le=8192)
+    mb: int = Field(strict=True, ge=256, le=8192)
 
 
 class CaptionUpgradeRequest(BaseModel):
@@ -1662,6 +1662,8 @@ def health() -> dict[str, Any]:
 
 
 def _controller_status() -> dict[str, Any]:
+    if settings.internal_index_controller:
+        return state.tasks.internal_controller_status()
     policy = state.tasks.index_policy()
     if policy.get("enabled"):
         start = int(policy.get("start_hour") or 0)
@@ -1873,9 +1875,13 @@ def _production_readiness() -> dict[str, Any]:
         overview["pending"] or overview["repairable"] or overview["retry_waiting"]
         or overview["caption_pending"] or overview["caption_failures"]["retryable"]
     )
+    if settings.internal_index_controller:
+        controller_warning = controller.get("stale") or controller.get("state") == "error"
+    else:
+        controller_warning = controller_required and controller.get("stale")
     add(
         "index_controller",
-        "warning" if controller_required and controller.get("stale") else "ok",
+        "warning" if controller_warning else "ok",
         str(controller.get("message") or controller.get("state") or "状态未知"),
     )
     active = state.database.active_index_task()
@@ -8581,6 +8587,10 @@ def delete_vector_snapshot(name: str, principal: Auth) -> dict[str, bool]:
     return {"ok": True}
 
 
+# The UPK can contact only this application-specific host socket. The Docker
+# engine socket and the standalone deployment's HTTP agent are never fallback targets.
+_UPK_OPS_SOCKET = "/run/nas-ai-space-upk/ops.sock"
+_UPK_SERVICES = frozenset({"app", "indexer", "models", "speech", "qdrant"})
 _ops_http_lock = threading.Lock()
 _ops_http_client: httpx.Client | None = None
 
@@ -8599,9 +8609,18 @@ def _ops_http() -> httpx.Client:
 def _ops_proxy(method: str, path: str, payload: dict[str, Any] | None = None) -> httpx.Response:
     if not settings.ops_url:
         raise HTTPException(status_code=503, detail="资源代理不可用：未配置 NAS_AI_OPS_URL")
+    local = settings.ops_url.startswith("unix:")
     try:
+        if local:
+            if settings.ops_url != "unix://" + _UPK_OPS_SOCKET:
+                raise HTTPException(503, "资源代理地址与安装配置不符")
+            transport = httpx.HTTPTransport(uds=_UPK_OPS_SOCKET)
+            with httpx.Client(transport=transport, trust_env=False, timeout=httpx.Timeout(35, connect=3)) as client:
+                return client.request(method, "http://localhost" + path, json=payload)
         return _ops_http().request(method, f"{settings.ops_url}{path}", json=payload)
     except httpx.HTTPError as exc:
+        if local:
+            raise HTTPException(503, "请由 NAS 管理员安装或启动本机容器资源代理，其他功能仍可使用。") from exc
         raise HTTPException(status_code=503, detail=f"资源代理不可用：{exc.__class__.__name__}") from exc
 
 
@@ -8611,12 +8630,15 @@ def _ops_require_ok(response: httpx.Response) -> dict[str, Any]:
             detail = str(response.json().get("detail") or "")
         except ValueError:
             detail = ""
+        if settings.ops_url.startswith("unix:") and response.status_code in (400, 403, 409, 422, 429):
+            raise HTTPException(response.status_code, detail or "容器操作未执行")
         raise HTTPException(status_code=502, detail=f"资源代理异常：{detail or f'HTTP {response.status_code}'}")
     return response.json()
 
 
 def _ops_service_or_404(service: str) -> str:
-    if service not in OPS_SERVICES:
+    allowed = _UPK_SERVICES if settings.ops_url.startswith("unix:") else OPS_SERVICES
+    if service not in allowed:
         raise HTTPException(status_code=404, detail="不支持的容器服务")
     return service
 
@@ -8640,6 +8662,8 @@ def ops_set_memory(service: str, payload: OpsMemoryRequest, principal: Auth) -> 
 def ops_restart_container(service: str, principal: Auth) -> dict[str, Any]:
     _require_admin(principal)
     _ops_service_or_404(service)
+    if settings.ops_url.startswith("unix:") and state.database.active_index_task():
+        raise HTTPException(409, "正在进行索引任务，请在结束或暂停后重试")
     result = _ops_require_ok(_ops_proxy("POST", f"/containers/{service}/restart"))
     result["restarting"] = True
     if service == "app":

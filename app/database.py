@@ -1567,21 +1567,46 @@ class Database:
         excluded = {row["file_id"] for row in self.fetchall("SELECT file_id FROM excluded_project_files")}
         return [file_id for file_id in file_ids if file_id not in excluded]
 
+    @staticmethod
+    def _index_scope(library_id: int | None, kind: str, enabled_only: bool) -> tuple[str, list[Any]]:
+        clauses = ["f.id NOT IN (SELECT file_id FROM excluded_project_files)"]
+        params: list[Any] = []
+        if enabled_only:
+            clauses.append("f.library_id IN (SELECT id FROM libraries WHERE enabled = 1)")
+        if library_id is not None:
+            clauses.append("f.library_id = ?")
+            params.append(library_id)
+        if kind:
+            clauses.append("f.kind = ?")
+            params.append(kind)
+        return " AND ".join(clauses), params
+
+    def scheduled_index_counts(self, library_id: int | None, kind: str) -> tuple[int, int, int]:
+        # Count the same eligible rows as the worker. Unselected files and
+        # captions still in backoff must not cause endless empty batches.
+        scope, params = self._index_scope(library_id, kind, True)
+        now = utc_now()
+        row = self.fetchone(f"""
+            SELECT COUNT(*) FILTER (WHERE f.status='pending') AS pending,
+                   COUNT(*) FILTER (WHERE f.status IN ('partial','error') AND f.terminal_error=0
+                      AND (f.next_retry_at IS NULL OR f.next_retry_at <= ?)) AS repairs,
+                   COUNT(*) FILTER (WHERE f.kind='image' AND f.status IN ('ready','partial')
+                      AND f.ai_caption!='' AND COALESCE(json_extract(f.metadata_json,'$.caption_version'),0)<4
+                      AND (a.file_id IS NULL OR (a.terminal=0 AND (a.next_retry_at IS NULL OR a.next_retry_at <= ?)))) AS captions
+            FROM files f LEFT JOIN caption_upgrade_attempts a ON a.file_id=f.id WHERE {scope}
+        """, (now, now, *params))
+        return row["pending"], row["repairs"], row["captions"]
+
     def pending_file_ids(
         self,
         library_id: int | None = None,
         limit: int | None = None,
         kind: str = "",
         order: str = "balanced",
+        *,
+        enabled_only: bool = False,
     ) -> list[int]:
-        clauses = ["status = 'pending'", "id NOT IN (SELECT file_id FROM excluded_project_files)"]
-        params: list[Any] = []
-        if library_id is not None:
-            clauses.append("library_id = ?")
-            params.append(library_id)
-        if kind:
-            clauses.append("kind = ?")
-            params.append(kind)
+        scope, params = self._index_scope(library_id, kind, enabled_only)
         ordering = {
             "newest": "mtime_ns DESC, id",
             "oldest": "mtime_ns, id",
@@ -1595,7 +1620,7 @@ class Database:
                WHEN 'video' THEN 3
                ELSE 4 END, size, id""",
         )
-        query = "SELECT id FROM files WHERE " + " AND ".join(clauses) + f" ORDER BY {ordering}"
+        query = f"SELECT f.id FROM files f WHERE f.status='pending' AND {scope} ORDER BY {ordering}"
         if limit is not None:
             query += " LIMIT ?"
             params.append(max(1, int(limit)))
@@ -1619,23 +1644,27 @@ class Database:
         )
         return {"total": int(total["count"]), "bytes": int(total["bytes"]), "kinds": kinds, "libraries": libraries}
 
-    def caption_upgrade_file_ids(self, limit: int = 50) -> list[int]:
+    def caption_upgrade_file_ids(self, limit: int = 50, *, library_id: int | None = None,
+                                 kind: str = "", enabled_only: bool = False) -> list[int]:
+        scope, params = self._index_scope(library_id, kind, enabled_only)
         try:
             rows = self.fetchall(
-                """SELECT f.id FROM files f LEFT JOIN caption_upgrade_attempts a ON a.file_id = f.id
+                f"""SELECT f.id FROM files f LEFT JOIN caption_upgrade_attempts a ON a.file_id = f.id
                    WHERE f.kind = 'image' AND f.status IN ('ready', 'partial') AND f.ai_caption != ''
-                   AND f.id NOT IN (SELECT file_id FROM excluded_project_files)
+                   AND {scope}
                    AND COALESCE(json_extract(f.metadata_json, '$.caption_version'), 0) < 4
                    AND (a.file_id IS NULL OR (a.terminal = 0 AND (a.next_retry_at IS NULL OR a.next_retry_at <= ?)))
                    ORDER BY COALESCE(a.attempts, 0), f.mtime_ns DESC, f.id LIMIT ?""",
-                (utc_now(), max(1, int(limit))),
+                (*params, utc_now(), max(1, int(limit))),
             )
         except sqlite3.OperationalError:
+            if enabled_only:
+                raise
             rows = self.fetchall(
-                """SELECT id FROM files WHERE kind = 'image' AND status = 'ready' AND ai_caption != ''
-                   AND id NOT IN (SELECT file_id FROM excluded_project_files)
+                f"""SELECT f.id FROM files f WHERE f.kind = 'image' AND f.status = 'ready' AND f.ai_caption != ''
+                   AND {scope}
                    ORDER BY mtime_ns DESC, id LIMIT ?""",
-                (max(1, int(limit)),),
+                (*params, max(1, int(limit))),
             )
         return [int(row["id"]) for row in rows]
 
@@ -1749,11 +1778,13 @@ class Database:
             )
         return int(row["count"] if row else 0)
 
-    def repair_file_ids(self, limit: int = 50) -> list[int]:
+    def repair_file_ids(self, limit: int = 50, *, library_id: int | None = None,
+                        kind: str = "", enabled_only: bool = False) -> list[int]:
         now = utc_now()
+        scope, params = self._index_scope(library_id, kind, enabled_only)
         rows = self.fetchall(
-            """SELECT id FROM files WHERE status IN ('partial', 'error')
-               AND id NOT IN (SELECT file_id FROM excluded_project_files)
+            f"""SELECT f.id FROM files f WHERE status IN ('partial', 'error')
+               AND {scope}
                AND terminal_error = 0 AND (next_retry_at IS NULL OR next_retry_at <= ?)
                ORDER BY CASE
                  WHEN manual_caption != '' THEN 0
@@ -1762,7 +1793,7 @@ class Database:
                  WHEN kind = 'audio' THEN 3
                  WHEN kind = 'video' THEN 4
                  ELSE 5 END, size, id LIMIT ?""",
-            (now, max(1, int(limit))),
+            (*params, now, max(1, int(limit))),
         )
         return [int(row["id"]) for row in rows]
 

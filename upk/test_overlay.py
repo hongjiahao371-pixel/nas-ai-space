@@ -25,6 +25,11 @@ class OfflineArtifacts(unittest.TestCase):
                 self.assertEqual(c.count('NAS_AI_ARM_PROFILE=ugos-rk3588'),int(arch=='arm64'))
                 self.assertNotIn('privileged:',c)
                 self.assertNotIn('docker.sock',c)
+                self.assertEqual(c.count('NAS_AI_INTERNAL_INDEX_CONTROLLER=true'),1)
+                self.assertEqual(c.count('NAS_AI_AUTO_INDEX_ENABLED=false'),1)
+                self.assertEqual(c.count('NAS_AI_OPS_URL=unix:///run/nas-ai-space-upk/ops.sock'),1)
+                self.assertEqual(c.count('/run/nas-ai-space-upk:/run/nas-ai-space-upk:ro'),1)
+                self.assertNotIn('nas-ai-space-upk',c.split('  indexer:',1)[1])
                 self.assertEqual(c.count('${MEDIA_DIR}:/library:ro'),2)
                 self.assertEqual(c.count(':'+overlay.TAG),5)
 
