@@ -2,6 +2,10 @@
 
 本说明适用于去掉硬件分类组件的离线候选包。NAS AI Space 使用 Apache-2.0。各组件保留自己的版权及许可。文中名称用于识别上游项目。请同时查阅本目录的 `manifest.json`（架构、来源版本和 SHA-256）、`THIRD_PARTY_NOTICES.md`（应用通用组件及本地修改）及各份许可证。
 
+## 语音解码组件变更
+
+此包使用修改过的 faster-whisper 1.2.1。上游 MIT 许可与版权说明保留在 LICENSE-FASTER-WHISPER。NAS AI Space 于 2027-01-01 将 audio.py 改为调用系统 FFmpeg 的独立实现，移除 PyAV 依赖并更新安装记录。修改代码见 [local_audio.py](https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/upk/store/local_audio.py)。系统 FFmpeg 的许可和对应源码需单独遵守。
+
 ## 本机推理和检索
 
 | 组件 | 用途及文件来源 | 许可文件或核验情况 |

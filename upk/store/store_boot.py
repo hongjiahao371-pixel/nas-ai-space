@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 import space_start
 
-VERSION = "2027-01-01.1"
+VERSION = "2027-01-01.2"
 COOKIE = "nas_space_privacy"
 LIFETIME = 30 * 86400
 ROOT = Path(__file__).resolve().parent

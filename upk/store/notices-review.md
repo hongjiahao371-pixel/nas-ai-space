@@ -24,3 +24,7 @@ python3 -B upk/store/notices_audit.py "$UPK_ARM" --arch arm64 > notices-arm64.js
 ## 视觉投影器复验
 
 两套构建使用同一份 [ggml-org 转换文件](https://huggingface.co/ggml-org/Qwen3-VL-2B-Instruct-GGUF/tree/ea6a11058182570be6436b9a2e4ee7f7b49f908d)。与 [Qwen 官方 GGUF](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/tree/52d6c8ffea26cc873ac5ad116f8631268d7eb503) 同规格文件逐项比对，两个 GGUF 文件的内嵌许可均为 Apache-2.0，316 个张量、布局及数据段的 SHA-256 一致。头部存在差异，完整文件摘要不同。保留了[两份实测结果](projector-evidence.json)，对各原文件执行 `python3.11 upk/store/projector_evidence.py "$FILE"` 可复核。模型页缺少独立声明的提示仍保留，提交方需要核实权属和具体使用方式。
+
+## 语音组件与源码
+
+候选包移除了重复的 PyAV 编解码运行库。使用新的系统 FFmpeg 音频适配器，检查打包前的原始音频层、faster-whisper 依赖声明和 RECORD，再核对所有归档层。详见[对应源码清单与局限](sources/README.md)。系统 FFmpeg 仍包含独立许可组件，需要保留分发说明与对应源码。

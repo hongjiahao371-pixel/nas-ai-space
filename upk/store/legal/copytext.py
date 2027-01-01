@@ -1,6 +1,6 @@
 """English and Simplified Chinese copy shared between the five offline pages."""
 
-VERSION = "2027-01-01.1"
+VERSION = "2027-01-01.2"
 DATE = "2027-01-01"
 PROJECT = "https://github.com/hongjiahao371-pixel/nas-ai-space"
 
@@ -152,7 +152,7 @@ LISTS = {
             ("本机模型服务处理图片、文本、查询和引用片段，用于描述、问答及检索。Qdrant 在同一 NAS 上保存和检索向量及相关标识。",
              "Local models process images, text, queries and excerpts for descriptions, answers and search. Qdrant stores and retrieves vectors and related identifiers on the same NAS."),
         ]),
-        (("FFmpeg、PyAV、Whisper、faster-whisper、CTranslate2、Silero VAD、ONNX Runtime", "FFmpeg, PyAV, Whisper, faster-whisper, CTranslate2, Silero VAD and ONNX Runtime"), [
+        (("FFmpeg、Whisper、faster-whisper、CTranslate2、Silero VAD、ONNX Runtime", "FFmpeg, Whisper, faster-whisper, CTranslate2, Silero VAD and ONNX Runtime"), [
             ("NAS 上的音视频服务解码帧和音轨，生成预览、代理视频与语音转写。帧、音频片段和结果供本机处理和获授权用户访问。",
              "NAS media services decode frames and tracks for previews, video proxies and transcription. Frames, audio excerpts and output are processed locally and available to authorized users."),
         ]),

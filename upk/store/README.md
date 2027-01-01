@@ -16,6 +16,10 @@
 | [图标、商店文案、审核步骤](listing/README.md) | 256 × 256 透明 PNG 图标，中英文介绍，5 张 1600 × 1000 真实界面截图。测试用 20 幅原创演示图，覆盖团队评论隔离、访客选片、撤销分享 | 后台选择适龄级别、展示机型、上架范围及实际所需截图。由运营者核实内容处置和未成年人保护 |
 | [应用中心测试与发布](https://developer.ugnas.com/cn/flow) | DXP6800 Pro、DH4300 Plus 分别使用隔离目录、回环端口和实际候选镜像。每台首次 65 项，强制重建后 18 项，另测 JPEG XL 和 GoPro HERO6 原片预览。两套正式服务均未替换 | 0010 未经应用中心安装。正式送审前在可清空的授权设备分别做安装、启停、升级、保留数据重装和卸载。核查安装器实际权限、原目录、旧代理与回退。不要根据 0009 验收推定通过 |
 
+### 语音依赖
+
+在打包前对固定摘要的应用基础层替换语音解码适配器，移除 PyAV 及其附带的 FFmpeg 动态库和发行记录。检查所有层，防止旧文件仍留在下层。faster-whisper 使用系统 FFmpeg 读入工作台提供的音频流，保留上游 MIT 声明和本地修改说明。解码输入上限 512 MiB，单次输出最多 256 MiB 浮点 PCM，相当于 16 kHz 单声道约 70 分钟。超限报错，不按成功处理。更长录音请先分段。
+
 ## 正式申报前
 
 按[开发者认证与披露规则](https://developer.ugnas.com/cn/doc/review/developer-identity/authentication-disclosure)及[审核要点](https://developer.ugnas.com/cn/doc/review/app-review/audit-key-points)准备，结合[禁止上架清单](https://developer.ugnas.com/cn/doc/review/app-review/prohibited)复核业务边界。应用没有面向公众的内容广场，用户可以生成访客链接。应如实申报外链、网页采集、语音转写、AI 生成和资料处理功能。

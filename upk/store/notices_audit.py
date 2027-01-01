@@ -18,6 +18,7 @@ import zipfile
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from store.notices import ARCHES, DEST, payload
+from store.speech_layer import is_pyav, MODULE, LOCAL
 from verify_package import (CHUNK, IMAGES, LIMIT, CheckedInfo, Reader, drain, members, path_parts,
                             read_footer, read_header, require, small, unpack)
 
@@ -63,6 +64,7 @@ def _sha(stream):
 class Inventory:
     def __init__(self, arch):
         self.arch = arch
+        self.audio_backend = None
         files = dict(payload(arch))
         self.manifest = json.loads(files[DEST + 'manifest.json'])
         self.expected = {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
@@ -76,7 +78,13 @@ class Inventory:
 
     def entry(self, role, name, data, size):
         """Check each physical copy, including files hidden by later layers."""
-        if name.startswith(HARDWARE):
+        if is_pyav(name):
+            self.errors.add("unexpected bundled PyAV: " + name)
+        elif name == MODULE:
+            if _sha(data) != hashlib.sha256(LOCAL.read_bytes()).hexdigest():
+                self.errors.add("unexpected audio backend")
+            self.audio_backend = name
+        elif name.startswith(HARDWARE):
             self.errors.add('hardware component: ' + '/'.join(name.split('/')[:2]))
         elif name in self.expected:
             kind = 'models' if name == 'offline.zip' or name.startswith('weights/') else 'app'
@@ -149,7 +157,9 @@ class Inventory:
     def result(self, summary=False):
         issues = self.errors | {'missing: ' + x for x in (self.expected.keys() - self.verified)}
         issues |= {'missing: ' + x for x in (SOURCE_ARCHIVES.keys() - self.sources.keys())}
-        inventory = dict(architecture=self.arch, verified_files=len(self.verified),
+        if self.audio_backend != MODULE:
+            issues.add("missing system FFmpeg audio adapter")
+        inventory = dict(architecture=self.arch, audio_backend=self.audio_backend, verified_files=len(self.verified),
                          expected_files=len(self.expected), sources=self.sources,
                          system_package_counts={k: len(v) for k, v in self.packages.items()},
                          python_distribution_count=len(self.wheels), errors=sorted(issues),

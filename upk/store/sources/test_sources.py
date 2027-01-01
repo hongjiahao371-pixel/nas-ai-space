@@ -19,9 +19,12 @@ else:
 class SourceRecords(unittest.TestCase):
     def test_snapshot_lock_and_exact_references(self):
         records = fetch.load(fetch.LOCK)
-        self.assertEqual(len(records), 627)
-        self.assertEqual(sum('files' in r for r in records.values()), 623)
-        self.assertEqual(sum(len(r.get('files', {})) for r in records.values()), 1725)
+        self.assertEqual(len(records), 626)
+        self.assertEqual(sum('files' in r for r in records.values()), 622)
+        self.assertEqual(sum(len(r.get('files', {})) for r in records.values()), 1724)
+        self.assertNotIn('python/av=18.0.0', records)
+        self.assertEqual(sum(size for row in records.values() for size, _ in row.get('files', {}).values()),
+                         3672684074)
         for key, row in records.items():
             if row['role'] != 'python':
                 self.assertTrue(row['archive'].startswith('https://snapshot.'))

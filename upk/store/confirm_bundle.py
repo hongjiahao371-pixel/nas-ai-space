@@ -35,6 +35,7 @@ def check_arch(arch, binary, report, inventory, device):
     images = report["images"]
     require(set(images) == {"app.tar", "models.tar", "vectors.tar"}, "missing images")
     require(inventory["architecture"] == arch and inventory["manifest"]["profile"] == "store-cpu"
+            and inventory["audio_backend"] == "opt/speechlibs/faster_whisper/audio.py"
             and not inventory["errors"] and inventory["verified_files"] == inventory["expected_files"] == 29,
             "incomplete component audit")
     before = {}
@@ -58,6 +59,8 @@ def check_arch(arch, binary, report, inventory, device):
         else:
             required.update({"owner retained", "project retained"})
         require(required <= set(tests["checks"]), "required scenarios missing")
+    speech = read(device / "speech.json")
+    require(speech["language"] == "en" and speech["seconds"] > 4 and speech["hits"] >= 4, "speech test failed")
     media = (device / "media-test.log").read_text()
     require(media.strip().endswith("\nOK") and media.count(" ... ok") == 2 and "jpeg_xl" in media
             and "test_gpr_preview" in media, "camera tests skipped")

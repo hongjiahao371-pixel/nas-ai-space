@@ -10,7 +10,7 @@ async function choose(mode) {
   try {
     const response = await fetch('/legal/choice', {
       method: mode ? 'POST' : 'GET',
-      headers: {'X-Privacy-Choice': '2027-01-01.1', ...(mode ? {'Content-Type':'application/json'} : {})},
+      headers: {'X-Privacy-Choice': '2027-01-01.2', ...(mode ? {'Content-Type':'application/json'} : {})},
       credentials: 'same-origin', cache: 'no-store', body: mode ? JSON.stringify({mode}) : undefined
     });
     if (!response.ok) throw new Error();

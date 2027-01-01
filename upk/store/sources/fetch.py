@@ -123,7 +123,7 @@ def select(entries, names):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('directory', type=Path)
-    p.add_argument('components', nargs='*', help='e.g. app/ffmpeg app/poppler or python/av=18.0.0')
+    p.add_argument('components', nargs='*', help='e.g. app/ffmpeg app/poppler or python/python-docx')
     p.add_argument('--archives', action='store_true', help='select packages with an indexed source bundle')
     p.add_argument('--workers', type=int, choices=range(1, 9), default=3)
     p.add_argument('--all', action='store_true', help='include every component including references without files')

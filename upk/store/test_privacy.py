@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from listing.capture import private_app
 
-REVISION = "2027-01-01.1"
+REVISION = "2027-01-01.2"
 CHOICE = "/legal/choice"
 
 

@@ -160,6 +160,12 @@ def update(root, arch, role, temp, dest, *, store=False):
             with archive.extractfile('blobs/sha256/'+desc['digest'][7:]) as stream, f.open('wb') as dst:
                 shutil.copyfileobj(stream,dst,length=2**20)
             require(f.stat().st_size==desc['size'], 'layer size mismatch')
+            if store and role == "app" and i == len(meta["layers"]) - 1:
+                from store.speech_layer import filter_layer
+                f = filter_layer(f)
+                digest = "sha256:" + sha(f)
+                desc = dict(desc, digest=digest, size=f.stat().st_size)
+                conf["rootfs"]["diff_ids"][i] = digest
             layers.append((desc,f))
     if role != 'vectors':
         overlay=layer(root,arch,role,temp,store=store)
