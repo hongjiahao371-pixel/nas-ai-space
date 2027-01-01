@@ -1,11 +1,11 @@
 services:
   app:
-    image: nasaispace/app:ugos-1.25.0-r8
+    image: nasaispace/app:ugos-1.25.0-r9
     entrypoint: ["python", "-Bu", "/opt/space_start.py"]
     restart: unless-stopped
     ports:
       - "18766:8000"
-    depends_on: [models, speech, qdrant]
+    depends_on: [models, speech, qdrant, ops]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID]
@@ -54,13 +54,13 @@ services:
       - NAS_AI_CAPTION_UPGRADE_WORKERS=1
       - NAS_AI_VISION_CONCURRENCY=1
     volumes:
-      - /run/nas-ai-space-upk:/run/nas-ai-space-upk:ro
+      - ops-bridge:/run/nas-ai-space-upk:ro
       - ./data:/app/data
       - ${MEDIA_DIR}:/library:ro
       - ./uploads:/uploads
       - ./recycle:/recycle
   indexer:
-    image: nasaispace/app:ugos-1.25.0-r8
+    image: nasaispace/app:ugos-1.25.0-r9
     restart: unless-stopped
     entrypoint: ["python", "-Bu", "/opt/space_start.py", "indexer"]
     user: "1000:1000"
@@ -99,7 +99,7 @@ services:
       timeout: 6s
       start_period: 120s
   models:
-    image: nasaispace/models:ugos-1.25.0-r8
+    image: nasaispace/models:ugos-1.25.0-r9
     entrypoint: ["python3", "-Bu", "/opt/start.py"]
     user: "1000:1000"
     restart: unless-stopped
@@ -120,7 +120,7 @@ services:
       timeout: 6s
       start_period: 60s
   speech:
-    image: nasaispace/app:ugos-1.25.0-r8
+    image: nasaispace/app:ugos-1.25.0-r9
     entrypoint: ["python","-Bu","-m","waitress","--listen=0.0.0.0:8000","--threads=2","speech_adapter:app"]
     user: "1000:1000"
     restart: unless-stopped
@@ -144,7 +144,7 @@ services:
       timeout: 6s
       start_period: 60s
   qdrant:
-    image: nasaispace/vectors:ugos-1.25.0-r8
+    image: nasaispace/vectors:ugos-1.25.0-r9
     user: "0:0"
     entrypoint: ["/bin/sh","-ec","chown 1000:1000 /qdrant/storage; exec setpriv --reuid=1000 --regid=1000 --clear-groups ./entrypoint.sh"]
     restart: unless-stopped
@@ -162,3 +162,26 @@ services:
       interval: 15s
       timeout: 5s
       start_period: 30s
+  ops:
+    image: nasaispace/app:ugos-1.25.0-r9
+    entrypoint: ["python", "-ISBu", "/opt/space_ops.py"]
+    user: "0:1000"
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 96m
+    cpus: 0.5
+    volumes:
+      - /var/run/docker.sock:/run/docker.sock:ro
+      - ops-bridge:/run/nas-ai-space-upk
+      - ./ops-state:/var/lib/nas-ai-space-upk-ops
+    healthcheck:
+      test: ["CMD", "python", "-ISB", "/opt/space_ops.py", "health"]
+      interval: 20s
+      timeout: 8s
+      start_period: 30s
+      retries: 4
+volumes:
+  ops-bridge:

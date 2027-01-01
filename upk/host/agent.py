@@ -194,8 +194,11 @@ class Request(BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.wfile.flush()
 
+    def authenticate(self):
+        return authorize(self.connection)
+
     def dispatch(self):
-        root = authorize(self.connection)
+        root = self.authenticate()
         if self.command == "GET" and self.path == "/containers":
             with ThreadPoolExecutor(max_workers=5) as pool:
                 rows = list(pool.map(lambda name: snapshot(name, root), IMAGES))

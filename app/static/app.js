@@ -3254,25 +3254,67 @@ async function loadIndexConsistency() {
 // 阶段八（容器资源）：ops 边车代理的容器面板
 const OPS_SERVICE_LABELS = { models:'本地模型', indexer:'素材索引', multimodal:'素材语义模型', 'multimodal-indexer':'素材索引服务', app: '应用', vision: '视觉识别', reranker: '精准重排', embedding: '语义向量', qdrant: '向量数据库', speech: '语音转写' };
 
-function containerRow(item) {
-  const usage = Number(item.mem_usage_bytes || 0);
-  const limit = Number(item.mem_limit_bytes || 0);
-  const percent = limit ? Math.min(100, (usage / limit) * 100) : 0;
+// Keep the actual inputs mounted. An edit may arrive between a POST and its
+// follow-up GET, even when the user typed the same number as a previous edit.
+const memoryDrafts = new WeakMap();
+let containerRequest = 0;
+
+function containerRow(service) {
+  const row = document.createElement('div');
+  row.className = 'container-row';
+  row.dataset.service = service;
+  row.innerHTML = `<i class="container-dot"></i>
+    <div class="container-meta"><b>${esc(OPS_SERVICE_LABELS[service] || service)}</b><small></small></div>
+    <div class="container-mem"><div class="container-mem-bar"><span></span></div><small></small></div>
+    <span class="container-restarts"></span>
+    <label class="container-limit">内存上限（MB）<input type="number" max="8192" step="1" aria-label="内存上限（MB）" data-memory-input="${esc(service)}"></label>
+    <button class="secondary" data-apply-memory="${esc(service)}">应用</button>
+    <button class="danger" data-restart-container="${esc(service)}">重启</button>`;
+  const input = row.querySelector('input');
+  input.addEventListener('input', () => memoryDrafts.set(input, {}));
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      memoryDrafts.delete(input);
+      input.value = input.defaultValue;
+    }
+  });
+  return row;
+}
+
+function setContainerBusy(row, busy) {
+  row.setAttribute('aria-busy', String(busy));
+  const disabled = busy || row.querySelector('input').disabled;
+  row.querySelectorAll('button').forEach(button => { button.disabled = disabled; });
+}
+
+function reflectMemoryLimit(input, limit) {
+  input.defaultValue = String(limit);
+  if (!memoryDrafts.has(input) && input.value !== input.defaultValue) input.value = input.defaultValue;
+}
+
+function updateContainerRow(row, item) {
+  const input = row.querySelector('input');
   const running = item.status === 'running' && (!item.health || item.health === 'healthy');
   const unavailable = item.status === 'unavailable';
   const label = unavailable ? '暂不可用' : item.health === 'starting' ? '启动中' : item.health === 'unhealthy' ? '健康检查异常' : running ? '运行中' : item.status;
-  const disabled = unavailable ? ' disabled' : '';
-  const limitMb = limit ? Math.round(limit / 1024 / 1024) : '';
-  const restartClass = item.oom_killed ? 'danger' : Number(item.restart_count) > 0 ? 'warning' : '';
-  return `<div class="container-row">
-    <i class="container-dot ${running ? 'ok' : ''}"></i>
-    <div class="container-meta"><b>${esc(OPS_SERVICE_LABELS[item.service] || item.service)}</b><small>${esc(item.name)} · ${esc(label)}</small></div>
-    <div class="container-mem"><div class="container-mem-bar"><span style="width:${percent.toFixed(1)}%"></span></div><small>${fmtBytes(usage)} / ${limit ? fmtBytes(limit) : '无上限'}</small></div>
-    <span class="container-restarts ${restartClass}" title="${item.oom_killed ? '曾被 OOM 终止，建议调高内存上限' : ''}">重启 ${fmtCount(item.restart_count)}${item.oom_killed ? ' · OOM' : ''}</span>
-    <label class="container-limit">内存上限（MB）<input type="number" min="${Number(item.min_mb) || 256}" max="8192" step="1" value="${limitMb}"${disabled} aria-label="内存上限（MB）" data-memory-input="${esc(item.service)}"></label>
-    <button class="secondary" data-apply-memory="${esc(item.service)}"${disabled}>应用</button>
-    <button class="danger" data-restart-container="${esc(item.service)}"${disabled}>重启</button>
-  </div>`;
+  row.querySelector('.container-dot').classList.toggle('ok', running);
+  row.querySelector('.container-meta small').textContent = [item.name, label].filter(Boolean).join(' · ');
+  const usage = Number(item.mem_usage_bytes || 0);
+  const limit = Number(item.mem_limit_bytes || 0);
+  const percent = limit ? Math.min(100, (usage / limit) * 100) : 0;
+  row.querySelector('.container-mem-bar span').style.width = percent.toFixed(1) + '%';
+  row.querySelector('.container-mem small').textContent = unavailable ? '—' : fmtBytes(usage) + ' / ' + (limit ? fmtBytes(limit) : '无上限');
+  const restarts = row.querySelector('.container-restarts');
+  restarts.classList.toggle('danger', !!item.oom_killed);
+  restarts.classList.toggle('warning', !item.oom_killed && Number(item.restart_count) > 0);
+  restarts.title = item.oom_killed ? '曾被 OOM 终止，建议调高内存上限' : '';
+  restarts.textContent = unavailable ? '' : '重启 ' + fmtCount(item.restart_count) + (item.oom_killed ? ' · OOM' : '');
+  if (!unavailable) {
+    input.min = String(Number(item.min_mb) || 256);
+    reflectMemoryLimit(input, limit ? Math.round(limit / 1024 / 1024) : '');
+  }
+  input.disabled = unavailable;
+  setContainerBusy(row, row.getAttribute('aria-busy') === 'true');
 }
 
 async function loadContainers() {
@@ -3280,18 +3322,37 @@ async function loadContainers() {
   const list = $('#containerList');
   const badge = $('#containersBadge');
   if (!list) return;
+  const request = ++containerRequest;
   try {
     const data = await api('/api/ops/containers');
-    const offline = data.containers.some(row => row.status === 'unavailable');
+    if (request !== containerRequest || !isAdmin()) return;
+    const rows = new Map(Array.from(list.querySelectorAll('.container-row'), row => [row.dataset.service, row]));
+    list.querySelector('.empty-state')?.remove();
+    let offline = false;
+    for (const item of data.containers) {
+      const row = rows.get(item.service) || containerRow(item.service);
+      updateContainerRow(row, item);
+      if (!row.isConnected) list.append(row);
+      rows.delete(item.service);
+      if (item.status === 'unavailable') offline = true;
+    }
+    for (const row of rows.values()) {
+      if (memoryDrafts.has(row.querySelector('input')) || row.getAttribute('aria-busy') === 'true') {
+        updateContainerRow(row, { status: 'unavailable' });
+        offline = true;
+      } else row.remove();
+    }
     badge.textContent = offline ? '部分服务不可用' : '代理在线';
     badge.classList.remove('muted');
     badge.classList.toggle('warning', offline);
-    list.innerHTML = (data.containers || []).map(containerRow).join('');
   } catch (error) {
+    if (request !== containerRequest || !isAdmin()) return;
     badge.classList.remove('muted');
     badge.textContent = '资源代理不可用';
     badge.classList.add('warning');
-    list.innerHTML = `<div class="empty-state compact"><b>资源代理不可用</b><p>${esc(error.message)}</p></div>`;
+    list.querySelectorAll('.container-row').forEach(row => updateContainerRow(row, { status: 'unavailable' }));
+    list.querySelector('.empty-state')?.remove();
+    list.insertAdjacentHTML('afterbegin', `<div class="empty-state compact"><b>资源代理不可用</b><p>${esc(error.message)}</p></div>`);
   }
 }
 
@@ -10711,19 +10772,27 @@ document.addEventListener('click', async event => {
   if (applyMemory) {
     if (applyMemory.disabled) return;
     const service = applyMemory.dataset.applyMemory;
-    const input = document.querySelector(`[data-memory-input="${service}"]`);
+    const row = applyMemory.closest('.container-row');
+    const input = row.querySelector('input');
+    const draft = memoryDrafts.get(input);
     const mb = Number(input?.value);
     const min = Number(input?.min) || 256;
     if (!Number.isInteger(mb) || mb < min || mb > 8192) { toast(`内存上限需为 ${min}–8192 之间的整数 MB`, true); return; }
     try {
-      applyMemory.disabled = true;
+      setContainerBusy(row, true);
       const result = await api(`/api/ops/containers/${encodeURIComponent(service)}/memory`, {
         method: 'POST',
         body: JSON.stringify({ mb }),
       });
+      if (memoryDrafts.get(input) === draft) memoryDrafts.delete(input);
+      reflectMemoryLimit(input, result.mem_limit_mb);
       toast(`内存上限已调整为 ${result.mem_limit_mb} MB`);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      setContainerBusy(row, false);
       loadContainers();
-    } catch (error) { toast(error.message, true); loadContainers(); }
+    }
     return;
   }
   const restartContainer = event.target.closest('[data-restart-container]');
@@ -10737,15 +10806,21 @@ document.addEventListener('click', async event => {
       danger: true,
       confirmText: '重启',
     }))) return;
+    if (!restartContainer.isConnected || restartContainer.disabled) return;
+    const row = restartContainer.closest('.container-row');
     try {
-      restartContainer.disabled = true;
+      setContainerBusy(row, true);
       await api(`/api/ops/containers/${encodeURIComponent(service)}/restart`, { method: 'POST' });
       toast(self ? '应用容器正在重启，页面将短暂断开' : `${label}容器正在重启`);
-      loadContainers();
       if (!self) [3000, 16000].forEach(ms => setTimeout(() => {
         if ($('#view-operations')?.classList.contains('active')) loadContainers();
       }, ms));
-    } catch (error) { toast(error.message, true); loadContainers(); }
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      setContainerBusy(row, false);
+      loadContainers();
+    }
     return;
   }
   if (event.target.closest('#refreshRecycle')) return loadRecycle();

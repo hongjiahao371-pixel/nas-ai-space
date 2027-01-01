@@ -7,6 +7,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 
 
 DATA = Path("/app/data")
@@ -85,7 +86,29 @@ def setup_digest(password):
     return hashlib.sha256(password.encode("utf-8")).digest()
 
 
-def upk_app(expected):
+def load_ops_key(path, wait=15):
+    """Read once during privileged startup, before the UID change. Never export it."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            break
+        except FileNotFoundError:
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.15)
+        except OSError:
+            return None
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1
+                or stat.S_IMODE(st.st_mode) != 0o400):
+            return None
+        key = f.read(65)
+    return key.decode("ascii") if re.fullmatch(rb"[0-9a-f]{64}", key) else None
+
+
+def upk_app(expected, ops_key=None):
     from fastapi import HTTPException, Request, Response
     from fastapi.responses import HTMLResponse
     from fastapi.routing import APIRoute
@@ -93,6 +116,7 @@ def upk_app(expected):
 
     # Browser cookies are scoped by host, not by port. Keep the existing
     # Docker installation logged in when using the UPK on the same NAS.
+    main._UPK_OPS_KEY = ops_key
     main.SESSION_COOKIE = "nas_ai_upk_session"
     main.CSRF_COOKIE = "nas_ai_upk_csrf"
 
@@ -162,6 +186,7 @@ def main():
     expected = None if indexer else setup_digest(password)
     del password
     os.environ.pop("NAS_AI_API_TOKEN", None)
+    ops_key = None if indexer else load_ops_key("/run/nas-ai-space-upk/client.key")
     prepare_user(indexer)
     os.chdir("/app")
     sys.path.insert(0, "/app")
@@ -174,7 +199,7 @@ def main():
     else:
         os.environ["NAS_AI_API_TOKEN"] = system_token(DATA)
         import uvicorn
-        app = upk_app(expected)
+        app = upk_app(expected, ops_key)
         if os.getenv("NAS_AI_INTEL_CLASSIFIER") == "auto":
             import threading
             from app.services.rknn import prepare_intel

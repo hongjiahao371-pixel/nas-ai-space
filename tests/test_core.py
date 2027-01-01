@@ -6107,13 +6107,18 @@ class OpsProxyTests(unittest.TestCase):
     def test_upk_socket_is_scoped_and_has_no_http_fallback(self):
         import httpx
         cfg = replace(settings, ops_url="unix:///run/nas-ai-space-upk/ops.sock")
-        with patch("app.main.settings", cfg), patch("app.main._ops_http") as legacy:
+        with patch("app.main.settings", cfg), patch("app.main._UPK_OPS_KEY", None):
+            self.assertEqual(self.client.get("/api/ops/containers").status_code, 503)
+        with patch("app.main.settings", cfg), patch("app.main._ops_http") as legacy, \
+                patch("app.main._UPK_OPS_KEY", "test-connection"):
+
             with patch("app.main.httpx.HTTPTransport") as transport, patch("app.main.httpx.Client") as factory:
                 client = factory.return_value.__enter__.return_value
                 client.request.return_value = _FakeOpsResponse(200, {"service": "indexer", "mem_limit_mb": 656})
                 self.assertEqual(self.client.post("/api/ops/containers/indexer/memory", json={"mb": 656}).status_code, 200)
                 transport.assert_called_once_with(uds="/run/nas-ai-space-upk/ops.sock")
                 self.assertFalse(factory.call_args.kwargs["trust_env"])
+                self.assertEqual(factory.call_args.kwargs["headers"]["X-Space-Client"], "test-connection")
                 client.request.assert_called_once_with("POST", "http://localhost/containers/indexer/memory", json={"mb": 656})
                 self.assertEqual(self.client.post("/api/ops/containers/vision/restart").status_code, 404)
                 self.assertEqual(self.client.post("/api/ops/containers/models/memory", json={"mb": "512"}).status_code, 422)

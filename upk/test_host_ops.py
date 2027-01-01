@@ -13,7 +13,7 @@ ROOT = "/volume1/@appstore/com.jvsheng.nasaispace"
 
 
 def service(name):
-    return {"Config": {"Image": f"nasaispace/{agent.IMAGES[name]}:ugos-1.25.0-r8",
+    return {"Config": {"Image": f"nasaispace/{agent.IMAGES[name]}:ugos-1.25.0-r9",
                        "Labels": {"com.docker.compose.project": "nasaispace",
                                   "com.docker.compose.service": name,
                                   "com.docker.compose.project.working_dir": ROOT}},

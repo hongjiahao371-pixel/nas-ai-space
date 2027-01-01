@@ -39,11 +39,11 @@ parameters:
 i18n:
   zh-CN:
     name: NAS AI Space
-    description: 在 NAS 本地管理照片、视频和文档。支持自然语言检索、以图搜图、语音转写、项目管理和审阅分享。内置中英文文字识别与视觉模型，支持指定设备的硬件分类，建议至少 8 GB 内存，端口 18766。与手动部署的 Docker 版数据分开。
+    description: 在 NAS 本地管理照片、视频和文档。支持自然语言检索、以图搜图、语音转写、项目管理和审阅分享。内置中英文文字识别与视觉模型，支持指定设备的硬件分类，建议至少 8 GB 内存，端口 18766。与手动部署的 Docker 版数据分开。内置资源代理需访问 Docker 套接字，用于查看本应用服务、调整内存和重启单项服务。
     author: jvsheng
     publisher: jvsheng
   en-US:
     name: NAS AI Space
-    description: Organize photos, videos and documents, search by text or image, transcribe audio and review projects locally. Includes offline OCR and image classification on compatible devices. Recommended RAM is 8 GB or more. Uses port 18766 and separate storage.
+    description: Organize photos, videos and documents, search by text or image, transcribe audio and review projects locally. Includes offline OCR and image classification on compatible devices. Recommended RAM is 8 GB or more. Uses port 18766 and separate storage. The bundled resource agent requires Docker socket access to monitor, resize and restart this app’s services.
     author: jvsheng
     publisher: jvsheng

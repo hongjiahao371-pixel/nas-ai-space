@@ -8589,6 +8589,7 @@ def delete_vector_snapshot(name: str, principal: Auth) -> dict[str, bool]:
 
 # The UPK can contact only this application-specific host socket. The Docker
 # engine socket and the standalone deployment's HTTP agent are never fallback targets.
+_UPK_OPS_KEY: str | None = None
 _UPK_OPS_SOCKET = "/run/nas-ai-space-upk/ops.sock"
 _UPK_SERVICES = frozenset({"app", "indexer", "models", "speech", "qdrant"})
 _ops_http_lock = threading.Lock()
@@ -8614,13 +8615,16 @@ def _ops_proxy(method: str, path: str, payload: dict[str, Any] | None = None) ->
         if local:
             if settings.ops_url != "unix://" + _UPK_OPS_SOCKET:
                 raise HTTPException(503, "资源代理地址与安装配置不符")
+            if not _UPK_OPS_KEY:
+                raise HTTPException(503, "内置资源代理尚未就绪，请在应用中心重新启动 NAS AI Space。")
             transport = httpx.HTTPTransport(uds=_UPK_OPS_SOCKET)
-            with httpx.Client(transport=transport, trust_env=False, timeout=httpx.Timeout(35, connect=3)) as client:
+            with httpx.Client(transport=transport, trust_env=False, timeout=httpx.Timeout(35, connect=3),
+                              headers={"X-Space-Client": _UPK_OPS_KEY}) as client:
                 return client.request(method, "http://localhost" + path, json=payload)
         return _ops_http().request(method, f"{settings.ops_url}{path}", json=payload)
     except httpx.HTTPError as exc:
         if local:
-            raise HTTPException(503, "请由 NAS 管理员安装或启动本机容器资源代理，其他功能仍可使用。") from exc
+            raise HTTPException(503, "内置资源代理暂不可用，请检查应用中心的运行状态。其他功能仍可使用。") from exc
         raise HTTPException(status_code=503, detail=f"资源代理不可用：{exc.__class__.__name__}") from exc
 
 

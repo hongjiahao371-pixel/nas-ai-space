@@ -74,6 +74,8 @@ def layer(root, arch, role, temp):
                 if path.suffix in {'.css', '.html', '.js', '.py'} and not path.name.startswith('.'):
                     add(t, 'app/app/static/' + path.name, path)
             add(t,'opt/space_start.py',PKG/'entry/space_start.py')
+            add(t,'opt/space_ops.py',PKG/'entry/space_ops.py')
+            add(t,'opt/agent.py',PKG/'host/agent.py')
         elif role == 'models':
             add(t,'opt/arm_model_gateway.py', SRC/'docker/arm_model_gateway.py')
             add(t,'opt/start.py', PKG/'gateway/start.py')

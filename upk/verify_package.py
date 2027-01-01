@@ -2,7 +2,7 @@
 """Stream a NAS AI Space UPK once. This checks contents, not UGOS signature trust.
 
 python3 upk/verify_package.py FILE.upk --arch arm64 [--images rootfs_arm64/images]
-    [--sha256sum SHA256SUMS] [--extract NEW_DIR] [--version 1.25.0.0008]
+    [--sha256sum SHA256SUMS] [--extract NEW_DIR] [--version 1.25.0.0009]
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import zlib
 MAGIC = b"UGREEN-PKG-FORMAT"
 XZ = b"\xfd7zXZ\x00"
 APP_ID = "com.jvsheng.nasaispace"
-VERSION = "1.25.0.0008"
+VERSION = "1.25.0.0009"
 PORT = 18766
 ARCHES = ("amd64", "arm64")
 IMAGES = ("app.tar", "models.tar", "vectors.tar")
@@ -201,6 +201,22 @@ def check_template(data, version):
     tags = re.findall(r'''(?m)^\s*image:\s*["']?([^\s'"]+)''', text)
     expected = ["nasaispace/" + role + ":ugos-" + image_revision(version)
                 for role in ("app", "app", "app", "models", "vectors")]
+    if version.startswith("1.25.0.") and int(version.rsplit(".", 1)[-1]) >= 9:
+        expected.append("nasaispace/app:ugos-" + image_revision(version))
+        body = text.replace("\r\n", "\n")
+        services, marker, volumes = body.partition("\nvolumes:\n")
+        app, sep, ops = services.partition("\n  ops:\n")
+        require(sep and marker and "ops-bridge:" in volumes, "missing resource service")
+        require("docker.sock" not in app and "docker.sock" not in volumes
+                and ops.count("docker.sock") == 2 and "/var/run/docker.sock:/run/docker.sock:ro" in ops,
+                "incorrect Docker socket scope")
+        require("ops-bridge:/run/nas-ai-space-upk:ro" in app.split("\n  indexer:")[0]
+                and app.count("ops-bridge:") == 1 and "ops-bridge:/run/nas-ai-space-upk" in ops,
+                "incorrect private bridge")
+        require(all(field in ops for field in ("network_mode: none", "read_only: true", "cap_drop: [ALL]",
+                                             "no-new-privileges:true", "/opt/space_ops.py"))
+                and not any(field in ops for field in ("ports:", "cap_add:", "privileged:", "/library", "/app/data")),
+                "unsafe resource service")
     require(Counter(tags) == Counter(expected), "incorrect compose images")
     require(re.search(r'''(?m)^\s*-\s*["']?18766:8000["']?\s*$''', text), "incorrect compose port")
 

@@ -43,7 +43,7 @@ def xz(data):
 def docker(role, arch):
     config = json.dumps(dict(architecture=arch, os="linux")).encode()
     filename = "blobs/sha256/" + hashlib.sha256(config).hexdigest()
-    manifest = [{"Config": filename, "RepoTags": ["nasaispace/" + role + ":ugos-1.25.0-r8"]}]
+    manifest = [{"Config": filename, "RepoTags": ["nasaispace/" + role + ":ugos-1.25.0-r9"]}]
     return archive([("index.json", b"{}"), ("manifest.json", json.dumps(manifest).encode()),
                     (filename, config), ("blob", b"A" * 20000)])
 
@@ -96,6 +96,16 @@ class PackageTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             v.verify(self.path, "arm64", extract=self.out)
         self.assertTrue((self.out / "config.json").is_file())
+
+    def test_agent_is_private_and_legacy_templates_still_verify(self):
+        for damaged in (self.compose.replace(b"network_mode: none", b"network_mode: bridge"),
+                        self.compose.replace(b"ops-bridge:/run/nas-ai-space-upk:ro", b"/run/docker.sock:/run/docker.sock:ro"),
+                        self.compose.replace(b"/var/run/docker.sock:/run/docker.sock:ro", b"/other:/other"),
+                        self.compose.replace(b"read_only: true", b"read_only: false")):
+            with self.assertRaises(ValueError):
+                v.check_template(damaged, v.VERSION)
+        old = self.compose.split(b"\n  ops:\n")[0].replace(b"-r9", b"-r8")
+        v.check_template(old, "1.25.0.0008")
 
     def test_plain_nested_and_x86(self):
         self.config["arch"] = "amd64"
