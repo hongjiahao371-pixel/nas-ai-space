@@ -2827,13 +2827,16 @@ def download_artifact_version(artifact_id: int, version_id: int, principal: Auth
     )
     if not path:
         raise HTTPException(status_code=404, detail="成果文件不存在")
-    if format=='md':return FileResponse(path, media_type="text/markdown; charset=utf-8", filename=path.name)
+    if format == "md" and os.getenv("NAS_AI_STORE_BUILD") != "1":
+        return FileResponse(path, media_type="text/markdown; charset=utf-8", filename=path.name)
     from app.services.artifact_exports import export_artifact
     artifact=state.productivity.artifact(artifact_id,_personal_user_id(principal),_is_admin(principal))
     try:
-        exported,mime=export_artifact(path,artifact['title'],format,settings.cache_dir/'artifact-exports')
+        exported, mime = export_artifact(path, artifact['title'], format, settings.cache_dir/'artifact-exports',
+                                         version_key=f'{artifact_id}/{version_id}')
     except ValueError as exc:raise HTTPException(400,str(exc)) from exc
-    return FileResponse(exported,media_type=mime,filename=f"{artifact['title']}-V{version_id}.{format}")
+    name = path.name if format == 'md' else f"{artifact['title']}-V{version_id}.{format}"
+    return FileResponse(exported, media_type=mime, filename=name)
 
 
 @app.delete("/api/artifacts/{artifact_id}")
@@ -7855,7 +7858,7 @@ def download_capture_extension(browser: Literal["chromium", "firefox", "safari"]
 
 
 @app.post("/api/projects/{project_id}/capture-keys", status_code=201)
-def create_project_capture_key(project_id: int, payload: CaptureKeyCreate, principal: Auth) -> dict[str, Any]:
+def create_project_capture_key(project_id: int, payload: CaptureKeyCreate, principal: Auth, request: Request) -> dict[str, Any]:
     _project_context(project_id, principal, EDIT_ROLES)
     user_id = _personal_user_id(principal)
     now = datetime.now(timezone.utc)
@@ -7871,6 +7874,8 @@ def create_project_capture_key(project_id: int, payload: CaptureKeyCreate, princ
             "INSERT INTO project_capture_keys(project_id,user_id,name,token_hash,expires_at) VALUES (?,?,?,?,?)",
             (project_id, user_id, payload.name.strip() or "浏览器采集", token_digest(token), expiry),
         ).lastrowid
+        if policy := getattr(state, "capture_policy", None):
+            policy.bind(connection, key_id, request)
     _audit(principal, "project.capture_key.create", "project", str(project_id), {"key_id": key_id})
     return {"id": key_id, "token": token, "expires_at": expiry}
 
@@ -7898,6 +7903,8 @@ def _project_capture_key(authorization: str) -> tuple[dict[str, Any], dict[str, 
     ) if scheme.lower() == "bearer" and 40 <= len(token) <= 64 else None
     if not key:
         raise HTTPException(status_code=401, detail="采集密钥无效或已过期")
+    if policy := getattr(state, "capture_policy", None):
+        policy.check(key["id"])
     user = state.database.get_user(key["user_id"])
     principal = {"user_id": user["id"], "username": user["username"], "role": user["role"]} if user else {}
     if not user or not user["enabled"]:

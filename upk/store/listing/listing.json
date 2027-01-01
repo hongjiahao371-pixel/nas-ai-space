@@ -1,0 +1,29 @@
+{
+  "app_id": "com.jvsheng.nasaispace",
+  "version": "1.25.0",
+  "product": "nasync",
+  "architectures": ["amd64", "arm64"],
+  "locales": {
+    "zh-CN": {
+      "name": "NAS AI Space",
+      "summary": "整理 NAS 里的照片、视频和文档，和团队一起选片、审阅。",
+      "description": "选择有权访问的文件夹，在素材库中查看缩略图、筛选文件、收藏作品。完成本地索引后，可以用文字或参考图片查找素材。把候选作品加入项目，按文件夹、标签和状态整理，在画面上标注修改意见。可向受邀者分享指定素材，分别设置下载、评论和选片权限，随时停用链接。\n\n工作台以简体中文显示。需要 Docker 套件，建议至少 8 GB 内存。使用 CPU 运行随包提供的本地模型，处理速度随设备和文件而异。请核对 AI 结果。原件目录以只读方式挂载，索引、缩略图、上传副本和备份另占空间。网页采集由用户选择开启。请在可信网络中使用端口 18766，远程访问请配置 HTTPS。",
+      "release_notes": "提供适用于 x86-64 和 ARM64 的 NAS 安装包。安装时选择素材目录，首次打开可查看隐私政策并选择是否启用网页采集。支持本地检索、语音转写、项目版本管理、画面批注及受邀选片。商店构建使用 CPU，无需挂载 Docker 控制套接字或硬件加速设备，不提供容器调参和重启功能。更新前请备份并等待任务完成。",
+      "review_notes": "请使用自备测试文件夹和独立安装密码，首次启动创建管理员。无预置账号。测试两项素材时，可新建项目，在首张图片添加团队批注，创建允许评分、禁止下载的分享。在另一浏览器会话打开后应看不到内部批注，可提交评分。停用链接后再次打开应无法浏览。此版本面向 NAS，非 HomeAgent。"
+    },
+    "en-US": {
+      "name": "NAS AI Space",
+      "summary": "Organize photos, videos and documents on your NAS. Review selections with your team.",
+      "description": "Choose a folder you have permission to use. Browse thumbnails, filter files and save favorites. Once local indexing finishes, search by text or a reference image. Group candidates in projects with folders, tags and statuses. Pin feedback to an image, share selected assets with invited reviewers and control downloads, comments and ratings. You can disable the link at any time.\n\nThe workspace uses Simplified Chinese. The Docker app is required. At least 8 GB of RAM is recommended. Bundled models run on the CPU. Speed depends on hardware and content. Check AI results before relying on them. The source folder is read-only. Indexes, thumbnails, uploads and backups use additional space. Web capture is optional. Use port 18766 on a trusted network and configure HTTPS for remote access.",
+      "release_notes": "This version includes NAS packages for x86-64 and ARM64. Choose a media folder at installation, then review the privacy policy and decide whether to enable web capture. Features include local search, speech transcription, project versions, visual annotations and invited reviews. This CPU edition does not mount the Docker control socket or accelerator devices. Container tuning and restart controls are unavailable. Back up your data and finish running tasks before updating.",
+      "review_notes": "Use a test folder with two images and set an installation password. Create an administrator at first launch. There is no preset account. Add both images to a project, leave an internal comment on one and share them with ratings enabled and downloads off. In a separate browser session, confirm that the internal comment is hidden and submit a rating. Disable the link and confirm that it no longer grants access. This package targets NAS devices only."
+    }
+  },
+  "screenshots": [
+    ["01-home.png", "从工作台继续最近的项目", "Resume recent projects from the dashboard"],
+    ["02-library.png", "按来源和类型浏览素材", "Browse assets by source and type"],
+    ["03-project.png", "整理候选作品、评分和进度", "Organize candidates, ratings and progress"],
+    ["04-review.png", "在图片上标记修改位置", "Pin feedback to an image"],
+    ["05-selection.png", "受邀者选片并提交意见", "Rate and comment as an invited reviewer"]
+  ]
+}

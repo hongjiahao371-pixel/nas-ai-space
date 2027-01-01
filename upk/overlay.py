@@ -18,43 +18,51 @@ RKNN = '381dae3b7038a98b10f6ec9dcdbb094a49247341856fb294e692ef518218fcfb'
 LABELS = '1e3ce2539ea02a81eac8ddc06bb7bfbbc7dfbd1e4e092672284410e8fd73ae57'
 
 
-def stage(root, arch, directory):
+STORE_TAG = 'ugos-1.25.0-r10'
+OCR_PACKAGES = {'tesseract-ocr-chi-sim', 'tesseract-ocr-eng', 'tesseract-ocr-osd',
+                'tesseract-ocr', 'libtesseract5', 'liblept5', 'libarchive13'}
+
+
+def stage(root, arch, directory, *, store=False):
     """Only extract locked binary packages. Ignore maintainer scripts."""
     for line in (LOCK / (arch+'.lock')).read_text().splitlines():
         url, name, size, checksum = shlex.split(line)
+        if store and name.split('_', 1)[0] not in OCR_PACKAGES:
+            continue
         file = root / 'deps' / arch / name
         require(file.is_file() and not file.is_symlink() and file.stat().st_size == int(size)
                 and 'SHA256:'+sha(file) == checksum, name)
         subprocess.run(['dpkg-deb', '-x', file, directory], check=True)
-    assets = root / 'assets'
-    labels = assets/'npu/labels.txt'
-    require(sha(labels)==LABELS, 'ImageNet labels')
-    target = directory / ('opt/imagenet' if arch == 'amd64' else 'opt/rknn')
-    target.mkdir(parents=True)
-    shutil.copyfile(labels, target / 'labels.txt')
-    if arch == 'amd64':
-        model = assets/'intel/mobilenet.onnx'
-        wheel, = (assets/'intel').glob('openvino-*.whl')
-        require(sha(model)==INTEL and sha(wheel)==OPENVINO, 'Intel assets')
-        shutil.copyfile(model, target / model.name)
-        with zipfile.ZipFile(wheel) as z:
-            z.extractall(directory/'opt/openvino-python')
-    else:
-        model = assets/'npu/mobilenet_v1.rknn'
-        require(sha(model)==RKNN, 'MobileNet RK3588')
-        shutil.copyfile(model, target / model.name)
+    if not store:
+        assets = root / 'assets'
+        labels = assets/'npu/labels.txt'
+        require(sha(labels)==LABELS, 'ImageNet labels')
+        target = directory / ('opt/imagenet' if arch == 'amd64' else 'opt/rknn')
+        target.mkdir(parents=True)
+        shutil.copyfile(labels, target / 'labels.txt')
+        if arch == 'amd64':
+            model = assets/'intel/mobilenet.onnx'
+            wheel, = (assets/'intel').glob('openvino-*.whl')
+            require(sha(model)==INTEL and sha(wheel)==OPENVINO, 'Intel assets')
+            shutil.copyfile(model, target / model.name)
+            with zipfile.ZipFile(wheel) as z:
+                z.extractall(directory/'opt/openvino-python')
+        else:
+            model = assets/'npu/mobilenet_v1.rknn'
+            require(sha(model)==RKNN, 'MobileNet RK3588')
+            shutil.copyfile(model, target / model.name)
     for name in ['usr/bin/tesseract', 'usr/share/tesseract-ocr/5/tessdata/eng.traineddata',
                  'usr/share/tesseract-ocr/5/tessdata/chi_sim.traineddata']:
         require((directory/name).is_file(), name)
 
 
-def layer(root, arch, role, temp):
+def layer(root, arch, role, temp, *, store=False):
     target = temp/'update.tar'
     with tarfile.open(target, 'w') as t:
         if role == 'app':
             tree = temp/'tree'
             tree.mkdir()
-            stage(root, arch, tree)
+            stage(root, arch, tree, store=store)
             for f in sorted(tree.rglob('*')):
                 if f.is_symlink():
                     require(not Path(f.readlink()).is_absolute() and f.resolve().is_relative_to(tree.resolve()), str(f))
@@ -74,15 +82,48 @@ def layer(root, arch, role, temp):
                 if path.suffix in {'.css', '.html', '.js', '.py'} and not path.name.startswith('.'):
                     add(t, 'app/app/static/' + path.name, path)
             add(t,'opt/space_start.py',PKG/'entry/space_start.py')
-            add(t,'opt/space_ops.py',PKG/'entry/space_ops.py')
-            add(t,'opt/agent.py',PKG/'host/agent.py')
+            if store:
+                from store.notices import payload
+                for path, data in payload(arch, hardware=False):
+                    add(t, path, data)
+                add(t,'opt/store_boot.py',PKG/'store/store_boot.py')
+                info = json.loads((PKG/'store/legal/operator.json').read_text())
+                if info.get("confirmed_for_publication") is True:
+                    add(t, 'opt/legal/producer.txt', info["operator_name"].encode())
+                for file in ('privacy.html','terms.html','collected.html','shared.html','sdks.html'):
+                    add(t,'opt/legal/'+file, PKG/'store/legal'/file)
+                for file in ('choice.html', 'choice.js', 'store.css', 'preferences.js'):
+                    add(t,'opt/legal/'+file, PKG/'store'/file)
+                # Refresh all packaged extension files, but never copy developer profiles or build output.
+                for file in sorted((SRC/'integrations/browser-clipper').iterdir()):
+                    if file.suffix in {'.js','.css','.html','.png'} or file.name == 'manifest.json':
+                        add(t,'app/integrations/browser-clipper/'+file.name,file)
+            else:
+                add(t,'opt/space_ops.py',PKG/'entry/space_ops.py')
+                add(t,'opt/agent.py',PKG/'host/agent.py')
         elif role == 'models':
             add(t,'opt/arm_model_gateway.py', SRC/'docker/arm_model_gateway.py')
             add(t,'opt/start.py', PKG/'gateway/start.py')
     return target
 
 
-def render(out, arch):
+def render(out, arch, *, store=False):
+    if store:
+        common = out/'rootfs_common'
+        common.mkdir(parents=True,exist_ok=True)
+        package = PKG/'store'
+        project = (package/'project.yaml').read_text().replace('[amd64, arm64]', '['+arch+']')
+        compose = (package/'docker-compose.yaml').read_text()
+        require(compose.count(':'+STORE_TAG) == 5, 'store image tag mismatch')
+        if arch == 'amd64':
+            compose = compose.replace('mem_limit: 3300m','mem_limit: 4608m')
+        else:
+            compose = compose.replace('      - NAS_AI_STORE_BUILD=1',
+                                      '      - NAS_AI_STORE_BUILD=1\n      - NAS_AI_ARM_PROFILE=ugos-rk3588')
+        (out/'project.yaml').write_text(project)
+        (common/'docker-compose.yaml').write_text(compose)
+        shutil.copyfile(package/'listing/icon.png', common/'icon.png')
+        return
     shutil.copytree(PKG/'ugos',out,dirs_exist_ok=True)
     project=out/'project.yaml'
     project.write_text(project.read_text().replace('[amd64, arm64]', '['+arch+']'))
@@ -102,7 +143,8 @@ def render(out, arch):
     compose.write_text(s)
 
 
-def update(root, arch, role, temp, dest):
+def update(root, arch, role, temp, dest, *, store=False):
+    revision = STORE_TAG if store else TAG
     base = root/'base'/arch/'images'/(role+'.tar')
     hashes = {n:h for h,n in map(str.split, (LOCK/(arch+'.images.sha256')).read_text().splitlines())}
     require(sha(base)==hashes[base.name], 'base checksum '+str(base))
@@ -120,14 +162,14 @@ def update(root, arch, role, temp, dest):
             require(f.stat().st_size==desc['size'], 'layer size mismatch')
             layers.append((desc,f))
     if role != 'vectors':
-        overlay=layer(root,arch,role,temp)
+        overlay=layer(root,arch,role,temp,store=store)
         digest='sha256:'+sha(overlay)
         conf['rootfs']['diff_ids'].append(digest)
-        conf['history'].append({'created_by':'NAS AI Space offline UPK '+TAG})
-        conf.setdefault('config',{}).setdefault('Labels',{})['org.opencontainers.image.version']=TAG.removeprefix('ugos-').split('-r')[0]
+        conf['history'].append({'created_by':'NAS AI Space offline UPK '+revision})
+        conf.setdefault('config',{}).setdefault('Labels',{})['org.opencontainers.image.version']=revision.removeprefix('ugos-').split('-r')[0]
         conf['config']['Labels'].pop('org.opencontainers.image.revision',None)
         layers.append(({'digest':digest,'mediaType':'application/vnd.oci.image.layer.v1.tar','size':overlay.stat().st_size}, overlay))
-    save(dest/base.name,arch,role,conf,layers)
+    save(dest/base.name,arch,role,conf,layers,revision=revision)
 
 
 if __name__ == '__main__':
@@ -136,11 +178,12 @@ if __name__ == '__main__':
     p.add_argument('out',type=Path)
     p.add_argument('arch',choices=['amd64','arm64'])
     p.add_argument('roles',nargs='*',default=['vectors','models','app'])
+    p.add_argument('--store',action='store_true')
     args=p.parse_args()
-    render(args.out,args.arch)
+    render(args.out,args.arch,store=args.store)
     dest=args.out/('rootfs_'+args.arch)/'images'
     dest.mkdir(parents=True,exist_ok=True)
     for role in args.roles:
         require(role in ('app','models','vectors'),role)
         with tempfile.TemporaryDirectory(dir=args.root) as temp:
-            update(args.root,args.arch,role,Path(temp),dest)
+            update(args.root,args.arch,role,Path(temp),dest,store=args.store)

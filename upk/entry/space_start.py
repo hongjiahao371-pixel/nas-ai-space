@@ -108,7 +108,7 @@ def load_ops_key(path, wait=15):
     return key.decode("ascii") if re.fullmatch(rb"[0-9a-f]{64}", key) else None
 
 
-def upk_app(expected, ops_key=None):
+def upk_app(expected, ops_key=None, *, decorate=None):
     from fastapi import HTTPException, Request, Response
     from fastapi.responses import HTMLResponse
     from fastapi.routing import APIRoute
@@ -142,9 +142,11 @@ def upk_app(expected, ops_key=None):
     script = js_path.read_text(encoding="utf-8")
     if "nas_ai_csrf=" not in script:
         raise RuntimeError("请检查 UPK 登录脚本与应用版本是否匹配")
+    page = index_path.read_text(encoding="utf-8")
+    if decorate is not None:
+        page, script = decorate(page, script)
     script = script.replace("nas_ai_csrf=", main.CSRF_COOKIE + "=").encode("utf-8")
     revision = hashlib.sha256(script).hexdigest()[:12]
-    page = index_path.read_text(encoding="utf-8")
     page = page.replace("设置管理员密码<input", "安装时填写的管理员密码<input")
     page = page.replace("至少 8 位。该账号拥有系统、资料来源和用户管理权限。",
                         "请输入在绿联应用中心安装时填写的密码。以后用此账号和密码登录。")
@@ -177,7 +179,7 @@ def upk_app(expected, ops_key=None):
     return main.app
 
 
-def main():
+def main(*, store_factory=None):
     if sys.argv[1:] not in ([], ["indexer"]):
         raise SystemExit("Usage: space_start.py [indexer]")
     indexer = bool(sys.argv[1:])
@@ -186,7 +188,7 @@ def main():
     expected = None if indexer else setup_digest(password)
     del password
     os.environ.pop("NAS_AI_API_TOKEN", None)
-    ops_key = None if indexer else load_ops_key("/run/nas-ai-space-upk/client.key")
+    ops_key = None if indexer or store_factory else load_ops_key("/run/nas-ai-space-upk/client.key")
     prepare_user(indexer)
     os.chdir("/app")
     sys.path.insert(0, "/app")
@@ -199,13 +201,13 @@ def main():
     else:
         os.environ["NAS_AI_API_TOKEN"] = system_token(DATA)
         import uvicorn
-        app = upk_app(expected, ops_key)
+        app = store_factory(expected) if store_factory else upk_app(expected, ops_key)
         if os.getenv("NAS_AI_INTEL_CLASSIFIER") == "auto":
             import threading
             from app.services.rknn import prepare_intel
             threading.Thread(target=prepare_intel, name="intel-prepare", daemon=True).start()
         uvicorn.run(app, host="0.0.0.0", port=8000, workers=1,
-                    proxy_headers=True, server_header=False)
+                    proxy_headers=True, server_header=False, access_log=False)
 
 
 if __name__ == "__main__":

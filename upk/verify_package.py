@@ -30,6 +30,7 @@ PORT = 18766
 ARCHES = ("amd64", "arm64")
 IMAGES = ("app.tar", "models.tar", "vectors.tar")
 CONFIG = ("config.json", "docker-compose.tmpl")
+STORE_ICON = "dbbe85b310be6b0d4ed2d59f0d846d4dacb74f27e504ed93061230b07b0663a1"
 CHUNK = 1024 * 1024
 LIMIT = 16 * 1024**3
 
@@ -96,7 +97,7 @@ class Section:
         return data
 
 
-def read_header(stream, size):
+def read_header(stream, size, *, icon_sha256=None):
     require(stream.read(len(MAGIC)) == MAGIC, "invalid UPK magic")
     sections = {}
     while True:
@@ -109,7 +110,10 @@ def read_header(stream, size):
             require(len(sections) == 4, "missing UPK section")
             return Section(stream, int(length))
         require(int(length) <= 4 * CHUNK, "unexpectedly large header field")
-        require(len(stream.read(int(length))) == int(length), "truncated header field")
+        data = stream.read(int(length))
+        require(len(data) == int(length), "truncated header field")
+        if name == b"ico" and icon_sha256:
+            require(hashlib.sha256(data).hexdigest() == icon_sha256, "incorrect UPK icon")
 
 
 def read_footer(stream, size):
@@ -188,6 +192,21 @@ def check_config(data, arch, version):
     require(cfg["version"]["version"] == version, "incorrect version")
     require(cfg["arch"] == arch, "incorrect architecture")
     require(str(cfg["baseAccessInfo"]["portInfo"]["port"]) == str(PORT), "incorrect UPK port")
+    if version == "1.25.0.0010":
+        site = "https://hongjiahao371-pixel.github.io/nas-ai-space/"
+        links = cfg.get("licenceAgreementLink") or cfg.get("licenseAgreementLink", [])
+        require(cfg.get("privacyPolicyLink") == [site+"privacy.html"] and site+"terms.html" in links
+                and cfg.get("sourceCodeLink") and cfg.get("technicalSupportLink"), "missing store links")
+        require(cfg.get("productSeries") == "nasync" and not cfg.get("allowAddAccessPath")
+                and cfg["version"]["lowVersion"] == "1.20.0.0000"
+                and any(x.get("name") == "com.ugreen.docker" and x.get("version") == "1.20.0.0000"
+                        and x.get("dependType") == 1 for x in cfg.get("dependList", [])), "incorrect store dependency")
+        params = cfg["installParameters"]
+        items = {x["key"]: x for x in params["list"]}
+        require(params.get("risk") is True and len(params["riskMsg"]) >= 2 and set(items) == {"SETUP_PASSWORD", "MEDIA_DIR"}
+                and all(x["isRequired"] for x in items.values())
+                and items["SETUP_PASSWORD"]["miniLength"] == 8
+                and items["SETUP_PASSWORD"]["maxLength"] == 512, "missing store install safeguards")
 
 
 def image_revision(version):
@@ -197,11 +216,19 @@ def image_revision(version):
 
 
 def check_template(data, version):
-    text = data.decode()
+    text = data.decode().replace("\r\n", "\n")
     tags = re.findall(r'''(?m)^\s*image:\s*["']?([^\s'"]+)''', text)
     expected = ["nasaispace/" + role + ":ugos-" + image_revision(version)
                 for role in ("app", "app", "app", "models", "vectors")]
-    if version.startswith("1.25.0.") and int(version.rsplit(".", 1)[-1]) >= 9:
+    if version == "1.25.0.0010":
+        require(not re.search(r"(?m)^\s*(privileged|cap_add|devices|network_mode|pid|ipc|group_add|build|external_links)\s*:", text)
+                and "/dev/" not in text.replace("exec 3<>/dev/tcp/127.0.0.1/6333", "")
+                and not any(x in text for x in ("docker.sock", "ops-bridge", "librknnrt", ":latest",
+                                                 "/opt/space_ops.py", "/opt/agent.py")), "unsafe store service")
+        require(text.count("no-new-privileges:true") == 5 and text.count(":/library:ro") == 2
+                and text.count("ports:") == 1 and "/opt/store_boot.py" in text and "NAS_AI_STORE_BUILD=1" in text
+                and text.count("NAS_AI_OPS_URL=") == 1 and "NAS_AI_OPS_URL=\n" in text, "unsafe store settings")
+    elif version.startswith("1.25.0.") and int(version.rsplit(".", 1)[-1]) >= 9:
         expected.append("nasaispace/app:ugos-" + image_revision(version))
         body = text.replace("\r\n", "\n")
         services, marker, volumes = body.partition("\nvolumes:\n")
@@ -285,7 +312,10 @@ def verify(path, arch, *, version=VERSION, images=None, sha256sum=None, extract=
         with path.open("rb") as src:
             stream = Reader(src, digest=package_hash)
             length = os.fstat(src.fileno()).st_size
-            section = read_header(stream, length)
+            icon = STORE_ICON if version == "1.25.0.0010" else None
+            section = read_header(stream, length, icon_sha256=icon)
+            if icon:
+                result["icon_sha256"] = icon
             with gzip.GzipFile(fileobj=section, mode="rb") as gz:
                 for name, payload in unpack(Reader(gz)):
                     require(name not in seen, "duplicate payload " + name)

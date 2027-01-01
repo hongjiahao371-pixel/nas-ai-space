@@ -1,0 +1,70 @@
+{
+  "ctranslate2": {
+    "commit": "0d8bcd362ac75ef860ef161d6f0efad0ae439ff0",
+    "filename": "ctranslate2-4.8.1-0d8bcd362ac75ef860ef161d6f0efad0ae439ff0.tar.gz",
+    "files": 505,
+    "gitmodules": [
+      "third_party/cpu_features",
+      "third_party/cutlass",
+      "third_party/cxxopts",
+      "third_party/googletest",
+      "third_party/ruy",
+      "third_party/spdlog",
+      "third_party/thrust"
+    ],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "45f279ff5e061c981eb048cbf7e55c390657136f807fe16080e91ce670036889",
+    "size": 3432159,
+    "tag": "v4.8.1",
+    "url": "https://codeload.github.com/OpenNMT/CTranslate2/tar.gz/0d8bcd362ac75ef860ef161d6f0efad0ae439ff0"
+  },
+  "faster-whisper": {
+    "commit": "65882eee9f5cdbeeb2d877f1131d48cf241b327d",
+    "filename": "faster-whisper-1.2.1-65882eee9f5cdbeeb2d877f1131d48cf241b327d.tar.gz",
+    "files": 40,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "75dc8c11e525961e7f351edf4ef42ff72f6781999bcbb710cdfd46021c1542ee",
+    "size": 21408144,
+    "tag": "v1.2.1",
+    "url": "https://codeload.github.com/SYSTRAN/faster-whisper/tar.gz/65882eee9f5cdbeeb2d877f1131d48cf241b327d"
+  },
+  "onnxruntime": {
+    "commit": "8f0278c77bf44b0cc83c098c6c722b92a36ac4b5",
+    "filename": "onnxruntime-1.27.0-8f0278c77bf44b0cc83c098c6c722b92a36ac4b5.tar.gz",
+    "files": 10433,
+    "gitmodules": [
+      "cmake/external/emsdk",
+      "cmake/external/libprotobuf-mutator",
+      "cmake/external/onnx"
+    ],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "22d545ede6e3c1f748fd44975ced36e8a0ed5818923b7092438a1ddfc754e140",
+    "size": 285748310,
+    "tag": "v1.27.0",
+    "url": "https://codeload.github.com/microsoft/onnxruntime/tar.gz/8f0278c77bf44b0cc83c098c6c722b92a36ac4b5"
+  },
+  "psd-tools": {
+    "commit": "ee32bce3bc2ff1f190a815ed55b518adb791de89",
+    "filename": "psd-tools-1.17.4-ee32bce3bc2ff1f190a815ed55b518adb791de89.tar.gz",
+    "files": 502,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "18265c0040579268ce35713f054048f838f57cd2fb0a329739d1c2ca248b300c",
+    "size": 21629208,
+    "tag": "v1.17.4",
+    "url": "https://codeload.github.com/psd-tools/psd-tools/tar.gz/ee32bce3bc2ff1f190a815ed55b518adb791de89"
+  }
+}

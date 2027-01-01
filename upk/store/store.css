@@ -1,0 +1,18 @@
+.choice-body{margin:0;color:#172c48;background:#f2f5f9;font:16px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding:clamp(12px,4vh,52px) 12px}
+.choices{margin:auto;box-sizing:border-box;max-width:692px;background:#fff;padding:clamp(20px,4vw,38px);border-radius:20px;border:1px solid #dce4ed;box-shadow:0 8px 34px #2639550a}
+.choices .product{display:flex;align-items:center;gap:10px;font-weight:680}
+.choices h1{font-size:clamp(23px,4vw,30px);margin:16px 0 12px;letter-spacing:-.5px}
+.choices h2{font-size:17px;margin:0 0 4px}.choices h2 span{padding:2px 7px;border-radius:5px;font-size:13px;font-weight:500;color:#1e51a4;background:#e0eaff}
+.choices p{font-size:15px;color:#42556d;margin:0 0 12px}.choices section{padding:15px 17px;border-radius:12px;background:#f4f7fc;margin:18px 0}.choices section p{margin:0}
+.choices nav{display:flex;flex-wrap:wrap;gap:6px 17px;font-size:14px}.choices a{color:#1d55ad;text-underline-offset:3px}
+.choices p.detail{margin:18px 0 14px;font-size:14px}.choices .actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.choices button{font:inherit;font-weight:600;font-size:15px;cursor:pointer;color:#1b509f;background:white;border:1px solid #97afcf;border-radius:10px;padding:12px 6px}
+.choices button:hover{background:#eef5ff}.choices button:disabled{opacity:.6;cursor:wait}
+.choices #current:not([hidden]){display:flex;align-items:center;gap:14px;margin-top:18px;font-size:14px;flex-wrap:wrap}.choices #current button{color:#a62626;font-size:14px;border:0;padding:6px;margin-left:auto}
+.choices #choiceError{color:#9b2929;margin:12px 0 0}
+@media(max-width:520px){.choices .actions{grid-template-columns:1fr}.choices #current:not([hidden]){gap:6px}}
+.store-links{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:10px 0;font-size:13px}.store-links a,.store-settings{color:inherit;text-decoration:underline;text-underline-offset:3px}
+.store-settings{font-size:13px;padding:6px 0;display:inline-block}
+.container-panel,.panel:has(#cloudCacheSummary),[data-view="people"],[data-go="people"],label:has(#searchPerson),#view-people{display:none!important}
+.store-ai{font-size:13px;color:inherit;margin:6px 0}
+html:not(.allow-capture) #projectCaptureModal :is(.capture-downloads,#createProjectCaptureKey),html.allow-capture #capturePermissionHint{display:none!important}

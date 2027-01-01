@@ -77,8 +77,9 @@ def create_layer(base, arch, role, output):
         else:
             raise ValueError(role)
 
-def save(out, arch, role, conf, layers):
-    tag = 'nasaispace/'+role+':'+TAG
+def save(out, arch, role, conf, layers, *, revision=None):
+    revision = revision or TAG
+    tag = 'nasaispace/'+role+':'+revision
     require(conf['architecture'] == arch and conf['os']=='linux', 'wrong platform')
     require(len(layers)==len(conf['rootfs']['diff_ids']), 'layer count mismatch')
     cfg = encoded(conf)
@@ -90,7 +91,7 @@ def save(out, arch, role, conf, layers):
     manifest = encoded(meta)
     ref = {'mediaType':meta['mediaType'],'digest':'sha256:'+sha(manifest),'size':len(manifest),
            'platform':{'architecture':arch,'os':'linux'},
-           'annotations':{'io.containerd.image.name':'docker.io/'+tag,'org.opencontainers.image.ref.name':TAG}}
+           'annotations':{'io.containerd.image.name':'docker.io/'+tag,'org.opencontainers.image.ref.name':revision}}
     index = {'schemaVersion':2,'mediaType':'application/vnd.oci.image.index.v1+json','manifests':[ref]}
     legacy = [{'Config':blob+digest,'RepoTags':[tag],'Layers':[blob+d['digest'][7:] for d,p in layers]}]
     with tarfile.open(out.with_suffix('.tmp'),'w') as dst:

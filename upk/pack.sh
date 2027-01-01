@@ -13,13 +13,22 @@ case "$arch" in amd64|arm64) ;; *) exit 64;; esac
 cli=$(command -v "${UGCLI:-ugcli}")
 cli=$(realpath "$cli")
 mkdir -m 700 "$out"
-cp -R "$here/ugos/." "$out/"
-sed -i "s/^support_arch: .*/support_arch: [$arch]/" "$out/project.yaml"
-chmod -R a+rX "$out"
-python3 -Bu "$here/overlay.py" "$inputs" "$out" "$arch"
+profile=()
+if [[ ${5:-} == --store ]]; then
+    [[ $# == 5 && $build == 10 ]] || exit 64
+    python3 -B "$here/store/legal/render.py" --check
+    profile=(--store)
+elif [[ $# != 4 || $build == 10 ]]; then
+    exit 64
+fi
+python3 -Bu "$here/overlay.py" "$inputs" "$out" "$arch" "${profile[@]}"
 cd "$out"
 "$cli" check --path .
-"$cli" pack --arch "$arch" --build "$build"
+if [[ ${5:-} == --store ]]; then
+    "$cli" pack --arch "$arch" --product-series nasync --build "$build"
+else
+    "$cli" pack --arch "$arch" --build "$build"
+fi
 appversion=$(sed -n 's/^version: //p' project.yaml)
 printf -v version '%s.%04d' "$appversion" "$build"
 pkg="${arch}_nasync_com.jvsheng.nasaispace_${version}.upk"

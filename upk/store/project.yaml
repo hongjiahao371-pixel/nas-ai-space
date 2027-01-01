@@ -1,0 +1,55 @@
+spec_version: "2.1"
+app_id: com.jvsheng.nasaispace
+version: 1.25.0
+support_arch: [amd64, arm64]
+product_series: [nasync]
+is_docker_app: true
+tag_types: [utility, media]
+depend_fw_version: "1.20.0.0000"
+depend_docker_version: "1.20.0.0000"
+allow_add_access_path: false
+open_type: tab
+port: 18766
+privacy_policy_link: [https://hongjiahao371-pixel.github.io/nas-ai-space/privacy.html]
+license_agreement_link: [https://hongjiahao371-pixel.github.io/nas-ai-space/terms.html, https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/LICENSE]
+source_code_link: [https://github.com/hongjiahao371-pixel/nas-ai-space]
+technical_support_link: [https://github.com/hongjiahao371-pixel/nas-ai-space/issues]
+install_risk:
+  zh-CN: 只读访问你选择的素材目录，用于在本机扫描、预览和索引。缩略图、上传副本、索引与备份占用独立空间。服务监听 18766 端口，仅在可信网络使用，远程访问请配置 HTTPS。更新前请备份并等待任务完成。
+  en-US: Reads the selected folder locally for scanning, previews and indexing. Uploads, caches, indexes and backups take separate space. Use port 18766 only on a trusted network and configure HTTPS for remote access. Back up and finish running tasks before updates.
+parameters:
+  - key: SETUP_PASSWORD
+    type: password
+    required: true
+    changeable: true
+    min_length: 8
+    max_length: 512
+    i18n:
+      zh-CN:
+        name: 初始管理员密码
+        description: 请设置独立密码（8 至 512 位），首次进入时用于创建管理员。更改此参数不会重置已有账号。
+      en-US:
+        name: Initial administrator password
+        description: Use a unique password (8 to 512 characters) to create the first administrator. Editing this parameter will not reset an existing account.
+  - key: MEDIA_DIR
+    type: path
+    required: true
+    changeable: true
+    i18n:
+      zh-CN:
+        name: 素材目录
+        description: 请选择有权处理的文件夹，供只读预览和本地检索。请勿选择整个存储空间。首次进入时可再选子目录。
+      en-US:
+        name: Media folder
+        description: Choose one folder you may use for local previews and search. Originals are read-only. Avoid selecting a whole volume. You can narrow the scope later.
+i18n:
+  zh-CN:
+    name: NAS AI Space
+    description: 在 NAS 上整理照片、视频和文档。支持本地自然语言检索、以图搜图、文字识别、语音转写、项目协作与审阅。使用 CPU 推理，建议至少 8 GB 内存，端口 18766。模型随包安装。浏览器网页采集由用户选择开启。AI 生成内容请核对后使用。
+    author: jvsheng
+    publisher: jvsheng
+  en-US:
+    name: NAS AI Space
+    description: Organize photos, videos and documents on your NAS. Search by text or image, recognize text, transcribe audio and review shared projects. Includes offline CPU models. At least 8 GB RAM recommended. Uses port 18766. Browser capture is optional. Check AI results before use.
+    author: jvsheng
+    publisher: jvsheng

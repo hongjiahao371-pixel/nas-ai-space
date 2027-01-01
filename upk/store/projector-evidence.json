@@ -1,0 +1,28 @@
+{
+  "bundled": {
+    "source": "https://huggingface.co/ggml-org/Qwen3-VL-2B-Instruct-GGUF/tree/ea6a11058182570be6436b9a2e4ee7f7b49f908d",
+    "sha256": "69066c8f279ec85ff48ab4059f6ebba0d2932ca57667f2bbdac7d9805bca9e7b",
+    "embedded": {
+      "general.type": "mmproj",
+      "general.license": "apache-2.0",
+      "clip.projector_type": "qwen3vl_merger"
+    },
+    "offset": 18560,
+    "tensors": 316,
+    "layout_sha256": "cec7c7ff415897c9829ad315c45403e0b8122bc919dab4519b33fdb2abe51197",
+    "payload_sha256": "a3200120d7c0138ca2fedd19c29c7748a34e2ae7fb6b6668b248f5e1c2b05787"
+  },
+  "upstream": {
+    "source": "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/tree/52d6c8ffea26cc873ac5ad116f8631268d7eb503",
+    "sha256": "f9a68fabba69c3b81e153367b2c7521030b0fa8bb0de400c9599c8e6725f9c82",
+    "embedded": {
+      "general.type": "mmproj",
+      "general.license": "apache-2.0",
+      "clip.projector_type": "qwen3vl_merger"
+    },
+    "offset": 18720,
+    "tensors": 316,
+    "layout_sha256": "cec7c7ff415897c9829ad315c45403e0b8122bc919dab4519b33fdb2abe51197",
+    "payload_sha256": "a3200120d7c0138ca2fedd19c29c7748a34e2ae7fb6b6668b248f5e1c2b05787"
+  }
+}

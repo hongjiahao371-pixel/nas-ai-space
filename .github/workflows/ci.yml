@@ -39,7 +39,12 @@ jobs:
       - name: Verify Python environment
         run: python -m pip check
       - name: Run unit and API tests
-        run: python -m unittest discover -s tests -v
+        run: |
+          python -m unittest discover -s tests -v
+          python -m unittest discover -s upk
+          python -m unittest discover -s upk/entry
+          python -m unittest discover -s upk/gateway
+          python -m unittest discover -s upk/store/sources
       - name: Check review and project filters in Chrome
         run: |
           python -m pip install 'playwright>=1.50,<2'
@@ -73,6 +78,8 @@ jobs:
           python scripts/test-project-colors.py --chromium "$(command -v google-chrome)"
           python scripts/test-review-tags.py --chromium "$(command -v google-chrome)"
           python scripts/test-project-tag-manager.py --chromium "$(command -v google-chrome)"
+          python upk/store/legal/check_browser.py --chromium "$(command -v google-chrome)"
+          python upk/store/test_privacy.py --chromium "$(command -v google-chrome)"
           python scripts/test-container-memory.py --chromium "$(command -v google-chrome)"
           python scripts/test-card-workflow.py --chromium "$(command -v google-chrome)"
       - name: Verify static assets and scripts

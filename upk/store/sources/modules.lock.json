@@ -1,0 +1,173 @@
+{
+  "ctranslate2/third_party/cpu_features": {
+    "commit": "8a494eb1e158ec2050e5f699a504fbc9b896a43b",
+    "filename": "google-cpu_features-8a494eb1e158ec2050e5f699a504fbc9b896a43b.tar.gz",
+    "files": 85,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "9b2019dae7608630ab985129a5c3263fc788e4f82e26965a8d8c33b8c035802e",
+    "size": 86019,
+    "tag": null,
+    "url": "https://codeload.github.com/google/cpu_features/tar.gz/8a494eb1e158ec2050e5f699a504fbc9b896a43b"
+  },
+  "ctranslate2/third_party/cutlass": {
+    "commit": "bbe579a9e3beb6ea6626d9227ec32d0dae119a49",
+    "filename": "NVIDIA-cutlass-bbe579a9e3beb6ea6626d9227ec32d0dae119a49.tar.gz",
+    "files": 5661,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE.txt"
+    ],
+    "sha256": "9fa1da6be3d2d9207b801d5768cbced59c202444a8c84b82325b0670f47f9d48",
+    "size": 23365631,
+    "tag": null,
+    "url": "https://codeload.github.com/NVIDIA/cutlass/tar.gz/bbe579a9e3beb6ea6626d9227ec32d0dae119a49"
+  },
+  "ctranslate2/third_party/cxxopts": {
+    "commit": "c74846a891b3cc3bfa992d588b1295f528d43039",
+    "filename": "jarro2783-cxxopts-c74846a891b3cc3bfa992d588b1295f528d43039.tar.gz",
+    "files": 28,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "29b618401f6e29ee5a21208c5cf4d8b17e55814cc220e0ada9a798239f1944e3",
+    "size": 97110,
+    "tag": null,
+    "url": "https://codeload.github.com/jarro2783/cxxopts/tar.gz/c74846a891b3cc3bfa992d588b1295f528d43039"
+  },
+  "ctranslate2/third_party/googletest": {
+    "commit": "f8d7d77c06936315286eb55f8de22cd23c188571",
+    "filename": "google-googletest-f8d7d77c06936315286eb55f8de22cd23c188571.tar.gz",
+    "files": 245,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "7ff5db23de232a39cbb5c9f5143c355885e30ac596161a6b9fc50c4538bfbf01",
+    "size": 868904,
+    "tag": null,
+    "url": "https://codeload.github.com/google/googletest/tar.gz/f8d7d77c06936315286eb55f8de22cd23c188571"
+  },
+  "ctranslate2/third_party/ruy": {
+    "commit": "363f252289fb7a1fba1703d99196524698cb884d",
+    "filename": "google-ruy-363f252289fb7a1fba1703d99196524698cb884d.tar.gz",
+    "files": 143,
+    "gitmodules": [
+      "third_party/cpuinfo",
+      "third_party/googletest"
+    ],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "3c2181c9134896784d5d0494e2638c43127de4da2ddf81b3a64c06311fb17432",
+    "size": 282512,
+    "tag": null,
+    "url": "https://codeload.github.com/google/ruy/tar.gz/363f252289fb7a1fba1703d99196524698cb884d"
+  },
+  "ctranslate2/third_party/ruy/third_party/cpuinfo": {
+    "commit": "082deffc80ce517f81dc2f3aebe6ba671fcd09c9",
+    "filename": "pytorch-cpuinfo-082deffc80ce517f81dc2f3aebe6ba671fcd09c9.tar.gz",
+    "files": 544,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "4379348ec3127b37e854a0a66f85ea1d3c606e5f3a6dce235dc9c69ce663c026",
+    "size": 3503935,
+    "tag": null,
+    "url": "https://codeload.github.com/pytorch/cpuinfo/tar.gz/082deffc80ce517f81dc2f3aebe6ba671fcd09c9"
+  },
+  "ctranslate2/third_party/ruy/third_party/googletest": {
+    "commit": "6c58c11d5497b6ee1df3cb400ce30deb72fc28c0",
+    "filename": "google-googletest-6c58c11d5497b6ee1df3cb400ce30deb72fc28c0.tar.gz",
+    "files": 259,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "b4a7109b1a4fa078c23012078ad5bc273af24a10f8bfcaecc6111839fceeb010",
+    "size": 880218,
+    "tag": null,
+    "url": "https://codeload.github.com/google/googletest/tar.gz/6c58c11d5497b6ee1df3cb400ce30deb72fc28c0"
+  },
+  "ctranslate2/third_party/spdlog": {
+    "commit": "76fb40d95455f249bd70824ecfcae7a8f0930fa3",
+    "filename": "gabime-spdlog-76fb40d95455f249bd70824ecfcae7a8f0930fa3.tar.gz",
+    "files": 163,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "4530d53b86d45228a5b8982a8f4fe7d95d3ba8e1944858d3f663732c7e949cb7",
+    "size": 368822,
+    "tag": null,
+    "url": "https://codeload.github.com/gabime/spdlog/tar.gz/76fb40d95455f249bd70824ecfcae7a8f0930fa3"
+  },
+  "ctranslate2/third_party/thrust": {
+    "commit": "b5fe509fd11a925f90d6495176707cc1184eed9d",
+    "filename": "NVIDIA-cccl-b5fe509fd11a925f90d6495176707cc1184eed9d.tar.gz",
+    "files": 5291,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "668fe16c9ac38924923495dedab104d45316699e039f7afb964204615901fa19",
+    "size": 4079012,
+    "tag": null,
+    "url": "https://codeload.github.com/NVIDIA/cccl/tar.gz/b5fe509fd11a925f90d6495176707cc1184eed9d"
+  },
+  "onnxruntime/cmake/external/emsdk": {
+    "commit": "c0bb220cb6e6f4e0fabb6f6db9efd53390ef5e56",
+    "filename": "emscripten-core-emsdk-c0bb220cb6e6f4e0fabb6f6db9efd53390ef5e56.tar.gz",
+    "files": 135,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "96765e55337d957e9182215ca72f666d8c7fabdc0d1d9fa98234343882084101",
+    "size": 208381,
+    "tag": null,
+    "url": "https://codeload.github.com/emscripten-core/emsdk/tar.gz/c0bb220cb6e6f4e0fabb6f6db9efd53390ef5e56"
+  },
+  "onnxruntime/cmake/external/libprotobuf-mutator": {
+    "commit": "7a2ed51a6b682a83e345ff49fc4cfd7ca47550db",
+    "filename": "google-libprotobuf-mutator-7a2ed51a6b682a83e345ff49fc4cfd7ca47550db.tar.gz",
+    "files": 56,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "d51365191580c4bf5e9ff104eebcfe34f7ff5f471006d7a460c15dcb3657501c",
+    "size": 38336,
+    "tag": null,
+    "url": "https://codeload.github.com/google/libprotobuf-mutator/tar.gz/7a2ed51a6b682a83e345ff49fc4cfd7ca47550db"
+  },
+  "onnxruntime/cmake/external/onnx": {
+    "commit": "be2b5fde82d9c8874f3d19328bdfe3b6962dc67b",
+    "filename": "onnx-onnx-be2b5fde82d9c8874f3d19328bdfe3b6962dc67b.tar.gz",
+    "files": 8668,
+    "gitmodules": [],
+    "lfs_pointers": 0,
+    "licenses": [
+      "LICENSE"
+    ],
+    "sha256": "12d0e5652da01a4fbb04d5943998e25a651cd1e6277344a7b3aa8dc185444c82",
+    "size": 13194380,
+    "tag": null,
+    "url": "https://codeload.github.com/onnx/onnx/tar.gz/be2b5fde82d9c8874f3d19328bdfe3b6962dc67b"
+  }
+}
