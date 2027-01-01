@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="privacy-version" content="2027-01-01.1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>第三方 SDK 清单 · Third-party SDKs and components | NAS AI Space</title>
+<style>
+:root { color-scheme: light dark; --bg:#f3f6fa; --paper:#fff; --ink:#142c3f; --mute:#435e73;
+        --line:#dae3ec; --link:#1b509f; --wash:#edf4ff }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.8 system-ui,sans-serif;
+       overflow-wrap:anywhere; text-wrap:pretty }
+main { max-width:840px; margin:auto; padding:24px 16px }
+article { margin:0 0 24px; padding:clamp(16px,5vw,50px); border:1px solid var(--line);
+          background:var(--paper); border-radius:20px }
+.brand, .revision, nav, aside { font-size:15px; color:var(--mute) }
+.brand { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px;
+         font-weight:650; color:var(--link) }
+h1,h2,h3 { margin:0; line-height:1.4; text-wrap:balance }
+h1 { font-size:clamp(28px,5vw,38px); margin:16px 0 4px }
+h2 { font-size:23px }
+h3 { font-size:18px }
+p { margin:10px 0 0 }
+a { color:var(--link); text-underline-offset:4px }
+a:focus-visible { outline:3px solid currentColor; outline-offset:4px }
+nav { margin:24px 0 0; padding:12px 18px; border-radius:12px; display:flex;
+      flex-wrap:wrap; gap:2px 22px; background:var(--wash) }
+nav a, .brand a { padding:6px 0; display:inline-block }
+section,aside { border-top:1px solid var(--line); margin-top:28px; padding-top:24px }
+.entry { margin-top:20px; padding-left:14px; border-left:3px solid var(--line) }
+.entry p { margin-top:4px }
+aside h2 { color:var(--ink); font-size:19px }
+section:target h2, aside:target h2 { color:var(--link) }
+@media(max-width:480px) { main {padding:8px} article {border-radius:12px} body {font-size:16px} }
+@media(prefers-color-scheme:dark) {
+  :root { --bg:#0f1820; --paper:#192530; --ink:#f1f6fb; --mute:#c1d3de; --line:#395261;
+          --link:#a5c8ff; --wash:#1d3653 }
+}
+@media print {
+  :root { --bg:white; --ink:black; --paper:white; --line:#ccc; --link:#124355; --mute:#333 }
+  body {font-size:11pt} main,article {padding:0; border:none} nav,.brand a {display:none}
+  article+article {break-before:page} h2,h3 {break-after:avoid} .entry {break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<main>
+<article id="zh" lang="zh-CN">
+<div class="brand">NAS AI Space <a href="#en">English ↓</a></div>
+<h1>第三方 SDK 清单</h1>
+<div class="revision">更新 <time datetime="2027-01-01">2027-01-01</time> · 版本 2027-01-01.1</div>
+<p>本清单按功能说明涉及资料处理的工具、处理地点和去向。标准配置未接入广告、第三方行为统计或推送 SDK。离线组件在 NAS 或浏览器处理资料，使用它们无需把资料交给组件作者。</p>
+<nav aria-label="目录"><a href="privacy.html#zh">隐私政策</a><a href="terms.html#zh">用户协议</a><a href="collected.html#zh">已收集个人信息清单</a><a href="shared.html#zh">个人信息共享清单</a><a href="#contact">联系方式</a></nav>
+<section><h2>逐项说明</h2><div class="entry"><h3>FastAPI、Uvicorn、Pydantic、SQLite</h3><p>NAS 本机接收并校验浏览器请求，处理账号、会话、权限、文件索引、项目、任务和审计记录。SQLite 在 NAS 上保存结构化数据。</p></div><div class="entry"><h3>Qwen3、EmbeddingGemma、llama.cpp、Qdrant</h3><p>本机模型服务处理图片、文本、查询和引用片段，用于描述、问答及检索。Qdrant 在同一 NAS 上保存和检索向量及相关标识。</p></div><div class="entry"><h3>FFmpeg、PyAV、Whisper、faster-whisper、CTranslate2、Silero VAD、ONNX Runtime</h3><p>NAS 上的音视频服务解码帧和音轨，生成预览、代理视频与语音转写。帧、音频片段和结果供本机处理和获授权用户访问。</p></div><div class="entry"><h3>Pillow、OpenCV、NumPy、rawpy、Tesseract、OpenColorIO</h3><p>为缩略图、画面特征、色彩预览和文字识别，在 NAS 上读取图片、文件元数据、视频帧及文字区域，生成本地预览与搜索内容。</p></div><div class="entry"><h3>文档与设计文件组件</h3><p>pypdf、python-docx、python-pptx、psd-tools、resvg、fontTools、ReportLab、XlsxWriter 等在 NAS 上处理文档文本、图层、字体和项目数据，用于预览、抽取和导出。可用格式取决于本机运行库。</p></div><div class="entry"><h3>浏览器预览组件</h3><p>Three.js、Draco、fflate、web-ifc、rhino3dm、occt-import-js、dxf-parser、LibreDWG 及 Blender、USD 读取工具在浏览器内解析已获准预览的模型、材质、图纸和几何数据，用于交互显示。</p></div><div class="entry"><h3>HTTPX、Botocore</h3><p>HTTPX 按工作台配置与本机服务通信，可处理请求参数、文本和模型输入。Botocore 是对象存储客户端，标准配置未连接对象存储。单独配置视频云缓存会向所选存储端发送视频代理和对象信息，不属于本版本的默认流程。</p></div></section>
+<aside id="contact"><h2>联系方式</h2><p>应用中心包署名为 jvsheng。工作台由提供该 NAS 账号或分享链接的管理员管理。涉及账号和具体素材时，请通过发放账号或链接的私下渠道联系管理员。</p><p>本页供候选版核对。运营者实名与专用私密投诉渠道尚待核实。</p><p>软件问题或申请私下联系，请前往 <a href="https://github.com/hongjiahao371-pixel/nas-ai-space/issues" rel="noreferrer noopener" target="_blank">GitHub Issues</a>。公开页面请勿附个人资料或漏洞细节。安全问题请参阅<a href="https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/SECURITY.md" rel="noreferrer noopener" target="_blank">安全报告说明</a>。</p><p><a href="https://github.com/hongjiahao371-pixel/nas-ai-space" rel="noreferrer noopener" target="_blank">项目源码</a>　<a href="https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/LICENSE" rel="noreferrer noopener" target="_blank">Apache License 2.0</a>　以上站外链接由你主动打开。</p></aside>
+<p><a href="#zh">回到顶部 ↑</a></p></article>
+<article id="en" lang="en">
+<div class="brand">NAS AI Space <a href="#zh">简体中文 ↑</a></div>
+<h1>Third-party SDKs and components</h1>
+<div class="revision">Updated <time datetime="2027-01-01">2027-01-01</time> · Revision 2027-01-01.1</div>
+<p>This list groups components by the data they handle, purpose and destination. The standard configuration has no advertising, third-party analytics or push SDKs. Offline components process content on the NAS or in the browser without sending it to their authors.</p>
+<nav aria-label="Contents"><a href="privacy.html#en">Privacy policy</a><a href="terms.html#en">Terms of use</a><a href="collected.html#en">Personal information collected</a><a href="shared.html#en">Personal information shared</a><a href="#contact-en">Contact</a></nav>
+<section><h2>Details</h2><div class="entry"><h3>FastAPI, Uvicorn, Pydantic and SQLite</h3><p>On the NAS these components handle and validate browser requests, accounts, sessions, access, file indexes, projects, tasks and audit records. SQLite persists structured data on the NAS.</p></div><div class="entry"><h3>Qwen3, EmbeddingGemma, llama.cpp and Qdrant</h3><p>Local models process images, text, queries and excerpts for descriptions, answers and search. Qdrant stores and retrieves vectors and related identifiers on the same NAS.</p></div><div class="entry"><h3>FFmpeg, PyAV, Whisper, faster-whisper, CTranslate2, Silero VAD and ONNX Runtime</h3><p>NAS media services decode frames and tracks for previews, video proxies and transcription. Frames, audio excerpts and output are processed locally and available to authorized users.</p></div><div class="entry"><h3>Pillow, OpenCV, NumPy, rawpy, Tesseract and OpenColorIO</h3><p>Local image, colour and text tools read pictures, metadata, frames and text regions on the NAS to create thumbnails, previews and searchable material.</p></div><div class="entry"><h3>Document and design tools</h3><p>pypdf, python-docx, python-pptx, psd-tools, resvg, fontTools, ReportLab and XlsxWriter process text, layers, fonts and project data on the NAS for previews, extraction and exports. Format support depends on the installed runtime.</p></div><div class="entry"><h3>In-browser preview tools</h3><p>Three.js, Draco, fflate, web-ifc, rhino3dm, occt-import-js, dxf-parser, LibreDWG and Blender and USD readers parse approved models, textures, drawings and geometry in the browser for interactive display.</p></div><div class="entry"><h3>HTTPX and Botocore</h3><p>HTTPX sends requests, text and model inputs to configured services on the NAS. Botocore is an object storage client with no storage connected in the standard configuration. A separately configured cloud video cache would send video proxies and object metadata to the selected storage provider.</p></div></section>
+<aside id="contact-en"><h2>Contact</h2><p>The package lists jvsheng as publisher. The administrator who provided the NAS account or link manages the workspace. Use the original private channel for requests about accounts or particular files.</p><p>This candidate is under review. The operator’s legal name and dedicated private reporting channel await verification.</p><p>For software issues or to request private contact, visit <a href="https://github.com/hongjiahao371-pixel/nas-ai-space/issues" rel="noreferrer noopener" target="_blank">GitHub Issues</a>. Never post personal data or vulnerability details publicly. See <a href="https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/SECURITY.md" rel="noreferrer noopener" target="_blank">security reporting instructions</a>.</p><p><a href="https://github.com/hongjiahao371-pixel/nas-ai-space" rel="noreferrer noopener" target="_blank">Source code</a>　<a href="https://github.com/hongjiahao371-pixel/nas-ai-space/blob/main/LICENSE" rel="noreferrer noopener" target="_blank">Apache License 2.0</a>　External links open at your request.</p></aside>
+<p><a href="#en">Back to top ↑</a></p></article>
+</main>
+</body>
+</html>
